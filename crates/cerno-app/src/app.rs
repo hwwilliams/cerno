@@ -2147,6 +2147,7 @@ impl App {
                     row,
                     mark: marks.get(&row.key),
                     cropped: marks.applied_crop(&row.key).is_some(),
+                    bordered: marks.border(&row.key).is_some(),
                     burst: bursts.shown(rows, i),
                     on: current == Some(i),
                     selected: selection.contains(&row.key),
@@ -2229,6 +2230,7 @@ impl App {
                     row,
                     mark: marks.get(&row.key),
                     cropped: marks.applied_crop(&row.key).is_some(),
+                    bordered: marks.border(&row.key).is_some(),
                     burst: bursts.shown(rows, i),
                     on: current == Some(i),
                     selected: selection.contains(&row.key),
@@ -3451,12 +3453,24 @@ struct Cell<'a> {
     mark: Option<&'a Mark>,
     /// It has a crop that Cerno applies.
     cropped: bool,
+    bordered: bool,
     /// Its place in its burst, and the line it shares with the frames beside it.
     burst: Option<(Place, Line)>,
     /// It's the current photo.
     on: bool,
     /// It's one of the photos selected.
     selected: bool,
+}
+
+impl Cell<'_> {
+    fn edits(&self) -> &'static str {
+        match (self.cropped, self.bordered) {
+            (true, true) => "  ·  Cropped  ·  With a border",
+            (true, false) => "  ·  Cropped",
+            (false, true) => "  ·  With a border",
+            (false, false) => "",
+        }
+    }
 }
 
 /// One photo's cell in the strip or the grid: its thumbnail fitted in the middle, and a line under
@@ -3472,10 +3486,10 @@ fn photo_cell(
     let Cell {
         row,
         mark,
-        cropped,
         burst,
         on,
         selected,
+        ..
     } = cell;
     // Not `Sense::click()`, which takes keyboard focus too. The arrow keys move the current photo,
     // and a focused one would look like a second current one.
@@ -3491,7 +3505,7 @@ fn photo_cell(
     let line = line.with_min_y(line.bottom() - ui.text_style_height(&egui::TextStyle::Small));
     let frame = inside.with_max_y(line.top() - LINE_ABOVE);
     let tag = mark.and_then(|mark| list::tag_texts(mark, &settings.targets));
-    photo_line(ui, line, row, cropped, tag, on);
+    photo_line(ui, line, cell, tag);
     if let Some((_, shared)) = burst {
         burst_line(ui, rect, shared);
     }
@@ -3554,23 +3568,19 @@ fn photo_cell(
     if let Some(sign) = failed_sign {
         look::warning_sign(ui.painter(), sign);
     }
-    if cropped {
-        response.on_hover_text(format!("{}  ·  Cropped", row.name))
-    } else {
-        response.on_hover_text(&row.name)
-    }
+    response.on_hover_text(format!("{}{}", row.name, cell.edits()))
 }
 
-/// The line under a thumbnail (D-111): the end of the photo's name, the badges of its kind and of a crop,
+/// The line under a thumbnail (D-111): the end of the photo's name, the badges of its kind, crop and border,
 /// and at the right the first of the `tag` texts that fits.
-fn photo_line(
-    ui: &egui::Ui,
-    line: egui::Rect,
-    row: &Row,
-    cropped: bool,
-    tag: Option<TagTexts<'_>>,
-    on: bool,
-) {
+fn photo_line(ui: &egui::Ui, line: egui::Rect, cell: Cell<'_>, tag: Option<TagTexts<'_>>) {
+    let Cell {
+        row,
+        cropped,
+        bordered,
+        on,
+        ..
+    } = cell;
     // What a cell in a tiny window has no room for is cut off. A tag keeps room for its colour, which
     // shows the mark even with no text.
     let kept = tag.as_ref().map_or(0.0, |_| 2.0 * TAG_PADDING + LINE_GAP);
@@ -3590,6 +3600,10 @@ fn photo_line(
     if cropped {
         crop::badge(&painter, line, left, weak);
         left += crop::badge_width(line.height()) + LINE_GAP;
+    }
+    if bordered {
+        crop::border_badge(&painter, line, left, weak);
+        left += crop::BORDER_BADGE_WIDTH + LINE_GAP;
     }
     let Some(tag) = tag else {
         return;
@@ -3669,13 +3683,12 @@ fn delete_cross(ui: &egui::Ui, photo: egui::Rect) {
     }
 }
 
-/// A photo's name, kind, subfolder, place in its burst and mark, and whether it's cropped and
-/// selected, as a screen reader says them.
+/// A photo's name, kind, subfolder, place in its burst, mark, crop, border and selection, as a screen
+/// reader says them.
 fn label(cell: Cell<'_>) -> String {
     let Cell {
         row,
         mark,
-        cropped,
         burst,
         selected,
         ..
@@ -3690,9 +3703,7 @@ fn label(cell: Cell<'_>) -> String {
     if let Some(mark) = mark {
         text.push_str(&format!("  ·  {}", list::mark_label(mark)));
     }
-    if cropped {
-        text.push_str("  ·  Cropped");
-    }
+    text.push_str(cell.edits());
     if selected {
         text.push_str("  ·  Selected");
     }
@@ -5775,6 +5786,113 @@ mod tests {
     }
 
     #[test]
+    fn a_border_badge_follows_the_crop_badge_in_the_strip_and_grid() {
+        let tmp = shoot(&["a.jpg", "b.jpg", "c.jpg", "d.jpg"]);
+        for name in ["a", "b"] {
+            let photo = cerno_core::pair([tmp.path().join(format!("{name}.jpg"))]).remove(0);
+            cerno_core::write_border(&photo, Some(cerno_core::Border::default())).unwrap();
+        }
+        for name in ["a", "c"] {
+            let photo = cerno_core::pair([tmp.path().join(format!("{name}.jpg"))]).remove(0);
+            cerno_core::write_crop(&photo, cerno_core::Crop::new([0.0, 0.0, 0.5, 1.0])).unwrap();
+        }
+        let mut app = App::new(&egui::Context::default(), Some(tmp.path().into()), None);
+        settle(&mut app);
+        read_marks(&mut app);
+        let mut harness = crate::one_device::builder()
+            .with_size([1000.0, 800.0])
+            .build_eframe(|cc| styled(cc, app));
+        for layout in [Layout::Strip, Layout::Grid] {
+            if layout == Layout::Grid {
+                harness.key_press(egui::Key::G);
+            }
+            for (name, edits, cropped, bordered) in [
+                ("a", "  ·  Cropped  ·  With a border", true, true),
+                ("b", "  ·  With a border", false, true),
+                ("c", "  ·  Cropped", true, false),
+                ("d", "", false, false),
+            ] {
+                let label = format!("{name}  ·  JPG only{edits}");
+                step_until(&mut harness, |h| {
+                    h.state().layout == layout && h.query_by_label(&label).is_some()
+                });
+                let node = harness.get_by_label(&label);
+                let cell = node.rect();
+                let area = cell.with_min_y(cell.bottom() - LINE_BELOW - 16.0);
+                let (mut crop_right, mut border_left) = (None, None);
+                for clipped in &harness.output().shapes {
+                    match &clipped.shape {
+                        egui::Shape::Path(path)
+                            if path.stroke.width == 1.25
+                                && path.points.iter().all(|&at| area.contains(at)) =>
+                        {
+                            let right = path.visual_bounding_rect().right();
+                            crop_right =
+                                Some(crop_right.map_or(right, |edge: f32| edge.max(right)));
+                        }
+                        egui::Shape::Rect(rect)
+                            if rect.stroke.width == 2.0
+                                && (rect.rect.size() - egui::Vec2::splat(10.0)).length() < 0.01
+                                && area.contains_rect(rect.rect) =>
+                        {
+                            border_left = Some(rect.rect.left());
+                        }
+                        _ => {}
+                    }
+                }
+                assert_eq!(crop_right.is_some(), cropped, "{label}");
+                assert_eq!(border_left.is_some(), bordered, "{label}");
+                if let (Some(crop_right), Some(border_left)) = (crop_right, border_left) {
+                    assert!(crop_right < border_left);
+                }
+                node.hover();
+                let tip = format!("{name}{edits}");
+                step_until(&mut harness, |h| h.query_by_label(&tip).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn export_sizes_follow_the_border_checkbox_and_sidecar() {
+        let tmp = shoot(&["a.jpg"]);
+        let path = tmp.path().join("a.jpg");
+        fs::write(&path, crate::thumbs::tests::jpeg(600, 400)).unwrap();
+        let photo = cerno_core::pair([path]).remove(0);
+        let mut border = cerno_core::Border::default();
+        border.shape = cerno_core::BorderShape::Square;
+        cerno_core::write_border(&photo, Some(border)).unwrap();
+        let app = App::new(&egui::Context::default(), Some(tmp.path().into()), None);
+        let mut harness = crate::one_device::builder()
+            .with_size([1000.0, 900.0])
+            .build_eframe(|cc| styled(cc, app));
+        step_until(&mut harness, |h| {
+            h.query_by_label("a  ·  JPG only  ·  With a border")
+                .is_some()
+        });
+        harness.key_press(egui::Key::E);
+        let borders = "Add borders";
+        let square = "24 MP: 648 × 648 px (0.4 MP), quality 90";
+        let bare = "24 MP: 600 × 400 px (0.2 MP), quality 90";
+        let wait_for_size = |h: &mut Harness<'_, App>, size| {
+            step_until(h, |h| h.query_by_label(size).is_some());
+        };
+        wait_for_size(&mut harness, square);
+        harness.run();
+        let buttons = |h: &Harness<'_, App>| {
+            ["Cancel", "Export 1 photo"].map(|label| h.get_by_label(label).rect())
+        };
+        for size in [bare, square] {
+            let before = buttons(&harness);
+            harness.get_by_label(borders).click();
+            wait_for_size(&mut harness, size);
+            assert_eq!(buttons(&harness), before);
+        }
+        border.shape = cerno_core::BorderShape::FourByFive;
+        cerno_core::write_border(&photo, Some(border)).unwrap();
+        wait_for_size(&mut harness, "24 MP: 648 × 810 px (0.5 MP), quality 90");
+    }
+
+    #[test]
     fn tab_shows_each_choice_it_moves_to_in_the_export_dialog() {
         let tmp = shoot(&["a.jpg"]);
         let app = App::new(&egui::Context::default(), Some(tmp.path().into()), None);
@@ -5785,11 +5903,16 @@ mod tests {
         step_until(&mut harness, |h| {
             h.query_by_label("Export 1 photo").is_some()
         });
-        harness.run();
         // It adds the fields for a size of the user's own.
-        harness.get_by_label_contains("Custom: ").click();
-        harness.run();
-        dialog::tab_shows_each_control(&mut harness, 15);
+        harness.get_by_label_contains("Custom: ").click_accesskit();
+        step_until(&mut harness, |h| {
+            h.query_all_by_label("Quality").next().is_some()
+        });
+        harness.get_by_label("Apply crops").focus();
+        step_until(&mut harness, |h| has_keyboard(h, "Apply crops"));
+        harness.key_press(egui::Key::Tab);
+        step_until(&mut harness, |h| has_keyboard(h, "Add borders"));
+        dialog::tab_shows_each_control(&mut harness, 16);
     }
 
     #[test]

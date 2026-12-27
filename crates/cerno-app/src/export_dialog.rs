@@ -6,11 +6,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::thread;
 
+use cerno_core::border::WordChoices;
 use cerno_core::export::{self, Export, FullSize, OutputFolder};
 use cerno_core::names::{NameOf, Named, Names, Pattern, date_of, file_name, name_all, repeats};
 use cerno_core::settings::name_parts;
 use cerno_core::{
-    ExportFolder, Format, MetadataChoices, NamePart, NameTag, Preset, SavedCrop, Scanned, Settings,
+    Border, ExportFolder, Format, MetadataChoices, NamePart, NameTag, Preset, SavedCrop, Scanned,
+    Settings,
 };
 
 use eframe::egui;
@@ -175,6 +177,8 @@ pub struct Picked {
     pub from_raf: bool,
     /// Whether the photos' crops are applied (D-04).
     pub crop: bool,
+    /// Whether the photos' borders are added (D-56).
+    pub border: bool,
     pub folder: String,
     pub pattern: String,
     pub if_exists: IfExists,
@@ -200,6 +204,7 @@ impl Picked {
             custom: typed_numbers(&custom),
             from_raf: false,
             crop: true,
+            border: true,
             folder: settings.export_folder.clone(),
             pattern: settings.name_pattern.clone(),
             if_exists: IfExists::default(),
@@ -221,48 +226,64 @@ impl Picked {
     }
 }
 
-/// What the sidecars of the photos to export say of their crops.
+/// What the sidecars of the photos to export say of their crops and borders.
 #[derive(Default)]
-struct Crops {
+struct Sidecars {
     /// How many photos have a crop that Cerno applies.
     applied: usize,
     /// How many have a tilted one, which it doesn't (D-184).
     tilted: usize,
+    borders: usize,
     /// How many have a sidecar that can't be read, which keeps them from being exported.
     unreadable: usize,
     /// Whether some haven't been read yet, so the counts may still go up.
     reading: bool,
 }
 
-impl Crops {
-    fn of(photos: &[&Row], marks: &Marks) -> Crops {
-        let mut crops = Crops::default();
+impl Sidecars {
+    fn of(photos: &[&Row], marks: &Marks) -> Sidecars {
+        let mut sidecars = Sidecars::default();
         for Row { key, .. } in photos {
             match marks.known(key) {
-                None => crops.reading = true,
-                Some(Err(Unreadable)) => crops.unreadable += 1,
-                Some(Ok(_)) if marks.applied_crop(key).is_some() => crops.applied += 1,
+                None => sidecars.reading = true,
+                Some(Err(Unreadable)) => sidecars.unreadable += 1,
                 Some(Ok(_)) => {
-                    crops.tilted += usize::from(marks.crop(key) == Some(SavedCrop::Tilted));
+                    match marks.crop(key) {
+                        Some(SavedCrop::Straight(_)) => sidecars.applied += 1,
+                        Some(SavedCrop::Tilted) => sidecars.tilted += 1,
+                        None => {}
+                    }
+                    sidecars.borders += usize::from(marks.border(key).is_some());
                 }
             }
         }
-        crops
+        sidecars
     }
 
     /// What the summary says of them, each part after a space.
-    fn text(&self) -> String {
+    fn text(&self, picked: &Picked) -> String {
+        let edits = match (picked.crop, picked.border) {
+            (true, true) => "crops and borders",
+            (true, false) => "crops",
+            (false, true) => "borders",
+            (false, false) => return String::new(),
+        };
         if self.reading {
-            return " Still counting the crops.".to_owned();
+            return format!(" Still counting the {edits}.");
         }
         let mut text = String::new();
-        if self.applied > 0 {
-            text += &format!(" {} cropped.", self.applied);
+        if picked.crop {
+            if self.applied > 0 {
+                text += &format!(" {} cropped.", self.applied);
+            }
+            match self.tilted {
+                0 => {}
+                1 => text += " 1 has a tilted crop, so it's exported whole.",
+                n => text += &format!(" {n} have a tilted crop, so they're exported whole."),
+            }
         }
-        match self.tilted {
-            0 => {}
-            1 => text += " 1 has a tilted crop, so it's exported whole.",
-            n => text += &format!(" {n} have a tilted crop, so they're exported whole."),
+        if picked.border && self.borders > 0 {
+            text += &format!(" {} with a border.", self.borders);
         }
         match self.unreadable {
             0 => {}
@@ -280,7 +301,7 @@ impl Crops {
 pub struct Plan<'a> {
     pub photos: Vec<&'a Row>,
     pub preset: Result<Preset, &'static str>,
-    crops: Crops,
+    sidecars: Sidecars,
     output: Option<OutputFolder>,
     /// The names of the photos, once they can be given.
     named: Option<Rc<(Vec<Named>, Names)>>,
@@ -375,7 +396,7 @@ impl<'a> Plan<'a> {
             }
         }
         Plan {
-            crops: Crops::of(&photos, window.marks),
+            sidecars: Sidecars::of(&photos, window.marks),
             photos,
             preset,
             output: output.ok(),
@@ -391,7 +412,7 @@ impl<'a> Plan<'a> {
     }
 
     /// The line that sums up the export: how many photos go where, at what size, how many are converted
-    /// from RAF (D-23), how many are cropped, and the first file name.
+    /// from RAF (D-23), how many have a crop or a border, and the first file name.
     pub fn summary(&self, picked: &Picked) -> String {
         let Ok(preset) = &self.preset else {
             return String::new();
@@ -415,9 +436,7 @@ impl<'a> Plan<'a> {
         if converted > 0 {
             text += &format!(" {converted} converted from RAF.");
         }
-        if picked.crop {
-            text += &self.crops.text();
-        }
+        text += &self.sidecars.text(picked);
         if let Some(named) = &self.named {
             let (named, _) = &**named;
             let first = name_of(&named[0]);
@@ -463,7 +482,7 @@ impl<'a> Plan<'a> {
                 from_raf: picked.from_raf,
                 sharpen: settings.sharpen_raws,
                 crop: picked.crop,
-                border: None,
+                border: picked.border.then(|| WordChoices::from_settings(settings)),
             },
             metadata: MetadataChoices::from_settings(settings),
             output,
@@ -677,9 +696,11 @@ struct FirstPhoto {
     from_raf: bool,
     /// Whether the crop is applied.
     crop: bool,
-    /// Whether the sidecar could be read then, its orientation and its crop. Another app may change it
-    /// while the dialog is open.
-    sidecar: (Option<bool>, Option<u16>, Option<SavedCrop>),
+    /// Whether the border is added.
+    border: bool,
+    /// Whether the sidecar could be read then, its orientation, crop and border. Another app may
+    /// change it while the dialog is open.
+    sidecar: (Option<bool>, Option<u16>, Option<SavedCrop>, Option<Border>),
     /// Whether a crop was still on its way to the sidecar then.
     cropping: bool,
     /// None when it can't be read.
@@ -924,26 +945,34 @@ impl Open {
         let from_raf = picked.from_raf;
         let full = first.and_then(|row| {
             let crop = picked.crop;
-            let read = window.marks.known(&row.key).map(|known| known.is_ok());
+            let border = picked.border;
             let marks = window.marks;
-            let sidecar = (read, marks.orientation(&row.key), marks.crop(&row.key));
+            let sidecar = (
+                marks.known(&row.key).map(|known| known.is_ok()),
+                marks.orientation(&row.key),
+                marks.crop(&row.key),
+                marks.border(&row.key),
+            );
             let cropping = marks.is_cropping(&row.key);
             let known = (self.first.as_ref()).filter(|first| {
                 first.key == row.key
                     && first.from_raf == from_raf
                     && first.crop == crop
+                    && first.border == border
                     && first.sidecar == sidecar
                     && first.cropping == cropping
             });
             if known.is_none() {
-                // Only the file's headers and the sidecar are read, once for each photo.
+                // Only the files' headers, the shot details and the sidecar are read, once for each change.
+                let words = border.then(|| WordChoices::from_settings(window.settings));
                 self.first = Some(FirstPhoto {
                     key: row.key.clone(),
                     from_raf,
                     crop,
+                    border,
                     sidecar,
                     cropping,
-                    size: export::full_size(&row.photo, from_raf, crop, None).ok(),
+                    size: export::full_size(&row.photo, from_raf, crop, words.as_ref()).ok(),
                 });
             }
             self.first.as_ref()?.size.as_ref()
@@ -1001,6 +1030,7 @@ impl Open {
 
         ui.add_space(12.0);
         look::checkbox(ui, &mut picked.crop, "Apply crops");
+        look::checkbox(ui, &mut picked.border, "Add borders");
 
         ui.add_space(12.0);
         ui.weak(metadata_line(window.settings));
@@ -1332,11 +1362,12 @@ mod tests {
     }
 
     #[test]
-    fn the_summary_counts_the_crops_until_apply_crops_is_off() {
+    fn the_summary_counts_the_crops_and_borders_asked_for() {
         let mut shoot = shoot(&[None, None, None]);
         let crop = cerno_core::Crop::new([0.0, 0.0, 0.5, 1.0]);
         for row in &shoot.rows[..2] {
             cerno_core::write_crop(&row.photo, crop).unwrap();
+            cerno_core::write_border(&row.photo, Some(Border::default())).unwrap();
         }
         let tilt = |shoot: &Shoot, name: &str| {
             let sidecar = shoot.root.join(name);
@@ -1351,42 +1382,69 @@ mod tests {
                 shoot.marks.read_now(row);
             }
         };
-        let summary = |shoot: &Shoot, crop| {
+        let summary = |shoot: &Shoot, crop, border| {
             let window = shoot.window();
+            let start = Picked::new(&window);
+            assert!(start.crop && start.border);
             let picked = Picked {
                 which: Some(Which::All),
                 crop,
-                ..Picked::new(&window)
+                border,
+                ..start
             };
-            assert!(Picked::new(&window).crop, "on at first");
             let plan = Plan::new(&picked, &window, &mut NameCache::default());
             let summary = plan.summary(&picked);
-            assert_eq!(plan.order(&picked, &window).unwrap().export.crop, crop);
-            let (_, crops) = summary.split_once("quality 90.").unwrap();
-            crops.replace(" First file: a_24-mp.jpg.", "")
+            let export = plan.order(&picked, &window).unwrap().export;
+            assert_eq!(export.crop, crop);
+            assert_eq!(
+                export.border,
+                border.then(|| WordChoices::from_settings(window.settings))
+            );
+            let (_, sidecars) = summary.split_once("quality 90.").unwrap();
+            sidecars.replace(" First file: a_24-mp.jpg.", "")
         };
         read(&mut shoot);
-        assert_eq!(summary(&shoot, true), " 2 cropped.");
-        assert_eq!(summary(&shoot, false), "");
+        assert_eq!(summary(&shoot, true, true), " 2 cropped. 2 with a border.");
+        assert_eq!(summary(&shoot, true, false), " 2 cropped.");
+        assert_eq!(summary(&shoot, false, true), " 2 with a border.");
+        assert_eq!(summary(&shoot, false, false), "");
         tilt(&shoot, "b.xmp");
         read(&mut shoot);
         let one = " 1 cropped. 1 has a tilted crop, so it's exported whole.";
-        assert_eq!(summary(&shoot, true), one);
+        assert_eq!(summary(&shoot, true, false), one);
         tilt(&shoot, "a.xmp");
         read(&mut shoot);
         let both = " 2 have a tilted crop, so they're exported whole.";
-        assert_eq!(summary(&shoot, true), both);
+        assert_eq!(summary(&shoot, true, false), both);
         fs::write(shoot.root.join("a.xmp"), "<not a sidecar").unwrap();
         read(&mut shoot);
-        let unreadable = " 1 has a tilted crop, so it's exported whole. 1 has a sidecar that can't be \
-                          read, so it isn't exported.";
-        assert_eq!(summary(&shoot, true), unreadable);
+        let tilted = " 1 has a tilted crop, so it's exported whole.";
+        let unreadable = " 1 has a sidecar that can't be read, so it isn't exported.";
+        assert_eq!(
+            summary(&shoot, true, true),
+            format!("{tilted} 1 with a border.{unreadable}")
+        );
+        assert_eq!(
+            summary(&shoot, true, false),
+            format!("{tilted}{unreadable}")
+        );
+        assert_eq!(
+            summary(&shoot, false, true),
+            format!(" 1 with a border.{unreadable}")
+        );
+        assert_eq!(summary(&shoot, false, false), "");
         // Only the last photo's sidecar is still to be read.
         shoot.marks.clear();
         for row in &shoot.rows[..2] {
             shoot.marks.read_now(row);
         }
-        assert_eq!(summary(&shoot, true), " Still counting the crops.");
+        assert_eq!(
+            summary(&shoot, true, true),
+            " Still counting the crops and borders."
+        );
+        assert_eq!(summary(&shoot, true, false), " Still counting the crops.");
+        assert_eq!(summary(&shoot, false, true), " Still counting the borders.");
+        assert_eq!(summary(&shoot, false, false), "");
     }
 
     #[test]
