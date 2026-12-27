@@ -283,6 +283,19 @@ pub fn text_box(ui: &mut egui::Ui, text: egui::TextEdit<'_>) -> egui::Response {
     response
 }
 
+/// Adds a slider to `ui`, with a blue outline while it has the keyboard focus. egui only makes the edge of
+/// its handle thicker then.
+pub fn slider(ui: &mut egui::Ui, slider: egui::Slider<'_>) -> egui::Response {
+    let response = ui.add(slider);
+    if response.has_focus() {
+        let corners = ui.visuals().widgets.inactive.corner_radius;
+        let outline = Stroke::new(2.0, HERE);
+        ui.painter()
+            .rect_stroke(response.rect, corners, outline, egui::StrokeKind::Inside);
+    }
+    response
+}
+
 /// Adds a checkbox to `ui`, with an outline that shows where it is, as a text box has (D-120).
 pub fn checkbox(ui: &mut egui::Ui, on: &mut bool, text: &str) -> egui::Response {
     outlined(ui, |ui| ui.checkbox(on, text))
