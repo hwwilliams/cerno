@@ -126,7 +126,7 @@ impl App {
                 self.drawn = self.current.key().map(ToOwned::to_owned);
             }
             let caption = self.caption(&panes[i], indexes, side, active, ppp);
-            caption::show(ui, panes[i].caption, side.name(), caption);
+            caption::show(ui, panes[i].caption, side.name(), &caption);
         }
         let active = &panes[active as usize];
         let stroke = egui::Stroke::new(compare::OUTLINE, look::HERE);
