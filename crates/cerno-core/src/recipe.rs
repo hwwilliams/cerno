@@ -315,8 +315,8 @@ impl RecipeSettings {
         ]
     }
 
-    /// The settings that `table` holds, as `write` leaves them. One that isn't there is None. The
-    /// error says which value is wrong, by its place after `path`.
+    /// The settings that `table` holds, as `write` leaves them. One that isn't there is None, or 0 for
+    /// the toning. The error says which value is wrong, by its place after `path`.
     pub(crate) fn from_table(table: &dyn TableLike, path: &str) -> Result<RecipeSettings, String> {
         let at = |key: &str| format!("{path}.{key}");
         // With the limits that the camera's own values have.
