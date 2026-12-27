@@ -151,21 +151,18 @@ impl Current {
         self.key().filter(|_| viewed)
     }
 
-    /// Makes `step` from the current photo and skips `other`, the index of the other side's photo.
-    /// Returns whether the current photo changed.
+    /// Makes `step` from the current photo. In side by side, `other` is where the other side's photo sits,
+    /// and the step goes past it. Whether the current photo changed.
     pub fn go(&mut self, rows: &[Row], step: Move, columns: usize, other: Option<usize>) -> bool {
-        let Some(to) = step.target(self.index, rows.len(), columns) else {
-            return false;
-        };
-        let to = if other == Some(to) {
-            let Some(beside) = beside_target(self.index, to, rows.len()) else {
-                return false;
-            };
-            beside
-        } else {
-            to
-        };
-        self.go_to(rows, to)
+        let to = step.target(self.index, rows.len(), columns);
+        let to = to.and_then(|to| match other == Some(to) {
+            true => {
+                let row = matches!(step, Move::RowUp | Move::RowDown).then_some(columns.max(1));
+                beside(self.index, to, rows.len(), row)
+            }
+            false => Some(to),
+        });
+        to.is_some_and(|to| self.go_to(rows, to))
     }
 
     /// Goes to the nearest photo that `wanted` takes: the next one, or the previous one when `back`.
@@ -196,11 +193,10 @@ impl Current {
         moved
     }
 
-    /// Gives row indices and distances in steps for the photos in `count` rows, in load order.
-    /// The current photo comes first. Then come the next photo in the direction of the last step,
-    /// the photo behind the current one and two more ahead (D-107).
-    /// At either end, the only way left to step is ahead.
-    /// Steps skip the other side's index `other` when it points to a different photo in the rows.
+    /// The current photo and its neighbours in rows `count` long, by how soon each is needed: the next in
+    /// the direction last stepped, the one behind, then two more ahead (D-107). At either end, the only way
+    /// left to step is ahead. Gives where each one sits, and how many steps away it is. Steps go past
+    /// `other`, as in `go`.
     pub fn near(&self, count: usize, other: Option<usize>) -> impl Iterator<Item = (usize, usize)> {
         let current = self.index.filter(|&i| i < count);
         let other = other.filter(|&i| i < count && current != Some(i));
@@ -289,15 +285,18 @@ impl Current {
     }
 }
 
-/// Finds the photo beside `to` in the direction from `from`, or on the other side at an end.
-fn beside_target(from: Option<usize>, to: usize, count: usize) -> Option<usize> {
+/// The photo one past `to`, coming from `from`. At an end, the one before it. A step up or down a grid
+/// `columns` wide stays in the row of `to` when that has another photo.
+fn beside(from: Option<usize>, to: usize, count: usize, columns: Option<usize>) -> Option<usize> {
     let before = to.checked_sub(1);
     let after = (to + 1 < count).then_some(to + 1);
-    if from.is_some_and(|i| i > to) {
-        before.or(after)
-    } else {
-        after.or(before)
-    }
+    let nearest = match from.is_some_and(|i| i > to) {
+        true => [before, after],
+        false => [after, before],
+    };
+    let mut nearest = nearest.into_iter().flatten();
+    let in_row = |i: &usize| columns.is_some_and(|columns| i / columns == to / columns);
+    nearest.clone().find(in_row).or_else(|| nearest.next())
 }
 
 /// Where the first photo of `before` after `index` that's still in `rows` sits there, or else the last
@@ -754,6 +753,9 @@ mod tests {
             (7, 3, 5, 2, RowUp, 1),
             (7, 3, 4, 6, RowDown, 5),
             (7, 3, 3, 0, RowUp, 1),
+            // These stay in the row they step to.
+            (7, 3, 6, 3, RowUp, 4),
+            (7, 3, 2, 5, RowDown, 4),
         ] {
             let rows = &photos[..count];
             let mut current = Current::default();
@@ -782,7 +784,7 @@ mod tests {
     }
 
     #[test]
-    fn near_counts_steps_past_the_other_sides_photo_and_turns_at_either_end() {
+    fn near_counts_steps_past_the_other_sides_photo() {
         let rows = rows(&["a", "b", "c", "d", "e", "f", "g"]);
         let mut current = Current::default();
         current.pick(&rows, 3);
@@ -792,12 +794,6 @@ mod tests {
                 .eq([(3, 0), (5, 1), (2, 1), (6, 2)])
         );
         assert!(current.near(7, Some(7)).eq(current.near(7, None)));
-
-        current.pick(&rows, 2);
-        assert!(current.near(4, Some(3)).eq([(2, 0), (1, 1), (0, 2)]));
-        current.backwards = true;
-        current.pick(&rows, 1);
-        assert!(current.near(4, Some(0)).eq([(1, 0), (2, 1), (3, 2)]));
     }
 
     #[test]

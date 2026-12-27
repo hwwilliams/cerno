@@ -394,8 +394,11 @@ impl Picture {
         let slot = &mut *slot;
         slot.load.clear();
         slot.develop = None;
+        // Whether a photo on screen has no picture yet. Its raw goes before those of the photos after it.
+        let mut waits = false;
         for (i, (&Wanted { key, photo, .. }, &(_, size))) in photos.iter().zip(wanted).enumerate() {
             let Some(loaded) = self.up_to_date(key) else {
+                waits = true;
                 slot.load
                     .extend(self.job(slot, key, photo, size, Kind::Load));
                 continue;
@@ -420,7 +423,7 @@ impl Picture {
                 slot.load.extend(job);
             }
             // One at a time, the current photo's first. A frame after that has begun asks for the other.
-            if develop && slot.develop.is_none() {
+            if develop && !waits && slot.develop.is_none() {
                 slot.develop = self.job(slot, key, photo, Size::long_side(long), Kind::Develop);
             }
         }
@@ -699,12 +702,17 @@ mod tests {
 
     /// Asks for all these photos, the first as the current one, at `long` px.
     fn want_all(picture: &mut Picture, photos: &[(PathBuf, Photo)], long: u32) {
+        want_with(picture, photos, long, 1);
+    }
+
+    /// The same, with this many of them on screen.
+    fn want_with(picture: &mut Picture, photos: &[(PathBuf, Photo)], long: u32, on_screen: usize) {
         let size = px(long);
         let wanted: Vec<_> = photos
             .iter()
             .map(|(key, photo)| Wanted { key, photo, size })
             .collect();
-        picture.want(&wanted, 1);
+        picture.want(&wanted, on_screen);
     }
 
     /// Whether a picture is waiting for a worker.
@@ -739,6 +747,18 @@ mod tests {
             pixels: egui::ColorImage::filled(s, egui::Color32::RED),
             full: (4000, 3000),
             preview,
+            orientation: 1,
+        });
+        picture.send.send(Done { asked, image }).unwrap();
+        picture.poll();
+    }
+
+    /// The same, for a photo whose developed raw is past the memory limit by itself.
+    fn finish_huge(picture: &mut Picture, asked: Asked) {
+        let image = Some(Image {
+            pixels: egui::ColorImage::filled([4, 4], egui::Color32::RED),
+            full: (30_000, 30_000),
+            preview: Some(4),
             orientation: 1,
         });
         picture.send.send(Done { asked, image }).unwrap();
@@ -1376,16 +1396,17 @@ mod tests {
     fn both_photos_on_screen_get_their_raws_the_current_one_first() {
         let photos = ["a", "b", "c"].map(fake);
         let mut picture = idle();
-        let ask = |picture: &mut Picture| {
-            let size = px(1000);
-            let wanted = photos.each_ref();
-            let wanted = wanted.map(|(key, photo)| Wanted { key, photo, size });
-            picture.want(&wanted, 2);
-        };
+        let ask = |picture: &mut Picture| want_with(picture, &photos, 1000, 2);
         ask(&mut picture);
-        for (key, _) in &photos {
+        let previews = photos.each_ref().map(|(key, _)| {
             let preview = take(&picture);
             assert_eq!((&preview.key, preview.kind), (key, Kind::Load));
+            preview
+        });
+        // The current photo's preview comes last, and its raw still goes first.
+        for preview in previews.into_iter().rev() {
+            ask(&mut picture);
+            assert!(!waiting(&picture));
             finish_raf(&mut picture, preview, Some([400, 300]), Some(400));
         }
         let raws = [0, 1].map(|i| {
@@ -1667,15 +1688,7 @@ mod tests {
         // The current photo is loaded however big it is.
         let asked = take(&picture);
         assert_eq!(asked.key, photos[0].0);
-        let image = Image {
-            pixels: egui::ColorImage::filled([4, 4], egui::Color32::RED),
-            full: (30_000, 30_000),
-            preview: Some(4),
-            orientation: 1,
-        };
-        let image = Some(image);
-        picture.send.send(Done { asked, image }).unwrap();
-        picture.poll();
+        finish_huge(&mut picture, asked);
         want_all(&mut picture, &photos, u32::MAX);
         assert_eq!(picture.wanted.len(), 1);
         assert_eq!(take(&picture).kind, Kind::Develop);
@@ -1685,24 +1698,13 @@ mod tests {
     fn both_photos_on_screen_load_however_big_they_are() {
         let photos = ["a", "b", "c"].map(fake);
         let mut picture = idle_with_textures(usize::MAX);
-        let size = px(u32::MAX);
-        let wanted = photos.each_ref();
-        let wanted = wanted.map(|(key, photo)| Wanted { key, photo, size });
-        picture.want(&wanted, 2);
+        want_with(&mut picture, &photos, u32::MAX, 2);
         for (key, _) in &photos[..2] {
             let asked = take(&picture);
             assert_eq!(&asked.key, key);
-            let image = Some(Image {
-                pixels: egui::ColorImage::filled([4, 4], egui::Color32::RED),
-                full: (30_000, 30_000),
-                preview: Some(4),
-                orientation: 1,
-            });
-            picture.send.send(Done { asked, image }).unwrap();
-            picture.poll();
+            finish_huge(&mut picture, asked);
         }
-        // Each raw is past the limit by itself.
-        picture.want(&wanted, 2);
+        want_with(&mut picture, &photos, u32::MAX, 2);
         let keys: Vec<_> = picture.wanted.iter().map(|(key, _)| key).collect();
         assert_eq!(keys, [&photos[0].0, &photos[1].0]);
         assert_eq!(take(&picture).kind, Kind::Develop);
