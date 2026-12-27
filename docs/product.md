@@ -124,7 +124,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-104 | Cerno keeps the last photo viewed in each folder in the cache (D-95). Selecting the folder again, or starting Cerno on it, returns to that photo. When that photo is gone or the cache was emptied, the view starts at the first photo. |
 | D-105 | [ and ] turn a photo 90° left and right. The turn is saved in the sidecar as `tiff:Orientation`, and the photo files never change. The picture, the thumbnail and the export all show the turn. A saved crop turns with the photo. |
 | D-106 | A developed raw (D-67) gets back the brightness that the camera's dynamic range setting held back. That is one stop for DR200 and two for DR400. Cerno reads the setting from `DevelopmentDynamicRange` in the Fujifilm maker notes. With the setting on Auto, the camera's choice is in `AutoDynamicRange` instead. With D-Range Priority on, Weak counts as DR200 and Strong as DR400. An S-curve on top of sRGB gamma then gives the contrast. It leaves a dark grey (an encoded 0.175) in place, darkens below it and lightens above it. The curve is the same for every photo, tuned so the samples' developed raws match their camera JPEGs in brightness and contrast. A raw always holds the whole sensor, so a photo shot in a shape such as 1:1 is cut to its preview's shape, from the middle. |
-| D-107 | Cerno loads photos before they're asked for: the next three in the direction last stepped, and the one behind (D-02). At the first or last photo, it loads the three on the only side there is. When full view is zoomed in, the photo on each side loads at that zoom too, so two frames compare at once. Loaded pictures stay within about 800 MB, and the current photo is always kept. A raw (D-67) is developed only for the current photo, one at a time. The exception is a DNG without a preview, once Cerno shows DNG files (D-202). Holding a step key in the strip or in full view steps only once the current photo's picture shows. In the grid it steps without waiting. |
+| D-107 | Cerno loads photos before they're asked for: the next three in the direction last stepped, and the one behind (D-02). At the first or last photo, it loads the three on the only side there is. When full view is zoomed in, the photo on each side loads at that zoom too, so two frames compare at once. Loaded pictures stay within about 800 MB, and the current photo is always kept. A raw (D-67) is developed only for the current photo, one at a time. The exception is a raw file without a preview, such as some DNGs, once Cerno shows those files (D-202, D-204). Holding a step key in the strip or in full view steps only once the current photo's picture shows. In the grid it steps without waiting. |
 | D-108 | Settings has a "Sharpen developed raws" switch under Viewing, on by default. It sharpens a developed raw (D-67) both on screen and at export. A developed raw is otherwise softer than the camera JPEG at 100%. With the switch on or off, the missing colours of an X-Trans raw are filled in with Markesteijn's filter, which keeps fine detail that a simpler one loses. |
 | D-109 | Each colour has one meaning. Blue shows where you are, red marks a photo for delete, and yellow marks it for a move. Orange is for warnings, which also have a warning triangle. The rest of the window is a neutral grey with no tint. Text on red is white, so it stays readable. |
 | D-110 | The typeface is Atkinson Hyperlegible, in regular and bold. Border text (D-57) keeps its own typeface, Instrument Sans in medium, semibold and bold. |
@@ -218,6 +218,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-201 | The sidecar of a photo whose raw file is a DNG has the DNG's whole file name, such as `IMG_1.dng.xmp`, also when a JPEG is paired with it (user, 2026-12-27). Lightroom Classic saves its edits inside the DNG. Users have reported that it drops those edits when it finds a newer `IMG_1.xmp`, and that it ignores the longer name. When `IMG_1.xmp` is already there, Cerno uses that file instead. |
 | D-202 | A DNG without a preview is developed in the background for its thumbnail, one DNG at a time (user, 2026-12-27). Stars saved inside a DNG show as the camera's do (D-188). A crop that Lightroom saved inside a photo's file doesn't show for now, whatever the format. Reading it comes later, once there are sample files. An exported photo must never be cropped twice. |
 | D-203 | In the browser view, only the status bar and the Show section give a move target's name (user, 2026-12-27). A photo marked for a move used to show the key and the name under its thumbnail, over the picture and in the status bar, which looked messy. The line under the thumbnail now has the key alone, and hovering over the thumbnail shows the name. The shot details show the mark only in full view, which has no status bar and no thumbnails. |
+| D-204 | More formats come in two steps (user, 2026-12-27). One adds picture formats that take little work, such as TGA, QOI and MPO. They're view-only, as a GIF is (D-180). Radiance HDR and OpenEXR files wait until Cerno can show HDR (D-198). The other adds raw files from more cameras, such as Hasselblad, Leaf and Phase One, after the first eight formats (D-200). One without a JPEG inside is developed in the background for its thumbnail, as a DNG is (D-202). A Sigma X3F shows only the JPEG inside it, with a message that the raw can't be developed. Formats that take a lot of work wait until there is a real file to open. Cerno won't show formats that have no known open decoder, or that need their maker's software or LibreOffice. It also won't show those where only the metadata can be read. These formats are BRAW, R3D, N-RAW, X-OCN, Canon's RMF, PDN, CLIP, Affinity files, CorelDRAW, ODG and Visio files, CS1 and RWZ. |
 
 ## Scope
 
@@ -258,8 +259,10 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Later | Export in Adobe RGB or Display P3 (D-51) |
 | Later | Windows support, with an installer |
 | Later | Photos in more formats: HEIF (D-196 to D-198), other cameras' raw files (D-200), DNG (D-201, D-202) and TIFF (D-193, D-199) |
+| Later | View-only pictures in more formats, such as TGA, QOI and MPO (D-204) |
+| Later | Raw files from more cameras, such as Hasselblad and Phase One (D-204) |
 | Later | Show a crop that Lightroom saved inside a photo's file (D-202) |
-| Later | Show HDR photos in HDR (D-198) |
+| Later | Show HDR photos in HDR (D-198), and Radiance HDR and OpenEXR files (D-204) |
 | Later | Mark and export PNG and WebP files (D-193, D-199) |
 | Later | Play animated GIFs |
 | Later | Show the focus point, and zoom to it (D-98) |
@@ -272,7 +275,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Later | Turn a photo 90° (D-105) |
 | Later | Sharpen developed raws (D-108) |
 | Later | Show Cerno in other languages (D-126, D-133) |
-| Out of scope | Library-wide catalog and search; raw editing beyond conversion; card import (D-11); AVIF and JPEG XL photos; an AppImage for ARM64 Linux |
+| Out of scope | Library-wide catalog and search; raw editing beyond conversion; card import (D-11); AVIF and JPEG XL photos; the formats that D-204 rules out; an AppImage for ARM64 Linux |
 
 ## Open decisions
 
