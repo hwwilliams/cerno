@@ -113,23 +113,20 @@ pub(super) fn width(text: &str, style: Style) -> f64 {
     widths.sum::<f64>() * style.size / MEASURED
 }
 
-/// Draws `runs` and the thin line `rule` in the colour `ink` onto `picture`, which has the one colour
-/// `paper` where they go. `rule` has a left, a top, a width and a height.
-/// The part that's drawn has its left, top, width and height at `part`, in pixels. A point of the
-/// layout is `scale` times as far from `origin`, which is in pixels too.
+/// Draws `runs` and the thin line `rule` in the colour `ink` on a picture of the one colour `paper`.
+/// `rule` has a left, a top, a width and a height. The picture is the part of the border with its left,
+/// top, width and height at `part`, in pixels. A point of the layout is `scale` times as far from
+/// `origin`, which is in pixels too. None when the part is empty.
 pub(super) fn draw(
-    picture: &mut Rgb,
     runs: &[Run],
     rule: Option<[f64; 4]>,
     [ink, paper]: [[u8; 3]; 2],
     [left, top, width, height]: [u32; 4],
     origin: [f64; 2],
     scale: f64,
-) {
-    let (Some(tree), Some(mut drawn)) = (tree(&svg(runs, rule, ink)), Pixmap::new(width, height))
-    else {
-        return;
-    };
+) -> Option<Rgb> {
+    let tree = tree(&svg(runs, rule, ink))?;
+    let mut drawn = Pixmap::new(width, height)?;
     let [red, green, blue] = paper;
     drawn.fill(Color::from_rgba8(red, green, blue, 255));
     let to = Transform::from_row(
@@ -141,16 +138,15 @@ pub(super) fn draw(
         (origin[1] - f64::from(top)) as f32,
     );
     resvg::render(&tree, to, &mut drawn.as_mut());
-    let row = picture.width as usize;
-    let (picture, _) = picture.pixels.as_chunks_mut::<3>();
-    let (drawn, _) = drawn.data().as_chunks::<4>();
-    for (y, from) in drawn.chunks_exact(width as usize).enumerate() {
-        let start = (top as usize + y) * row + left as usize;
-        for (to, [red, green, blue, _]) in picture[start..].iter_mut().zip(from) {
-            // Nothing in it is see-through, since the paper isn't.
-            *to = [*red, *green, *blue];
-        }
-    }
+    // Nothing in it is see-through, since the paper isn't.
+    let pixels = drawn.data().as_chunks::<4>().0.iter();
+    Some(Rgb {
+        width,
+        height,
+        pixels: pixels
+            .flat_map(|[red, green, blue, _]| [*red, *green, *blue])
+            .collect(),
+    })
 }
 
 /// The SVG that holds `runs` and `rule` in this colour. Without optical sizing, a font's letters are as
@@ -313,30 +309,20 @@ mod tests {
     }
 
     #[test]
-    fn text_is_drawn_at_its_place_and_nowhere_else() {
-        let paper = [255, 255, 255];
-        let mut picture = Rgb {
-            width: 300,
-            height: 120,
-            pixels: [9, 9, 9].repeat(300 * 120),
-        };
-        let part = [20, 30, 260, 60];
-        for y in part[1]..part[1] + part[3] {
-            let at = (y as usize * 300 + 20) * 3;
-            picture.pixels[at..at + 260 * 3].fill(255);
-        }
+    fn text_is_drawn_at_its_place() {
         let run = Run {
             text: "HH".into(),
             style: FULL,
             left: 10.0,
             baseline: 20.0,
         };
-        let ink = [200, 0, 0];
-        let colours = [ink, paper];
-        draw(&mut picture, &[run], None, colours, part, [40.0, 30.0], 2.0);
-        let inked: Vec<_> = (picture.pixels.as_chunks::<3>().0.iter().enumerate())
+        let (ink, paper) = ([200, 0, 0], [255, 255, 255]);
+        let part = [20, 30, 260, 60];
+        let drawn = draw(&[run], None, [ink, paper], part, [40.0, 30.0], 2.0).unwrap();
+        assert_eq!((drawn.width, drawn.height), (260, 60));
+        let inked: Vec<_> = (drawn.pixels.as_chunks::<3>().0.iter().enumerate())
             .filter(|(_, px)| **px == ink)
-            .map(|(i, _)| (i % 300, i / 300))
+            .map(|(i, _)| (20 + i % 260, 30 + i / 260))
             .collect();
         let side = |of: fn(&(usize, usize)) -> usize| {
             let all = inked.iter().map(of);
@@ -350,7 +336,9 @@ mod tests {
         let (top, bottom) = side(|(_, y)| *y);
         assert_eq!(bottom, 30 + 40 - 1);
         assert!((38..41).contains(&top), "{top}");
-        assert_eq!(picture.pixels[..3], [9; 3]);
+        assert_eq!(drawn.pixels[..3], paper);
+        // A photo of one pixel has no room for text.
+        assert!(draw(&[], None, [ink, paper], [0, 0, 1, 0], [0.0; 2], 1.0).is_none());
     }
 
     #[test]
