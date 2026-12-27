@@ -58,18 +58,18 @@ impl Zoom {
     }
 
     /// Where a photo `photo` pixels in size draws in `space` when it sits in the middle of `frame`, whose
-    /// size is in the same pixels. A photo that's bigger than the zoom at fit stays at fit.
+    /// size is in the same pixels.
     pub fn rect_in(&self, frame: Vec2, photo: Vec2, space: Rect, ppp: f32) -> Rect {
         let mut own = *self;
-        match self.scale_in(photo, space, ppp) {
-            Some(_) => own.reframe(frame, photo),
-            None => own.fit(),
+        if self.scale_in(photo, space, ppp).is_none() {
+            own.fit();
         }
+        own.reframe(frame, photo);
         own.rect(photo, space, ppp)
     }
 
-    /// `scale` for a photo that sits in a frame. None when it's at fit, as one is that fit shows bigger
-    /// than the zoom does. At 100% and over, even a small photo is zoomed, as it is by itself.
+    /// `scale` for a photo that sits in a frame. None when it's at fit. A photo stays at fit until the
+    /// zoom reaches the scale it has there, or 100% for one that fit enlarges past that.
     pub fn scale_in(&self, photo: Vec2, space: Rect, ppp: f32) -> Option<f32> {
         let fit = fit_scale(photo, space) * ppp;
         self.scale().filter(|&scale| scale >= fit.min(1.0))
