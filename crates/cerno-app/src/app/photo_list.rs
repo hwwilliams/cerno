@@ -4,11 +4,10 @@ use cerno_core::{DeleteMark, Mark, Settings};
 use eframe::egui::{self, emath::GuiRounding};
 
 use super::{
-    App, CELL_MARGIN, Cell, Changing, DASH, LINE_ABOVE, LINE_BELOW, LINE_GAP, OUTLINE_GAP,
-    STRIP_BOX, TAG_PADDING, cell_height, forget_scroll, is_click, label, paint_fitted,
-    start_afresh,
+    App, CELL_MARGIN, Changing, DASH, LINE_ABOVE, LINE_BELOW, LINE_GAP, OUTLINE_GAP, STRIP_BOX,
+    TAG_PADDING, cell_height, forget_scroll, is_click, paint_fitted, start_afresh,
 };
-use crate::bursts::Line;
+use crate::bursts::{Line, Place};
 use crate::crop;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
@@ -485,4 +484,64 @@ fn thumb_of<'a>(thumbs: &'a mut Thumbs, changing: Changing<'_>, row: &Row) -> Th
         Thumb::Failed if changing.has(&row.key, &row.photo) => Thumb::Loading,
         thumb => thumb,
     }
+}
+
+/// What a cell in the strip or the grid shows.
+#[derive(Clone, Copy)]
+struct Cell<'a> {
+    row: &'a Row,
+    mark: Option<&'a Mark>,
+    /// It has a crop that Cerno applies.
+    cropped: bool,
+    bordered: bool,
+    /// Its place in its burst, and the line it shares with the frames beside it.
+    burst: Option<(Place, Line)>,
+    /// It's the current photo.
+    on: bool,
+    /// It's the other side's photo, in side by side.
+    beside: bool,
+    /// It's one of the photos selected.
+    selected: bool,
+}
+
+impl Cell<'_> {
+    fn edits(&self) -> &'static str {
+        match (self.cropped, self.bordered) {
+            (true, true) => "  ·  Cropped  ·  With a border",
+            (true, false) => "  ·  Cropped",
+            (false, true) => "  ·  With a border",
+            (false, false) => "",
+        }
+    }
+}
+
+/// A photo's name, kind, subfolder, place in its burst, mark, crop, border and selection, as a screen
+/// reader says them.
+fn label(cell: Cell<'_>) -> String {
+    let Cell {
+        row,
+        mark,
+        burst,
+        beside,
+        selected,
+        ..
+    } = cell;
+    let mut text = format!("{}  ·  {}", row.name, list::kind_label(row.kind));
+    if let Some(sub) = &row.subfolder {
+        text.push_str(&format!("  ·  {}", sub.display()));
+    }
+    if let Some((place, _)) = burst {
+        text.push_str(&format!("  ·  {}", place.label()));
+    }
+    if let Some(mark) = mark {
+        text.push_str(&format!("  ·  {}", list::mark_label(mark)));
+    }
+    text.push_str(cell.edits());
+    if beside {
+        text.push_str("  ·  On the other side");
+    }
+    if selected {
+        text.push_str("  ·  Selected");
+    }
+    text
 }

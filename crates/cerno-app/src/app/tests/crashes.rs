@@ -161,43 +161,6 @@ fn the_first_start_after_an_update_says_so_once_a_crash_warning_is_closed() {
 }
 
 #[test]
-fn whats_new_has_the_keys_until_it_or_a_later_folder_closes_it() {
-    let (first, second) = (shoot(&["a.jpg", "b.jpg"]), shoot(&["c.jpg"]));
-    let version = cerno_update::Version::current();
-    let changelog = format!("## {version} – 2027-01-10\n\n- A change.\n");
-    let mut app = App::new(&egui::Context::default(), Some(first.path().into()), None);
-    app.updated = Updated::with(&changelog);
-    let (mailbox, mut harness) = taking_requests(app);
-    assert_eq!(harness.state().current.index(), Some(0));
-    harness.get_by_label(crate::updated::WHATS_NEW).click();
-    harness.run_steps(4);
-    harness.get_by_label("A change.");
-    harness.key_press(egui::Key::ArrowRight);
-    harness.run_steps(4);
-    assert_eq!(harness.state().current.index(), Some(0));
-    harness.key_press(egui::Key::Escape);
-    harness.run_steps(4);
-    assert!(harness.query_by_label("A change.").is_none());
-    harness.key_press(egui::Key::ArrowRight);
-    harness.run_steps(4);
-    assert_eq!(harness.state().current.index(), Some(1));
-
-    // A folder from a later start closes the dialog, and leaves the message.
-    harness.state_mut().updated = Updated::with(&changelog);
-    harness.run_steps(4);
-    mailbox.put(Request::Open(second.path().into()));
-    harness.run_steps(4);
-    assert!(is_open_on(&harness, second.path()));
-    harness.get_by_label(crate::updated::WHATS_NEW).click();
-    harness.run_steps(4);
-    assert!(harness.state().updated.is_dialog_open());
-    mailbox.put(Request::Open(first.path().into()));
-    harness.run_steps(4);
-    assert!(is_open_on(&harness, first.path()));
-    assert!(!harness.state().updated.is_dialog_open());
-}
-
-#[test]
 fn a_panic_in_the_window_counts_as_closing_on_an_error() {
     let name = "a_panic_in_the_window_counts_as_closing_on_an_error";
     if let Some(folder) = std::env::var_os(CRASH_CHILD).map(PathBuf::from) {

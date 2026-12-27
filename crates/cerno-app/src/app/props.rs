@@ -11,8 +11,13 @@ use std::fs;
 
 use proptest::prelude::*;
 
+use cerno_core::Mark;
+
 use super::*;
-use crate::marks::tests::{RATED_BETWEEN, sidecars};
+use crate::marks::{
+    self,
+    tests::{RATED_BETWEEN, sidecars},
+};
 
 const NAMES: [&str; 5] = ["a", "b", "c", "d", "e"];
 const TARGETS: [&str; 2] = ["./picks", "./best"];
