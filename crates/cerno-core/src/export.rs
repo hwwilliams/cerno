@@ -956,6 +956,12 @@ mod tests {
         };
         assert!(export_picture(&p, &whole).is_ok());
         assert_eq!(full_size(&p, false, false).unwrap(), (600, 400));
+        // A turn saved there isn't known either, so the photo goes out as the camera turned it.
+        let p = photo(tmp.path(), &[("b.jpg", shot(600, 400, 6))]);
+        crate::turn_photo(&p, crate::Turn::Right).unwrap();
+        assert_eq!(full_size(&p, false, false).unwrap(), (600, 400));
+        fs::write(tmp.path().join("b.xmp"), "<not a sidecar").unwrap();
+        assert_eq!(full_size(&p, false, false).unwrap(), (400, 600));
     }
 
     #[test]

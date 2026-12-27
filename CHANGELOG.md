@@ -42,3 +42,4 @@ This page lists what changed in each version of Cerno, with the newest version f
 ### Fixed
 
 - A key pressed at the same moment as a click changes the photo you meant. Before, a mark or a turn could go to the first photo of the filter you clicked, or to the other photo in side by side.
+- With Apply crops and Add borders both off, the export dialog says how many photos have a sidecar that can't be read. A turn you saved could be missing from them, and nothing said so before.
