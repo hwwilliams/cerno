@@ -4872,6 +4872,7 @@ mod tests {
 
     use crate::installing::State;
     use crate::other_apps::Action;
+    use crate::waits;
 
     fn shoot(files: &[&str]) -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
@@ -4884,14 +4885,13 @@ mod tests {
     }
 
     /// Refreshes the app until its scan ends, as frames would.
+    #[track_caller]
     pub(super) fn settle(app: &mut App) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !app.scan.as_ref().unwrap().scanned().is_done() {
-            assert!(Instant::now() < deadline, "the scan never ended");
+        waits::until_true("the scan's end", || {
+            let is_done = app.scan.as_ref().unwrap().scanned().is_done();
             app.refresh();
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        app.refresh();
+            is_done
+        });
     }
 
     #[test]
@@ -4964,13 +4964,14 @@ mod tests {
         app.all_marks = true;
         assert!(!app.more_marked());
         let wait = |app: &mut App, what: &str, done: &dyn Fn(&mut App) -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while !done(app) {
-                assert!(Instant::now() < deadline, "{what} never came");
-                std::thread::sleep(Duration::from_millis(1));
+            waits::until_true(what, || {
+                if done(app) {
+                    return true;
+                }
                 app.refresh();
                 app.marks.poll();
-            }
+                false
+            });
         };
         let new = tmp.path().join("day2/d.jpg");
         std::fs::copy(tmp.path().join("day2/c.jpg"), &new).unwrap();
@@ -5079,17 +5080,17 @@ mod tests {
         let mut app = App::new(&ctx, Some(root.clone()), Some(cache));
         let shape = |app: &mut App| {
             settle(app);
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
+            let mut shape = None;
+            waits::until_true("the thumbnail", || {
                 app.thumbs.poll();
                 let photos = app.rows.iter().map(|row| (row.key.as_path(), &row.photo));
                 app.thumbs.want(photos);
                 if let Thumb::Ready(texture) = app.thumbs.get(&key) {
-                    return texture.resolution();
+                    shape = Some(texture.resolution());
                 }
-                assert!(Instant::now() < deadline, "the thumbnail never came");
-                std::thread::sleep(Duration::from_millis(1));
-            }
+                shape.is_some()
+            });
+            shape.unwrap()
         };
         assert_eq!(shape(&mut app), [30, 20]);
         put(1);
@@ -5109,12 +5110,10 @@ mod tests {
         assert_eq!(app.last_photos.get(&root), Some(&*root.join("b.jpg")));
         let jpeg = root.join("b.jpeg");
         std::fs::rename(root.join("b.jpg"), &jpeg).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while app.current.key() != Some(&jpeg) {
-            assert!(Instant::now() < deadline, "the new JPEG never came");
+        waits::until_true("the new JPEG", || {
             app.refresh();
-            std::thread::sleep(Duration::from_millis(1));
-        }
+            app.current.key() == Some(&jpeg)
+        });
         assert_eq!(app.last_photos.get(&root), Some(&*jpeg));
     }
 
@@ -5127,18 +5126,14 @@ mod tests {
         fs::write(&duplicate, crate::thumbs::tests::jpeg(200, 100)).unwrap();
         let mut app = App::new(&egui::Context::default(), Some(root), None);
         settle(&mut app);
-        let deadline = Instant::now() + Duration::from_secs(20);
         let space = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 200.0));
         let load = |app: &mut App, keys: &[&PathBuf]| {
-            while keys
-                .iter()
-                .any(|key| app.picture.full(key).is_none() || app.picture.is_outdated(key))
-            {
-                assert!(Instant::now() < deadline, "the pictures never came");
-                std::thread::sleep(Duration::from_millis(1));
+            waits::until_true("the pictures", || {
                 app.poll_picture();
                 app.want_near(space, 1.0);
-            }
+                keys.iter()
+                    .all(|key| app.picture.full(key).is_some() && !app.picture.is_outdated(key))
+            });
         };
         // The duplicate's picture is loaded beforehand, as its neighbour.
         load(&mut app, &[&jpeg, &duplicate]);
@@ -5146,11 +5141,10 @@ mod tests {
         let size = egui::vec2(400.0, 300.0);
         app.zoom.toggle(size, space, 1.0, space.center());
         fs::rename(&jpeg, &duplicate).unwrap();
-        while app.current.key() != Some(&*duplicate) {
-            assert!(Instant::now() < deadline, "the new JPEG never came");
+        waits::until_true("the new JPEG", || {
             app.refresh();
-            std::thread::sleep(Duration::from_millis(1));
-        }
+            app.current.key() == Some(&*duplicate)
+        });
         assert!(app.picture.is_outdated(&duplicate));
         app.poll_picture();
         assert!(!app.zoom.is_fit());
@@ -5243,16 +5237,19 @@ mod tests {
     }
 
     /// Takes in marks, as frames would, until `done`.
+    #[track_caller]
     fn poll_marks_until(app: &mut App, done: impl Fn(&App) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !done(app) {
-            assert!(Instant::now() < deadline, "the marks never came");
-            std::thread::sleep(Duration::from_millis(1));
+        waits::until_true("the marks", || {
+            if done(app) {
+                return true;
+            }
             app.poll_marks();
             app.update_rows();
-        }
+            false
+        });
     }
 
+    #[track_caller]
     pub(super) fn read_marks(app: &mut App) {
         poll_marks_until(app, |app| !app.show.is_reading());
     }
@@ -5301,13 +5298,9 @@ mod tests {
         harness
     }
 
+    #[track_caller]
     fn step_until(harness: &mut Harness<'_, App>, done: impl Fn(&Harness<'_, App>) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !done(harness) {
-            assert!(Instant::now() < deadline, "it never came");
-            harness.step();
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        waits::until(harness, "what this line waits for", |harness| done(harness));
     }
 
     /// The window waits for its other threads as it closes, and no photo may go meanwhile.
@@ -5333,10 +5326,7 @@ mod tests {
         let stopping = app.apply.start_once(&ctx, written);
         // It lasts until the run is told to stop, and only then may the first photo go.
         app.details.keep_busy(move || {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !stopping() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            waits::until_true("the word to stop", &stopping);
             say.send(stopping()).unwrap();
             tell.send(()).unwrap();
         });
@@ -6848,7 +6838,7 @@ mod tests {
         assert_eq!(shown(app), "Bc");
         app.marks
             .when_written()
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(waits::PATIENCE)
             .unwrap();
         // Cerno made those sidecars, so they go (D-42). The photo the filter hides keeps its mark.
         assert!(!tmp.path().join("b.xmp").exists() && !tmp.path().join("c.xmp").exists());
@@ -6889,7 +6879,7 @@ mod tests {
         let app = harness.state_mut();
         app.marks
             .when_written()
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(waits::PATIENCE)
             .unwrap();
         assert!(!tmp.path().join("a.xmp").exists() && !tmp.path().join("b.xmp").exists());
     }
@@ -6918,7 +6908,7 @@ mod tests {
         let app = harness.state_mut();
         app.marks
             .when_written()
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(waits::PATIENCE)
             .unwrap();
         assert!(!tmp.path().join("day1/a.xmp").exists());
         assert!(!tmp.path().join("day2/c.xmp").exists());
@@ -6970,10 +6960,7 @@ mod tests {
         step_until(&mut harness, |harness| !harness.state().clear.is_open());
         let wait = |harness: &mut Harness<'_, App>| {
             let marks = &harness.state().marks;
-            marks
-                .when_written()
-                .recv_timeout(Duration::from_secs(10))
-                .unwrap();
+            marks.when_written().recv_timeout(waits::PATIENCE).unwrap();
             harness.run_steps(2);
         };
         wait(&mut harness);
@@ -7001,7 +6988,7 @@ mod tests {
     /// Waits until the marks set or cleared so far are in their sidecars.
     fn wait_until_written(app: &App) {
         let written = app.marks.when_written();
-        written.recv_timeout(Duration::from_secs(10)).unwrap();
+        written.recv_timeout(waits::PATIENCE).unwrap();
     }
 
     /// The window with the Clear marks dialog open on `a.jpg` and `b.jpg`, both marked for delete. With
@@ -7225,14 +7212,15 @@ mod tests {
         app.pick_filter(Filter::Unmarked);
         assert_eq!(shown(&app), "Ce");
         let poll_until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while !there(app) {
-                assert!(Instant::now() < deadline, "it never came: {}", shown(app));
-                std::thread::sleep(Duration::from_millis(1));
+            waits::until_true("the photo in its place", || {
+                if there(app) {
+                    return true;
+                }
                 app.poll_marks();
                 app.refresh();
                 app.update_rows();
-            }
+                false
+            });
         };
         let wait_for = |app: &mut App, expected: &str| {
             poll_until(app, &|app| shown(app) == expected);
@@ -7325,14 +7313,12 @@ mod tests {
         app.mark(MarkKey::Delete);
         app.pick_filter(Filter::Unmarked);
         File::create(tmp.path().join("a.jpg")).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while app.show.photos()[0].kind != cerno_core::Kind::RafJpg || app.show.is_reading() {
-            assert!(Instant::now() < deadline, "the JPEG never came");
-            std::thread::sleep(Duration::from_millis(1));
+        waits::until_true("the JPEG", || {
             app.poll_marks();
             app.refresh();
             app.update_rows();
-        }
+            app.show.photos()[0].kind == cerno_core::Kind::RafJpg && !app.show.is_reading()
+        });
         assert_eq!(shown(&app), "B");
         app.undo();
         assert_eq!(shown(&app), "Ab");
@@ -7421,16 +7407,13 @@ mod tests {
         read_marks(&mut app);
         let gone = tmp.path().join("day2/d.jpg");
         fs::remove_file(&gone).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while list::rows(app.scan.as_ref().unwrap().scanned(), tmp.path())
-            .iter()
-            .any(|row| row.key == gone)
-        {
-            assert!(Instant::now() < deadline, "d.jpg never went");
-            std::thread::sleep(Duration::from_millis(1));
+        waits::until_true("the list without d.jpg", || {
             app.refresh();
             app.update_rows();
-        }
+            list::rows(app.scan.as_ref().unwrap().scanned(), tmp.path())
+                .iter()
+                .all(|row| row.key != gone)
+        });
         assert_eq!(shown(&app), there);
 
         app.undo();
@@ -7451,14 +7434,12 @@ mod tests {
         app.marks
             .clear_all(marked.iter().map(|(row, mark)| (row, mark)));
         File::create(tmp.path().join("a.jpg")).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while app.show.photos()[0].kind != cerno_core::Kind::RafJpg || app.show.is_reading() {
-            assert!(Instant::now() < deadline, "the JPEG never came");
-            std::thread::sleep(Duration::from_millis(1));
+        waits::until_true("the JPEG", || {
             app.poll_marks();
             app.refresh();
             app.update_rows();
-        }
+            app.show.photos()[0].kind == cerno_core::Kind::RafJpg && !app.show.is_reading()
+        });
         let a = app.show.photos()[0].clone();
         assert_eq!(app.marks.get(&a.key), None);
         app.undo();
@@ -7614,11 +7595,8 @@ mod tests {
         // Waits until each photo has its picture and none is loading, and gives the sizes they came
         // in.
         let load = |app: &mut App| {
-            let deadline = Instant::now() + Duration::from_secs(10);
             let mut came = vec![Vec::new(); shapes.len()];
-            while came.iter().any(Vec::is_empty) || !app.picture.is_idle() {
-                assert!(Instant::now() < deadline, "loaded {came:?}");
-                std::thread::sleep(Duration::from_millis(1));
+            waits::until_true("a picture of each photo", || {
                 app.picture.poll();
                 app.want_near(space, 1.0);
                 for (row, came) in app.rows.iter().zip(&mut came) {
@@ -7628,7 +7606,8 @@ mod tests {
                         came.push(texture.resolution());
                     }
                 }
-            }
+                came.iter().all(|sizes| !sizes.is_empty()) && app.picture.is_idle()
+            });
             came
         };
         app.current.pick(&app.rows, 1);
@@ -7654,8 +7633,7 @@ mod tests {
         let size = egui::vec2(400.0, 300.0);
         // The long side of each photo's picture, once they've all come to `expected`.
         let wait = |app: &mut App, expected: [Option<usize>; 6]| {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
+            waits::until_true(&format!("pictures of {expected:?}"), || {
                 app.want_near(space, 1.0);
                 app.picture.poll();
                 let loaded: Vec<_> = app
@@ -7666,12 +7644,8 @@ mod tests {
                         _ => None,
                     })
                     .collect();
-                if loaded == expected {
-                    return;
-                }
-                assert!(Instant::now() < deadline, "loaded {loaded:?}");
-                std::thread::sleep(Duration::from_millis(1));
-            }
+                loaded == expected
+            });
         };
         let fit = Some(100);
         wait(&mut app, [fit, fit, fit, fit, fit, None]);
@@ -7724,18 +7698,11 @@ mod tests {
         let mut harness = crate::one_device::builder()
             .with_size([600.0, 400.0])
             .build_eframe(|cc| styled(cc, app));
-        let deadline = Instant::now() + Duration::from_secs(10);
         let wait_for_details = |harness: &mut Harness<'_, App>| {
-            while harness
-                .state()
-                .details
-                .get(&harness.state().rows[0].key)
-                .is_none()
-            {
-                assert!(Instant::now() < deadline, "the details never came");
-                harness.step();
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            waits::until(harness, "the details", |harness| {
+                let app = harness.state();
+                app.details.get(&app.rows[0].key).is_some()
+            });
         };
         let shift_z = |harness: &mut Harness<'_, App>| {
             let events = [true, false].map(|pressed| egui::Event::Key {
@@ -7760,28 +7727,22 @@ mod tests {
         app.details.set_focus(&key, [0.5, 0.5]);
         // Its turned picture is still to come.
         app.fit();
-        while harness.state().picture.orientation(&key).is_none() {
-            assert!(Instant::now() < deadline, "the picture never came");
-            harness.step();
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        waits::until(&mut harness, "the picture", |harness| {
+            harness.state().picture.orientation(&key).is_some()
+        });
         harness.state_mut().picture.renew(&key);
         shift_z(&mut harness);
         assert!(!harness.state().zoomed());
-        while harness.state().picture.is_outdated(&key) {
-            assert!(Instant::now() < deadline, "the turned picture never came");
-            harness.step();
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        waits::until(&mut harness, "the turned picture", |harness| {
+            !harness.state().picture.is_outdated(&key)
+        });
         // Another app changed it, and its new details are still to come.
         harness.state_mut().details.renew(&key);
         shift_z(&mut harness);
         assert!(!harness.state().zoomed());
-        while !harness.state().details.is_done(&key) {
-            assert!(Instant::now() < deadline, "the new details never came");
-            harness.step();
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        waits::until(&mut harness, "the new details", |harness| {
+            harness.state().details.is_done(&key)
+        });
         let app = harness.state_mut();
         app.details.set_focus(&key, [0.5, 0.5]);
         // Another change was seen, and nothing has been asked for again yet.
@@ -7815,12 +7776,9 @@ mod tests {
         let mut harness = crate::one_device::builder()
             .with_size([600.0, 400.0])
             .build_eframe(|cc| styled(cc, app));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !harness.state().has_all_details() {
-            assert!(Instant::now() < deadline, "the details never came");
-            harness.step();
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        waits::until(&mut harness, "the details", |harness| {
+            harness.state().has_all_details()
+        });
         let app = harness.state_mut();
         let recipe = |app: &App| app.photo_recipe().unwrap().recipe;
         // These photos have no maker notes.
@@ -7840,12 +7798,9 @@ mod tests {
         let mut harness = crate::one_device::builder()
             .with_size([600.0, 400.0])
             .build_eframe(|cc| styled(cc, app));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !harness.state().has_all_details() {
-            assert!(Instant::now() < deadline, "the details never came");
-            harness.step();
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        waits::until(&mut harness, "the details", |harness| {
+            harness.state().has_all_details()
+        });
     }
 
     #[test]
@@ -7869,9 +7824,8 @@ mod tests {
             // Once they come, each photo is on screen for a frame, however fast the key repeats.
             let app = harness.state_mut();
             app.picture = Picture::new(&app.ctx);
-            let deadline = Instant::now() + Duration::from_secs(10);
             let mut at = 2;
-            while at < 8 {
+            waits::until_true("the eighth photo", || {
                 let before = harness.state().drawn.clone();
                 let now = hold(&mut harness, 3);
                 let rows = &harness.state().rows;
@@ -7880,9 +7834,8 @@ mod tests {
                     assert_eq!(before.as_ref(), Some(&rows[at].key), "not shown yet");
                 }
                 at = now;
-                assert!(Instant::now() < deadline, "stuck at {at}");
-                std::thread::sleep(Duration::from_millis(1));
-            }
+                at >= 8
+            });
         }
     }
 
@@ -7980,11 +7933,7 @@ mod tests {
             let app = harness.state_mut();
             app.full_view = full_view;
             app.picture = Picture::new(&app.ctx);
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while hold(&mut harness, 1) < 4 {
-                assert!(Instant::now() < deadline, "stuck");
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            waits::until_true("the last photo", || hold(&mut harness, 1) >= 4);
         }
     }
 
@@ -8585,27 +8534,15 @@ mod tests {
             }],
             1,
         );
-        let deadline = Instant::now() + Duration::from_secs(10);
         // An empty file has no picture to load.
-        while !matches!(app.picture.get(&key), Shown::Failed) {
-            assert!(Instant::now() < deadline, "the picture never came");
+        waits::until_true("the failed picture", || {
             app.picture.poll();
-            std::thread::sleep(Duration::from_millis(1));
-        }
+            matches!(app.picture.get(&key), Shown::Failed)
+        });
         app.select_folder(tmp.path().join("x"));
         app.refresh();
         assert!(app.rows.is_empty());
         assert!(matches!(app.picture.get(&key), Shown::Loading));
-    }
-
-    /// Waits for `what`, which `done` says has come. The limit is long because moving or emptying the
-    /// cache waits for the disk several times in a row. On a busy machine that can take most of a minute.
-    fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(120);
-        while !done() {
-            assert!(Instant::now() < deadline, "{what} never came");
-            std::thread::sleep(Duration::from_millis(1));
-        }
     }
 
     #[test]
@@ -8628,7 +8565,7 @@ mod tests {
             })
         };
         let wait = |harness: &mut Harness<'_, App>, what: &str, done: &dyn Fn(&App) -> bool| {
-            wait_for(what, || {
+            waits::until_true(what, || {
                 harness.step();
                 done(harness.state())
             });
@@ -8653,7 +8590,7 @@ mod tests {
         harness.key_press(egui::Key::Comma);
         wait(&mut harness, "Settings", &|app| app.settings.is_open());
         // The button is off until the first count ends.
-        wait_for("the empty cache", || {
+        waits::until_true("the empty cache", || {
             harness.get_by_label("Empty the cache").click();
             harness.run_ok();
             cache.get(&other).unwrap().is_none()
@@ -8719,7 +8656,7 @@ mod tests {
     }
 
     fn picked(asked: &mpsc::Receiver<(Action, PathBuf)>) -> (Action, PathBuf) {
-        asked.recv_timeout(Duration::from_secs(10)).unwrap()
+        asked.recv_timeout(waits::PATIENCE).unwrap()
     }
 
     #[test]
@@ -8842,12 +8779,9 @@ mod tests {
                 harness.step();
                 harness.step();
                 harness.get_by_label(&format!("{entry}: a.jpg")).click();
-                let deadline = Instant::now() + Duration::from_secs(10);
-                while harness.query_by_label(message).is_none() {
-                    assert!(Instant::now() < deadline, "no message came");
-                    harness.step();
-                    std::thread::sleep(Duration::from_millis(1));
-                }
+                waits::until(&mut harness, "the message", |harness| {
+                    harness.query_by_label(message).is_some()
+                });
             }
         }
     }
@@ -8868,12 +8802,9 @@ mod tests {
             OtherApps::with_run(|_, _| Err(std::io::Error::other("why")));
         harness.get_by_label("Show logs").click();
         let message = "Can't open the folder /state/cerno/logs: why";
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while harness.query_by_label(message).is_none() {
-            assert!(Instant::now() < deadline, "no message came");
-            harness.step();
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        waits::until(&mut harness, "the message", |harness| {
+            harness.query_by_label(message).is_some()
+        });
     }
 
     #[test]
@@ -8904,18 +8835,16 @@ mod tests {
         harness.key_press(egui::Key::Comma);
         harness.run();
         harness.get_by_label("Copy system info").click();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut copied = None;
-        while harness.query_by_label("Copied the system info.").is_none() {
-            assert!(Instant::now() < deadline, "no message came");
-            harness.step();
+        let mut copied: Option<String> = None;
+        waits::until(&mut harness, "the message", |harness| {
             let commands = &harness.output().platform_output.commands;
-            copied = copied.or(commands.iter().find_map(|command| match command {
+            let text = commands.iter().find_map(|command| match command {
                 egui::OutputCommand::CopyText(text) => Some(text.clone()),
                 _ => None,
-            }));
-            std::thread::sleep(Duration::from_millis(1));
-        }
+            });
+            copied = copied.take().or(text);
+            harness.query_by_label("Copied the system info.").is_some()
+        });
         let copied = copied.expect("nothing was copied");
         assert_eq!(copied, details.text());
         assert!(copied.starts_with("Cerno ") && copied.contains(", commit 1a2b3c4d5e6f\n"));
@@ -9217,7 +9146,7 @@ mod tests {
                     app
                 })
             };
-            wait_for("the list of photos", || {
+            waits::until_true("the list of photos", || {
                 harness.step();
                 harness.state().rows.len() == 2
             });
@@ -9226,14 +9155,14 @@ mod tests {
             harness.get_by_label("Browse…").click();
             harness.run_ok();
             // Emptying waits for the first count.
-            wait_for(&format!("the time when {button} is on"), || {
+            waits::until_true(&format!("the time when {button} is on"), || {
                 harness.step();
                 !harness.get_by_label(button).accesskit_node().is_disabled()
             });
             harness.get_by_label(button).click();
             harness.step();
             // No frame from here on.
-            wait_for(&format!("the end of {button}"), || {
+            waits::until_true(&format!("the end of {button}"), || {
                 cache.last_photos().unwrap().is_empty()
             });
             let app = harness.state_mut();
@@ -9326,7 +9255,7 @@ mod tests {
             app.last_border = Some(Border::default());
             app.marks.set_borders(&rows, app.last_border, 0);
             (app.marks.when_written())
-                .recv_timeout(Duration::from_secs(10))
+                .recv_timeout(waits::PATIENCE)
                 .unwrap();
             harness.run_steps(2);
             assert_eq!(closed(&mut harness).get_string(LAST_BORDER), kept);
@@ -9544,12 +9473,9 @@ mod tests {
         harness.run_ok();
         assert!(!harness.state().picture.sharpens_raws(), "not saved yet");
         harness.get_by_label("Save").click();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !harness.state().picture.sharpens_raws() {
-            assert!(Instant::now() < deadline, "the save never took effect");
-            harness.step();
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        waits::until(&mut harness, "the save", |harness| {
+            harness.state().picture.sharpens_raws()
+        });
     }
 
     #[test]
@@ -9709,10 +9635,7 @@ mod tests {
                     arrived: 1,
                     size: 10,
                 })?;
-                let deadline = Instant::now() + Duration::from_secs(10);
-                while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
+                waits::until_true("the word to stop", || stop.load(Ordering::Relaxed));
                 told.store(stop.load(Ordering::Relaxed), Ordering::Relaxed);
                 Err(cerno_update::Error::Stopped)
             });
@@ -9732,14 +9655,9 @@ mod tests {
                     harness.query_by_label(INSTALL).is_some()
                 });
             }
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !heard.load(Ordering::Relaxed) {
-                assert!(
-                    Instant::now() < deadline,
-                    "the download never heard Stop ({close})"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            waits::until_true(&format!("Stop at the download ({close})"), || {
+                heard.load(Ordering::Relaxed)
+            });
         }
     }
 
@@ -9797,7 +9715,7 @@ mod tests {
             let installer: Installer = Arc::new(move |_, stop, progress| {
                 let next = || {
                     let told = told.lock().unwrap();
-                    told.recv_timeout(Duration::from_secs(10)).unwrap();
+                    told.recv_timeout(waits::PATIENCE).unwrap();
                 };
                 progress(Step::Arrived {
                     arrived: 1,
@@ -10004,13 +9922,11 @@ mod tests {
         assert_eq!(names(&app), ["a", "b", "c", "d"]);
         select_all(&mut app);
         fs::remove_file(tmp.path().join("b.jpg")).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while names(&app) != ["a", "c", "d"] {
-            assert!(Instant::now() < deadline, "b.jpg never went");
-            std::thread::sleep(Duration::from_millis(1));
+        waits::until_true("the list without b.jpg", || {
             app.refresh();
             app.update_rows();
-        }
+            names(&app) == ["a", "c", "d"]
+        });
         assert_eq!(selected(&app), ["a", "c", "d"]);
         assert_eq!(app.selection.len(), 3);
     }
@@ -10085,7 +10001,8 @@ mod tests {
             .stderr(File::create(&err).unwrap())
             .spawn()
             .unwrap();
-        let until = Instant::now() + Duration::from_secs(120);
+        // Longer than a wait in the child, which then says itself what never came.
+        let until = Instant::now() + 2 * waits::PATIENCE;
         let status = loop {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
@@ -10094,7 +10011,7 @@ mod tests {
                 let _ = child.kill();
                 let _ = child.wait();
                 let stderr = fs::read_to_string(&err).unwrap_or_default();
-                panic!("{name} didn't end within two minutes:\n{stderr}");
+                panic!("{name} never ended:\n{stderr}");
             }
             std::thread::sleep(Duration::from_millis(20));
         };
@@ -10153,12 +10070,7 @@ mod tests {
                     .and_then(|report| fs::read_to_string(report).ok())
                     .is_some_and(|text| text.ends_with("There's no log file to add.\n"))
             };
-            let deadline = Instant::now() + Duration::from_secs(30);
-            while !written() {
-                assert!(Instant::now() < deadline, "no whole report came");
-                harness.step();
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            waits::until(&mut harness, "the whole report", |_| written());
             // The window goes on, and then closes normally.
             harness.run();
             eframe::App::on_exit(harness.state_mut());
@@ -10192,7 +10104,7 @@ mod tests {
             .get_by_label(crate::other_apps::SHOW_IN_FOLDER)
             .click();
         harness.run();
-        let picked = asked.recv_timeout(Duration::from_secs(10)).unwrap();
+        let picked = asked.recv_timeout(waits::PATIENCE).unwrap();
         assert_eq!(picked, (Action::ShowInFolder, report));
         harness.get_by_label(crate::crash_warning::CLOSE).click();
         harness.run();

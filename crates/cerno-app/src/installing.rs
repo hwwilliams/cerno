@@ -425,7 +425,7 @@ mod tests {
             let last_checks = Mutex::new(last_checks);
             let installer: Installer = Arc::new(move |_, _, progress| {
                 let last_checks = last_checks.lock().unwrap();
-                last_checks.recv_timeout(Duration::from_secs(10)).unwrap();
+                last_checks.recv_timeout(crate::waits::PATIENCE).unwrap();
                 progress(Step::Replacing)?;
                 done.store(true, Ordering::Relaxed);
                 Ok(())
