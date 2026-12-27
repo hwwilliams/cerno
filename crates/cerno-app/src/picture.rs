@@ -654,7 +654,6 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Slot> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
 
     use super::*;
 
@@ -883,7 +882,7 @@ mod tests {
         assert_eq!(picture.full(&key), Some((900, 600)));
         // Known to have a raw now, it's developed, by the other worker.
         want(&mut picture, &key, &p, 900);
-        let done = picture.done.recv_timeout(Duration::from_secs(10)).unwrap();
+        let done = picture.done.recv_timeout(crate::waits::PATIENCE).unwrap();
         assert_eq!((done.asked.kind, done.asked.size), (Kind::Develop, px(900)));
         assert!(done.image.is_none(), "it has no raw data");
     }
