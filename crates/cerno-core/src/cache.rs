@@ -166,9 +166,10 @@ impl Cache {
     /// app can leave its size and time as they were. The one kept goes first, so it doesn't come back
     /// when the photo can't be read now.
     pub fn rgb_afresh(&self, photo: &Photo, long: u32) -> io::Result<Rgb> {
-        let stamp = Stamp::of(photo)?;
-        let _ = self.with_db(|inner, _| inner.forget(&stamp.path));
-        self.make(photo, stamp)?.rgb(long)
+        // By its path, since the file may be gone for a moment.
+        let path = key(thumbnail_file(photo)?)?;
+        let _ = self.with_db(|inner, _| inner.forget(&path));
+        self.make(photo, Stamp::of(photo)?)?.rgb(long)
     }
 
     /// Makes the photo's thumbnail and keeps it. `stamp` is from before it was made: if the file
@@ -203,10 +204,11 @@ impl Cache {
     /// As `details`, but read again even when the cache has them, for a photo known to have changed.
     /// Those kept go first, as in `rgb_afresh`.
     pub fn details_afresh(&self, photo: &Photo) -> io::Result<ShotDetails> {
-        self.details_if(photo, |stamp| {
-            let _ = self.with_db(|inner, _| inner.forget_details(&stamp.path));
-            None
-        })
+        for file in photo.images() {
+            let path = key(file)?;
+            let _ = self.with_db(|inner, _| inner.forget_details(&path));
+        }
+        self.details_if(photo, |_| None)
     }
 
     /// The photo's details. Those of a file that `kept` gives none for are read and kept.
@@ -1371,6 +1373,26 @@ mod tests {
         file.set_modified(old.modified().unwrap()).unwrap();
         assert!(cache.rgb_afresh(&p, 64).is_err());
         assert!(cache.rgb(&p, 64).is_err(), "the old one came back");
+    }
+
+    #[test]
+    fn what_was_kept_of_a_photo_goes_even_when_its_file_is_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", detailed_jpeg((1, 250)))]);
+        let cache = open(tmp.path());
+        cache.rgb(&p, 64).unwrap();
+        cache.details(&p).unwrap();
+        // Another app replaces the file, which is gone for a moment.
+        let (jpg, away) = (p.jpg().unwrap(), tmp.path().join("away"));
+        fs::rename(jpg, &away).unwrap();
+        assert!(cache.rgb_afresh(&p, 64).is_err());
+        assert!(cache.details_afresh(&p).is_err());
+        // It keeps its size and time.
+        fs::rename(&away, jpg).unwrap();
+        let stamp = Stamp::of_file(jpg).unwrap();
+        let details = cache.with_db(|inner, _| inner.details(&stamp)).unwrap();
+        assert!(details.is_none(), "the old details came back");
+        assert!(cache.get(&p).unwrap().is_none(), "the old one came back");
     }
 
     #[cfg(unix)]
