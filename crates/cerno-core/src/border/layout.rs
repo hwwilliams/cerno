@@ -66,6 +66,9 @@ const LEAST_WIDTH: f64 = 300.0;
 const COLUMN_GAP: f64 = 1.5 * FULL_SIZE;
 const MOST_COLUMN: f64 = 460.0;
 
+/// The pieces of a whole exposure: the focal length, the aperture, the shutter speed and the ISO.
+const MOST_EXPOSURE: usize = 4;
+
 /// The room between the bottom bar's two sides, and between its rule and the text after it.
 const BAR_GAP: f64 = 1.2 * FULL_SIZE;
 const RULE_GAP: f64 = 1.1 * FULL_SIZE;
@@ -134,8 +137,8 @@ fn tiers(words: &BorderWords, card: bool, wide: f64) -> Caption {
 }
 
 /// The recipe on the right, and everything else on the left. The left column is as wide as its longest
-/// line. When the recipe doesn't fit beside it, the exposure takes two lines. When that isn't enough,
-/// the text is made smaller.
+/// line. When the recipe doesn't fit beside it, the exposure wraps two pieces to a line. When that isn't
+/// enough, the text is made smaller.
 fn columns(words: &BorderWords, wide: f64) -> Caption {
     let (camera, exposure, recipe) = (camera(words), pieces(&words.exposure, FULL), recipe(words));
     let tail = [small(&words.date), small(&words.file_name)].concat();
@@ -143,29 +146,31 @@ fn columns(words: &BorderWords, wide: f64) -> Caption {
 
     let widest = |lines: &[&[Piece]]| {
         let widths = lines.iter().map(|line| line_width(line));
-        widths.fold(0.0, f64::max).min(MOST_COLUMN)
+        widths.fold(0.0, f64::max)
     };
     let (first, second) = exposure.split_at(exposure.len().min(2));
     let mut narrow = vec![camera.as_slice(), first, second];
     narrow.extend(tail.chunks(1));
-    let narrow = widest(&narrow);
-    let right = widest(&[&recipe]).max(if grid { GRID_WIDTH } else { 0.0 });
+    let narrow = widest(&narrow).min(MOST_COLUMN);
+    let right = widest(&[&recipe])
+        .min(MOST_COLUMN)
+        .max(if grid { GRID_WIDTH } else { 0.0 });
     let gap = if narrow > 0.0 && right > 0.0 {
         COLUMN_GAP
     } else {
         0.0
     };
-    let mut left = widest(&[&camera, &exposure, &tail]).min(wide / 2.0);
-    if wide - left - gap < right || left < narrow {
-        left = narrow;
-    }
+    let left = (widest(&[&camera, &exposure, &tail]).min(wide - gap - right)).max(narrow);
     let room = wide.max(left + gap + right);
     let right = room - left - gap;
 
     let mut first = Caption::default();
-    for line in [camera, exposure, tail] {
-        first.add(&pack(line, left), left, LEFT);
+    first.add(&pack(camera, left), left, LEFT);
+    let on_one_line = line_width(&exposure) <= left + HAIR;
+    for line in exposure.chunks(if on_one_line { MOST_EXPOSURE } else { 2 }) {
+        first.add(&pack(line.to_vec(), left), left, LEFT);
     }
+    first.add(&pack(tail, left), left, LEFT);
     let mut second = Caption::default();
     second.add(&pack(recipe, right), right, RIGHT);
     if grid {
@@ -564,6 +569,44 @@ pub(super) mod tests {
                 assert!(short + SMALL_SIZE < long, "{layout:?}");
             }
         }
+    }
+
+    #[test]
+    fn two_columns_wrap_only_what_has_no_room() {
+        let lines = |words: &BorderWords, wide| -> Vec<Vec<String>> {
+            let caption = caption(words, BorderLayout::TwoColumns, wide).unwrap();
+            let mut lines: Vec<(f64, Vec<String>)> = Vec::new();
+            for run in caption.runs.into_iter().filter(|run| run.text != "·") {
+                match lines.last_mut() {
+                    Some((at, line)) if *at == run.baseline => line.push(run.text),
+                    _ => lines.push((run.baseline, vec![run.text])),
+                }
+            }
+            lines.into_iter().map(|(_, line)| line).collect()
+        };
+        // A portrait photo without a recipe: the left column has the whole width.
+        let mut words = BorderWords {
+            settings: Vec::new(),
+            recipe_name: None,
+            film: None,
+            ..mockup_words()
+        };
+        assert_eq!(lines(&words, 615.0)[1].len(), 4);
+        // A name that needs more than the most a column asks for, and still has room.
+        words.file_name = Some("A long file name ".repeat(4).trim().into());
+        words.date = None;
+        assert_eq!(lines(&words, 948.0).len(), 3);
+        // Without the exposure, nothing takes its line.
+        words.exposure.clear();
+        let height = caption(&words, BorderLayout::TwoColumns, 948.0)
+            .unwrap()
+            .height;
+        assert_eq!(height, line_height(FULL_SIZE) + line_height(SMALL_SIZE));
+        // With the recipe beside it, two pieces to a line, however wide the name makes the column.
+        words = mockup_words();
+        words.camera = Some("FUJIFILM X100VI with a long name".into());
+        let lines = lines(&words, 615.0);
+        assert_eq!((lines[1].len(), lines[2].len()), (2, 2), "{lines:?}");
     }
 
     #[test]
