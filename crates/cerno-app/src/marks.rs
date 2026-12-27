@@ -380,6 +380,8 @@ enum Written {
 pub struct Bordered {
     pub border: Option<Border>,
     pub photos: usize,
+    /// How many more were selected, and can't have a border.
+    pub left_out: usize,
 }
 
 /// A mark, turn, crop or border that couldn't be written. For a batch, the first that failed.
@@ -418,6 +420,7 @@ struct Bordering {
 struct Batch {
     /// What its photos get, when it's a batch of borders.
     border: Option<Border>,
+    left_out: usize,
     left: usize,
     written: usize,
     failed: Option<Failed>,
@@ -589,6 +592,7 @@ impl Marks {
                             self.bordered.push(Bordered {
                                 border: batch.border,
                                 photos: batch.written,
+                                left_out: batch.left_out,
                             });
                         }
                         failures.extend(batch.failed);
@@ -729,6 +733,7 @@ impl Marks {
         self.batches += 1;
         let batch = Batch {
             border,
+            left_out: 0,
             left: writes,
             written: 0,
             failed: None,
@@ -827,18 +832,23 @@ impl Marks {
         std::mem::take(&mut self.cropped)
     }
 
-    /// Gives these photos this border, or none. It shows at once, and is written in the background. `take_bordered` gives the batch once it's done, and `poll` gives
-    /// any failure.
+    /// Gives these photos this border, or none. It shows at once, and is written in the background.
+    /// `take_bordered` gives the batch once it's done, with how many photos were `left_out` of it, and
+    /// `poll` gives any failure.
     pub fn set_borders<'a>(
         &mut self,
         rows: impl IntoIterator<Item = &'a Row>,
         border: Option<Border>,
+        left_out: usize,
     ) {
         let rows: Vec<_> = rows.into_iter().collect();
         if rows.is_empty() {
             return;
         }
         let batch = self.new_batch(rows.len(), border);
+        if let Some(batch) = self.in_flight.get_mut(&batch) {
+            batch.left_out = left_out;
+        }
         let mut queue = lock(&self.shared);
         for row in rows {
             self.writes += 1;
@@ -1756,12 +1766,19 @@ pub(crate) mod tests {
         let mut marks = Marks::new(&egui::Context::default());
         marks.set(&row, delete());
         for border in [Some(Border::default()), black_border(), None] {
-            marks.set_borders([&row], border);
+            marks.set_borders([&row], border, 0);
             assert_eq!(marks.border(&row.key), border);
             assert!(marks.is_bordering(&row.key));
             assert_eq!(
                 written_borders(&mut marks),
-                (vec![Bordered { border, photos: 1 }], vec![])
+                (
+                    vec![Bordered {
+                        border,
+                        photos: 1,
+                        left_out: 0
+                    }],
+                    vec![]
+                )
             );
             assert!(!marks.is_bordering(&row.key));
             let fields = read_sidecar(&row.photo).unwrap();
@@ -1782,16 +1799,23 @@ pub(crate) mod tests {
         marks.read_now(&rows[0]);
         marks.read_now(&rows[1]);
         let border = Some(Border::default());
-        marks.set_borders([], border);
+        marks.set_borders([], border, 0);
         assert!(marks.in_flight.is_empty());
-        marks.set_borders(&rows, border);
+        marks.set_borders(&rows, border, 0);
         assert_eq!(marks.border(&rows[0].key), border);
         assert!(!marks.is_known(&unread.key));
         assert_eq!(marks.border(&unread.key), border);
         assert!(marks.is_bordering(&unread.key));
         assert_eq!(
             written_borders(&mut marks),
-            (vec![Bordered { border, photos: 3 }], vec![])
+            (
+                vec![Bordered {
+                    border,
+                    photos: 3,
+                    left_out: 0
+                }],
+                vec![]
+            )
         );
         for row in &rows {
             assert_eq!(read_sidecar(&row.photo).unwrap().border, border);
@@ -1814,7 +1838,7 @@ pub(crate) mod tests {
         // Nothing is written, as in the middle of a large batch.
         let (mut marks, _send) = Marks::without_worker();
         let border = Some(Border::default());
-        marks.set_borders([row], border);
+        marks.set_borders([row], border, 0);
         marks.read_now(row);
         assert_eq!(marks.border(&row.key), border);
         marks.clear();
@@ -1835,7 +1859,7 @@ pub(crate) mod tests {
         marks.read_now(row);
         let first = Some(Border::default());
         let second = black_border();
-        marks.set_borders([row], first);
+        marks.set_borders([row], first, 0);
         let late_read = |marks: &mut Marks| {
             send.send(Done::Read {
                 generation: marks.generation,
@@ -1846,7 +1870,7 @@ pub(crate) mod tests {
         };
         late_read(&mut marks);
         assert_eq!(marks.border(&row.key), first);
-        marks.set_borders([row], second);
+        marks.set_borders([row], second, 0);
         late_read(&mut marks);
         assert_eq!(marks.border(&row.key), second);
         for newest in [false, true] {
@@ -1887,18 +1911,25 @@ pub(crate) mod tests {
             marks.read_now(row);
         }
         let border = black_border();
-        marks.set_borders(&rows, border);
+        marks.set_borders(&rows, border, 1);
         assert_eq!(marks.border(&rows[0].key), border);
         let why = "Can't change the borders of 3 photos. The first is a: the sidecar is read-only";
         assert_eq!(
             written_borders(&mut marks),
-            (vec![Bordered { border, photos: 2 }], vec![why.to_owned()])
+            (
+                vec![Bordered {
+                    border,
+                    photos: 2,
+                    left_out: 1
+                }],
+                vec![why.to_owned()]
+            )
         );
         for row in &rows[..3] {
             assert_eq!(marks.border(&row.key), original);
             assert!(!marks.is_bordering(&row.key));
         }
-        marks.set_borders([&rows[0]], None);
+        marks.set_borders([&rows[0]], None, 0);
         let why = "Can't change the border of a: the sidecar is read-only";
         assert_eq!(written_borders(&mut marks), (vec![], vec![why.to_owned()]));
         assert_eq!(marks.border(&rows[0].key), original);
