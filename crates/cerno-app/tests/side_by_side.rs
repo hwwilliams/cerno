@@ -480,3 +480,22 @@ fn a_broken_photo_warns_on_its_side_and_the_other_side_still_zooms() {
         h.query_by_label("Right side: b").is_some()
     });
 }
+
+#[test]
+fn tab_leaves_the_keyboard_focus_alone() {
+    let tmp = four();
+    let mut h = open(tmp.path(), Settings::default());
+    press(&mut h, Key::S);
+    for active in [1, 0] {
+        press(&mut h, Key::Tab);
+        pair(&mut h, ["a", "b"], active);
+        assert_eq!(h.ctx.memory(|memory| memory.focused()), None);
+    }
+    // Both in one frame.
+    press(&mut h, Key::S);
+    h.key_press(Key::S);
+    h.key_press(Key::Tab);
+    h.run();
+    pair(&mut h, ["a", "b"], 1);
+    assert_eq!(h.ctx.memory(|memory| memory.focused()), None);
+}

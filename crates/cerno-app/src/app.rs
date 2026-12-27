@@ -2634,10 +2634,11 @@ impl App {
     /// each repeat. In the strip and in full view, a repeat steps only once the current photo's
     /// picture has been on screen, so a held key goes as fast as the pictures load (D-107). Only
     /// keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay free for other commands.
-    /// Tab counts only in side by side (D-26). The exceptions are ? and U, which count with Shift too, [ and ], which count with Option on
-    /// a Mac, Shift+Z, and Z and Enter, which count with Ctrl or Cmd. None acts while a dialog is
-    /// open. In crop mode and border mode, only the keys in `edit_key` act. With no folder open, Enter is for the
-    /// control with the focus. Gives whether any key acted.
+    /// The exceptions are ? and U, which count with Shift too, [ and ], which count with Option on a
+    /// Mac, Shift+Z, and Z and Enter, which count with Ctrl or Cmd. Tab counts only in side by side, and
+    /// moves the keyboard focus elsewhere. None acts while a dialog is open. In crop mode and border mode,
+    /// only the keys in `edit_key` act. With no folder open, Enter is for the control with the focus. Gives
+    /// whether any key acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
         // Even when the keys go elsewhere, or one let go of then would stay down.
         ctx.input_mut(|input| self.held_keys.update(input));
@@ -2648,6 +2649,7 @@ impl App {
         let mut events = ctx.input_mut(|input| std::mem::take(&mut input.events));
         let mut acted = false;
         let mut arrows = false;
+        let mut has_switched = false;
         // An arrow has gone to the border bar's slider, which moves once the bar is drawn.
         let mut has_slid = false;
         events.retain(|event| {
@@ -2718,6 +2720,7 @@ impl App {
             let held = can_zoom && matches!(key, egui::Key::Z | egui::Key::Escape);
             let is_side = comparing && *key == egui::Key::Tab;
             arrows |= is_side;
+            has_switched |= is_side;
             let mark = MarkKey::for_key(*key, *physical_key);
             let act = match key {
                 _ if undo => once(Act::Undo),
@@ -2786,6 +2789,10 @@ impl App {
             !consumed
         });
         ctx.input_mut(|input| input.events = events);
+        if has_switched {
+            // Pressed in the same frame as S, Tab has moved the focus already.
+            give_up_focus(ctx);
+        }
         if acted || arrows {
             // egui moves keyboard focus with the arrow keys too. Here they move the photo instead.
             ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
@@ -3701,6 +3708,11 @@ impl eframe::App for App {
         });
         if enter && self.has_keys(&ctx) {
             give_up_focus(&ctx);
+        }
+        // egui moves the focus on with Tab as the bars are drawn, before `keys` switches sides with it.
+        let has_tab = self.compare.is_some() && !self.is_editing() && self.has_keys(&ctx);
+        if has_tab && ctx.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::Tab)) {
+            ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
         }
         if self.full_view {
             self.export_bar(ui);
