@@ -884,7 +884,7 @@ impl App {
             self.jump |= self.in_view && self.current.index() != before;
             if self.rows.is_empty() {
                 // Nothing shows a picture, so nothing else lets go of the last one's.
-                self.picture.want(&[]);
+                self.picture.want(&[], 0);
             }
         }
         if !self.is_scanning() && !self.stale && self.show.is_settled() {
@@ -2302,7 +2302,7 @@ impl App {
             Wanted { key, photo, size }
         });
         let near: Vec<_> = near.collect();
-        self.picture.want(&near);
+        self.picture.want(&near, 1);
     }
 
     /// Back to the browser view, which scrolls to the photo full view was on.
@@ -7994,11 +7994,14 @@ mod tests {
         settle(&mut app);
         let row = app.current_row().unwrap();
         let (key, photo) = (row.key.clone(), row.photo.clone());
-        app.picture.want(&[Wanted {
-            key: &key,
-            photo: &photo,
-            size: Size::long_side(100),
-        }]);
+        app.picture.want(
+            &[Wanted {
+                key: &key,
+                photo: &photo,
+                size: Size::long_side(100),
+            }],
+            1,
+        );
         let deadline = Instant::now() + Duration::from_secs(10);
         // An empty file has no picture to load.
         while !matches!(app.picture.get(&key), Shown::Failed) {
