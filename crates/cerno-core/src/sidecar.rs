@@ -39,7 +39,7 @@ pub fn sidecar_path(photo: &Photo) -> Option<PathBuf> {
 /// The photo's mark, EXIF orientation from 1 to 8, crop and border, read from its sidecar, whichever
 /// app wrote them. The photo shows turned by that orientation in place of its file's own (D-105).
 /// A photo with no sidecar has none of them, and neither has a duplicate (D-86) or a view-only
-/// file (D-180).
+/// file (D-180). A sidecar that is a link to a missing file is an error.
 pub fn read_sidecar(photo: &Photo) -> io::Result<Fields> {
     find(photo)?.map_or(Ok(Fields::default()), |(_, sidecar)| {
         xmp::fields(&sidecar.text)
@@ -368,7 +368,7 @@ pub(crate) fn spellings(folder: &Path, base: &OsStr, ext: &str) -> impl Iterator
 ///
 /// Refuses when something Cerno can't use already has the usual name. On a disk that ignores
 /// letter case, `DSCF0001.xmp` is also `dscf0001.xmp`, so two photos whose base names differ
-/// only in case would share one sidecar. A link to nothing is refused too.
+/// only in case would share one sidecar. A link to nothing is refused too (`on_disk`).
 fn sidecar_for_write(photo: &Photo) -> io::Result<PathBuf> {
     if let Some(path) = photo.sidecar()
         && exists(path)?
@@ -383,24 +383,44 @@ fn sidecar_for_write(photo: &Photo) -> io::Result<PathBuf> {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "another file has the name this photo's sidecar needs, such as one named in another \
-             letter case, or a link to nothing",
+             letter case",
         ));
     }
     Ok(path)
 }
 
-/// The photo's sidecar as its folder holds it now, by the rules a scan finds it by.
+/// The photo's sidecar as its folder holds it now, by the rules a scan finds it by. A link that can't be
+/// followed is an error when there's no other sidecar, since the photo's marks and edits aren't known.
 pub(crate) fn on_disk(photo: &Photo) -> io::Result<Option<PathBuf>> {
-    file_named(folder_of(&new_path(photo)), photo.base(), "xmp")
+    let there = all_named(folder_of(&new_path(photo)), photo.base(), "xmp")?;
+    if let Some(path) = first_file(&there) {
+        return Ok(Some(path));
+    }
+    // A link to a folder isn't a sidecar.
+    for link in there.iter().filter(|path| path.is_symlink()) {
+        Target::of(link, "the sidecar")?;
+    }
+    Ok(None)
 }
 
 /// The file `folder` holds with exactly this base name, and the extension `ext` in any letter case.
-/// Only names are compared, since this runs each time a photo marked or turned since the scan is
-/// loaded.
 pub(crate) fn file_named(folder: &Path, base: &OsStr, ext: &str) -> io::Result<Option<PathBuf>> {
+    Ok(first_file(&all_named(folder, base, ext)?))
+}
+
+/// The first of `paths` that is a file, or a link to one.
+fn first_file(paths: &[PathBuf]) -> Option<PathBuf> {
+    // `Path::is_file` follows a link.
+    paths.iter().find(|path| path.is_file()).cloned()
+}
+
+/// Everything `folder` holds with exactly this base name, and the extension `ext` in any letter case, in
+/// byte order. Only names are compared, since this runs each time a photo marked or turned since the
+/// scan is loaded.
+fn all_named(folder: &Path, base: &OsStr, ext: &str) -> io::Result<Vec<PathBuf>> {
     // Most often there is none, so a quick look comes before reading the folder.
     if any_case(folder, base, ext)?.is_none() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let mut found = Vec::new();
     for entry in fs::read_dir(folder)? {
@@ -408,13 +428,12 @@ pub(crate) fn file_named(folder: &Path, base: &OsStr, ext: &str) -> io::Result<O
         let name = PathBuf::from(entry.file_name());
         let matches = name.file_stem() == Some(base)
             && (name.extension()).is_some_and(|found| found.eq_ignore_ascii_case(ext));
-        // `fs::metadata` follows a link, so a link to a file counts.
-        if matches && fs::metadata(entry.path()).is_ok_and(|m| m.is_file()) {
+        if matches {
             found.push(entry.path());
         }
     }
-    // Of two spellings, the first in byte order.
-    Ok(found.into_iter().min())
+    found.sort();
+    Ok(found)
 }
 
 /// A sidecar as Cerno read it.
@@ -1566,9 +1585,8 @@ pub(crate) mod tests {
         let link = tmp.path().join("a.xmp");
         std::os::unix::fs::symlink(tmp.path().join("missing.xmp"), &link).unwrap();
         let a = photo(tmp.path(), "a");
-        assert_eq!(read_mark(&a).unwrap(), None);
         let err = write_mark(&a, Some(&Mark::Delete)).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(err.to_string().contains("a link to a file"), "{err}");
         assert!(
             fs::symlink_metadata(&link)
                 .unwrap()
@@ -1576,6 +1594,47 @@ pub(crate) mod tests {
                 .is_symlink()
         );
         assert_eq!(names(tmp.path()), ["a.jpg", "a.xmp"]);
+    }
+
+    #[test]
+    fn a_sidecar_that_links_to_nothing_cant_be_read() {
+        use std::os::unix::fs::symlink;
+        // Before the scan and after it, with the extension in either letter case.
+        for (name, scanned) in [("a.xmp", true), ("a.xmp", false), ("a.XMP", true)] {
+            let tmp = folder(&[("a.jpg", ""), ("b.jpg", "")]);
+            let (link, real) = (tmp.path().join(name), tmp.path().join("real"));
+            let text = OTHER_APP.replace("RATING", "-1");
+            fs::write(&real, &text).unwrap();
+            symlink("real", &link).unwrap();
+            let before = photo(tmp.path(), "a");
+            assert_eq!(read_mark(&before).unwrap(), Some(Mark::Delete));
+            fs::rename(&real, tmp.path().join("elsewhere")).unwrap();
+            let a = if scanned {
+                photo(tmp.path(), "a")
+            } else {
+                before
+            };
+            let err = read_sidecar(&a).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "the sidecar is a link to a file that isn't there"
+            );
+            // No other sidecar is made beside it.
+            assert!(write_mark(&a, Some(&Mark::Delete)).is_err());
+            assert_eq!(names(tmp.path()).len(), 4);
+            // A photo with none at all has nothing to read.
+            assert_eq!(
+                read_sidecar(&photo(tmp.path(), "b")).unwrap(),
+                Fields::default()
+            );
+            // It reads again once the file is back.
+            fs::rename(tmp.path().join("elsewhere"), &real).unwrap();
+            assert_eq!(read_mark(&a).unwrap(), Some(Mark::Delete));
+            // A link that leads to itself can't be followed at all.
+            fs::remove_file(&link).unwrap();
+            symlink(name, &link).unwrap();
+            assert!(read_sidecar(&a).is_err());
+        }
     }
 
     #[cfg(unix)]
