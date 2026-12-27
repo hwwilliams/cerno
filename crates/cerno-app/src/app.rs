@@ -799,6 +799,7 @@ impl App {
             self.thumbs.renew(&key);
             self.picture.renew(&key);
             self.details.renew(&key);
+            self.export.renew(&key);
         }
         self.marks.want(self.show.photos());
         if self.all_marks

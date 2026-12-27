@@ -164,6 +164,23 @@ fn apply_crops_sets_the_sizes_and_cuts_the_files_until_its_turned_off() {
 }
 
 #[test]
+fn the_sizes_follow_the_first_photos_file_while_the_dialog_is_open() {
+    let tmp = shoot(&[("a", None), ("b", None)]);
+    let mut harness = open(tmp.path(), Settings::default());
+    harness.key_press(egui::Key::E);
+    assert!(is_on(&mut harness, "Export 1 photo"));
+    harness.get_by_label("24 MP: 48 × 32 px (0.0 MP), quality 90");
+    // Another app saves the photo at another size, twice.
+    for (width, height) in [(80, 40), (24, 64)] {
+        let new = tmp.path().join("new");
+        fs::write(&new, jpeg(width, height)).unwrap();
+        fs::rename(new, tmp.path().join("shoot").join("a.jpg")).unwrap();
+        let label = format!("24 MP: {width} × {height} px (0.0 MP), quality 90");
+        wait(&mut harness, &label, |h| h.query_by_label(&label).is_some());
+    }
+}
+
+#[test]
 fn the_group_the_filter_shows_is_chosen_and_only_its_photos_export() {
     let delete = Some(Mark::Delete);
     let tmp = shoot(&[("a", None), ("b", delete.clone()), ("c", delete)]);
