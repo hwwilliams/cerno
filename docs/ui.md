@@ -7,7 +7,7 @@ Draft. The key map and layouts get tested in a clickable mockup before any code 
 - **Colours:** each one has one meaning (D-109). Blue shows where you are: the current photo, the active side and the focused control. Red marks a photo for delete. Yellow marks it for a move. Orange is for warnings, and a warning triangle comes with it. Everything else is a neutral grey with no tint, so the colours around a photo don't change how it looks. Cerno is always dark, whatever the system is set to (D-118).
 - **Where you are:** the current photo has a blue outline, and selected photos have a white one. A photo that is both has the blue outline with a white edge around it. A thin dark gap keeps the outline apart from the photo. The current folder and filter have a blue bar on their left edge (D-119).
 - **Contrast:** text has at least 4.5 to 1, and the outlines of text boxes and menus have at least 3 to 1 (D-120).
-- **Type:** Atkinson Hyperlegible, in regular and bold (D-110). Its digits differ in width, so the photo's place in the view and each note about the photo in the status bar have a fixed slot. They stay put while stepping. A note too long for the window is cut short, so the mark counts always show. Border text keeps its own typeface.
+- **Type:** Atkinson Hyperlegible, in regular and bold (D-110). Its digits differ in width, so the photo's place in the view and each note about the photo in the status bar have a fixed slot. They stay put while stepping. A note too long for the window is cut short, so the mark counts always show. Border text keeps its own typeface, Instrument Sans.
 - **Nothing covers the photo while you edit or compare** (D-113). The crop bar and the border bar take the place of the strip. Side by side captions sit under the pictures.
 
 ## Views
@@ -334,10 +334,13 @@ The border bar takes the same place as the crop bar. It holds (D-57):
 - **Shape:** Even keeps the same width on every side. 1:1, 4:5 and 3:4 pad the border out to that shape, for posting to Instagram.
 - **Text:** any of camera, exposure, recipe name, film simulation, recipe settings, date and file name.
   - The recipe name shows only when the photo matches a recipe saved in Settings (D-58). The recipe settings are dynamic range, highlight, shadow, colour, sharpness, clarity, noise reduction, grain, colour chrome, FX blue and white balance. When D-Range Priority is on, it shows in place of dynamic range.
+  - The date is the day the photo was taken, such as `2026-12-20`. The file name has no extension. The shutter speed has the unit chosen in Settings (D-186).
+  - A detail that the photo doesn't have is left out.
   - Pieces on one line have a dot between them, including the focal length, aperture, shutter and ISO. The camera name never has dots.
   - Two text sizes (D-64). The camera name and exposure are full size. Everything else is smaller and lighter.
   - There are no brand logos (D-65). The camera name is plain text.
-  - Pieces that don't fit on one line wrap onto the next, and the bottom border grows to hold every line, like a Polaroid. Bottom bar is the exception. The text size is a fixed share of the photo's long side, so it looks the same at every export size. Two columns and Bottom bar shrink it on a photo too narrow for their sides to fit.
+  - Pieces that don't fit on one line wrap onto the next, and the bottom border grows to hold every line, like a Polaroid. Bottom bar is the exception. The text size is a fixed share of the photo's long side, so it looks the same at every export size. Two columns and Bottom bar shrink it on a photo too narrow for their sides to fit. Tiers and Recipe card shrink it only on a very narrow photo.
+  - A name too long for a line breaks between words, or inside a word that is too long itself. The date and the file name take a line each when they don't fit on one. Bottom bar shrinks its text instead. So no name is cut off by the border's edge.
 - **Layout** (D-59, D-63): how the text is arranged. Tiers is the default.
   - **Tiers:** each group starts its own centred line, in this order: camera, exposure, recipe name and film, then recipe settings. The date sits in the bottom-left corner and the file name in the bottom-right, small and light.
   - **Two columns:** camera, exposure, date and file name on the left. Recipe name and film on the right, with the recipe settings in a grid under them. The left column is as wide as its longest line. When the recipe doesn't fit beside it, as on a portrait photo, the exposure wraps two pieces to a line. If the recipe still doesn't fit, the text shrinks until it does.
@@ -383,7 +386,7 @@ Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The pl
 E opens the export dialog. Nothing is written until Export is pressed.
 - **Photos:** this photo, the selected photos, each Show group that has photos, or all photos in view (D-44). The groups are unmarked, marked for delete and one per move target. View-only files are left out of the choices and their counts (D-180). When one is the current photo, nothing is chosen unless there is a selection or a filter. The dialog then says that files of its format can't be exported. The selection is chosen first when there is one, then the group the filter shows.
 - **Size:** one of the presets from Settings (D-48), or Custom. Each choice shows its pixel size and megapixels.
-  - The long side sets the resolution, which is how many pixels the photo has. A photo smaller than the chosen size keeps its own size.
+  - The long side sets the resolution, which is how many pixels the photo has. It includes the border when one is added (D-185). A photo smaller than the chosen size keeps its own size, and its border goes around that.
   - The JPEG quality sets the compression, which is how much detail is thrown away to make the file smaller.
   - A preset can also set a maximum file size. Export then lowers the quality until the file fits. A photo that is still too big at quality 50 isn't saved (D-49).
 - **From a RAF+JPEG pair:** the camera JPEG, or the RAF converted (D-23). A photo with only a RAF exports from the RAF's built-in preview up to 4416 px, and from the developed raw above that (D-67). A photo with only a JPEG always uses the JPEG.
