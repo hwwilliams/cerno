@@ -23,10 +23,11 @@ use cerno_core::log_file::{Homes, LogFile};
 use cerno_core::{Cache, DEFAULT_LIMIT};
 use eframe::egui;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use grid_cells::thumbnail_coverage;
 use log::LevelFilter;
 use sample_pairs::sample_pairs;
 
+mod grid_cells;
 mod one_device;
 mod sample_pairs;
 
@@ -65,26 +66,8 @@ fn shoot(target: &Path) -> tempfile::TempDir {
 
 /// Whether every photo that shows in the grid has its thumbnail.
 fn is_screen_full(harness: &Harness<'_, App>) -> bool {
-    let cells = harness.query_all_by_label_contains("  ·  RAF+JPG");
-    let cells: Vec<_> = cells.map(|cell| cell.rect()).collect();
-    let thumbnails = harness.output().shapes.iter().filter_map(|paint| {
-        let egui::Shape::Mesh(mesh) = &paint.shape else {
-            return None;
-        };
-        let bounds = mesh.calc_bounds();
-        let is_in_a_cell = cells.iter().any(|cell| cell.contains_rect(bounds));
-        let is_picture = mesh.texture_id != egui::TextureId::default();
-        (is_picture && is_in_a_cell).then_some((bounds, paint.clip_rect))
-    });
-    let thumbnails: Vec<_> = thumbnails.collect();
-    // The grid also has cells past its edge, which don't show.
-    let Some((_, grid)) = thumbnails.first() else {
-        return false;
-    };
-    let mut shown = cells
-        .iter()
-        .filter(|cell| cell.intersect(*grid).is_positive());
-    shown.all(|cell| thumbnails.iter().any(|(b, _)| cell.contains_rect(*b)))
+    let coverage = thumbnail_coverage(harness, "  ·  RAF+JPG");
+    coverage.is_some_and(|(loaded, visible)| loaded == visible)
 }
 
 /// A check for a newer version that waits as long as one with no network may, and then fails.

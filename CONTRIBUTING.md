@@ -55,7 +55,9 @@ The speed tests time Cerno in a release build. The [test plan](docs/test-plan.md
 cargo run --release -p cerno-core --example scan_speed -- <folder>
 ```
 
-A pull request that changes one of the actions in the speed targets gives its numbers in its description, with the date. If you can't run the speed test it needs, say so in the pull request.
+On Linux, `tools/speed.py` tells whether your change made Cerno slower than `main`. The test plan says [how to run it and how to read the result](docs/test-plan.md#comparing-a-change-with-main).
+
+A pull request that changes one of the actions in the speed targets gives that result in its description, with the date. If you can't run the speed test it needs, say so in the pull request.
 
 ## Send a pull request
 
