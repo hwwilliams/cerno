@@ -10,7 +10,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::border::Border;
 use crate::crop::{Crop, SavedCrop};
-use crate::file::{self, Target, exists, folder_of, sync_folder};
+use crate::file::{self, Kept, Target, exists, folder_of, sync_folder};
 use crate::pairing::Photo;
 use crate::preview::camera_orientation;
 use crate::thumb::{Turn, turned};
@@ -317,7 +317,12 @@ fn write_once(
         (None, None) => Ok(true),
         (Some(old), Some(new)) if old.text == new => Ok(true),
         (old, Some(new)) => replace(photo, target, old.as_ref(), new.as_bytes()),
-        (Some(old), None) => remove(&target.path, &old),
+        (Some(old), None) => {
+            // It held nothing but what is cleared, so it goes even when the photo has gone.
+            let removed = remove(&target.path, &old)?;
+            refuse_gone(photo)?;
+            Ok(removed)
+        }
     }
 }
 
@@ -449,17 +454,43 @@ fn replace(
     contents: &[u8],
 ) -> io::Result<bool> {
     let path = &target.path;
-    let written = file::replace(path, old.map(|o| &o.permissions), contents, || {
+    let still_wanted = || {
         refuse_gone(photo)?;
         unchanged(path, old)
+    };
+    let Some(old) = old else {
+        let written = file::replace(path, None, contents, still_wanted)?;
+        if written {
+            take_back_if_gone(photo, target, contents)?;
+        }
+        return Ok(written);
+    };
+    // Another Cerno that moved the photo took the sidecar too. Then nothing is written.
+    let Some(kept) = file::replace_keeping(path, &old.permissions, contents, still_wanted)? else {
+        return Ok(false);
+    };
+    refuse_gone(photo).map_err(|gone| match put_old_back(path, old, kept, contents) {
+        Ok(()) => gone,
+        Err(e) => {
+            let why = format!("{gone}, and its old sidecar can't be put back: {e}");
+            io::Error::new(gone.kind(), why)
+        }
     })?;
-    if written {
-        take_back_if_gone(photo, target, contents)?;
-    }
-    Ok(written)
+    Ok(true)
 }
 
-/// Gives an error when the photo has gone, and deletes the sidecar just written at `target` with
+/// Puts the `old` sidecar, `kept` since it was replaced with `contents`, back at `path`. The new one stays
+/// when another app has changed it since, or made it read-only (D-92). Nothing comes back when the new
+/// one has gone with the photo.
+fn put_old_back(path: &Path, old: &Sidecar, kept: Kept, contents: &[u8]) -> io::Result<()> {
+    let is_new = |at: &Path| {
+        let now = read(at)?;
+        Ok(now.is_some_and(|now| now.text.as_bytes() == contents && !now.permissions.readonly()))
+    };
+    kept.put_back(path, &old.permissions, old.text.as_bytes(), is_new)
+}
+
+/// Gives an error when the photo has gone, and deletes the sidecar just made at `target` with
 /// `contents`. It stays while anything still has the name of one of the photo's files, such as a link to a
 /// disk that isn't connected. One that another app has changed since stays, and so does one that was
 /// reached through a link, since it may be another photo's.
@@ -508,6 +539,7 @@ pub(crate) fn remove_when(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::file::tests::set_mode;
     use crate::preview::tests::{camera_jpeg, solid_jpeg};
     use crate::scan_folder;
 
@@ -1100,6 +1132,159 @@ pub(crate) mod tests {
         assert_eq!(names(tmp.path()), ["a.xmp"]);
         take_back_if_gone(&a, &own(&path), b"mine").unwrap_err();
         assert!(names(tmp.path()).is_empty());
+    }
+
+    /// Marks the photo in `tmp` for delete, while another app moves its files away just before the new
+    /// sidecar gets its name. Gives the write's error.
+    fn mark_as_it_goes(tmp: &tempfile::TempDir) -> io::Error {
+        let a = photo(tmp.path(), "a");
+        let files: Vec<PathBuf> = a.images().map(Path::to_owned).collect();
+        file::hooks::on_replace(move |_| {
+            for file in &files {
+                let _ = fs::remove_file(file);
+            }
+        });
+        write_mark(&a, Some(&Mark::Delete)).unwrap_err()
+    }
+
+    /// As on a disk that can't swap two files.
+    const SWAPS: [bool; 2] = [true, false];
+
+    #[test]
+    fn a_sidecar_whose_photo_goes_during_a_write_gets_its_old_text_back() {
+        use std::os::unix::fs::PermissionsExt;
+        // Cerno's own as well, since it can hold a crop or stars.
+        let own = xmp::with_mark(None, Some(&moved("./picks"))).unwrap();
+        for (old, swaps) in [OTHER_APP.replace("RATING", "2"), own.unwrap()]
+            .iter()
+            .flat_map(|old| SWAPS.map(|swaps| (old, swaps)))
+        {
+            file::hooks::ONLY_LINKS.set(!swaps);
+            let tmp = folder(&[("a.raf", ""), ("a.jpg", ""), ("a.xmp", old)]);
+            let path = tmp.path().join("a.xmp");
+            set_mode(&path, 0o640);
+            let error = mark_as_it_goes(&tmp);
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+            assert_eq!(error.to_string(), "the photo isn't there any more");
+            assert_eq!(names(tmp.path()), ["a.xmp"]);
+            assert_eq!(fs::read_to_string(&path).unwrap(), *old);
+            let permissions = fs::metadata(&path).unwrap().permissions();
+            assert_eq!(permissions.mode() & 0o777, 0o640);
+        }
+    }
+
+    #[test]
+    fn a_linked_sidecar_whose_photo_goes_during_a_write_gets_its_old_text_back() {
+        for swaps in SWAPS {
+            file::hooks::ONLY_LINKS.set(!swaps);
+            let old = OTHER_APP.replace("RATING", "2");
+            let tmp = folder(&[("a.jpg", ""), ("real", &old)]);
+            let link = tmp.path().join("a.xmp");
+            std::os::unix::fs::symlink("real", &link).unwrap();
+            mark_as_it_goes(&tmp);
+            assert_eq!(names(tmp.path()), ["a.xmp", "real"]);
+            assert_eq!(fs::read_to_string(&link).unwrap(), old);
+            assert!(link.is_symlink());
+        }
+    }
+
+    #[test]
+    fn a_sidecar_made_for_a_photo_that_goes_during_the_write_is_deleted() {
+        let tmp = folder(&[("a.raf", ""), ("a.jpg", "")]);
+        let error = mark_as_it_goes(&tmp);
+        assert_eq!(error.to_string(), "the photo isn't there any more");
+        assert!(names(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn a_sidecar_that_goes_with_its_photo_during_a_write_stays_gone() {
+        let tmp = folder(&[("a.jpg", ""), ("a.xmp", &OTHER_APP.replace("RATING", "2"))]);
+        let from = tmp.path().to_owned();
+        file::hooks::on_replace(move |_| {
+            let _ = fs::remove_file(from.join("a.jpg"));
+            let _ = fs::remove_file(from.join("a.xmp"));
+        });
+        let error = write_mark(&photo(tmp.path(), "a"), Some(&Mark::Delete)).unwrap_err();
+        assert_eq!(error.to_string(), "the photo isn't there any more");
+        assert!(names(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn a_sidecar_that_holds_only_the_cleared_mark_goes_with_an_error_when_its_photo_does() {
+        let tmp = folder(&[("a.jpg", "")]);
+        let a = photo(tmp.path(), "a");
+        write_mark(&a, Some(&Mark::Delete)).unwrap();
+        let jpg = tmp.path().join("a.jpg");
+        file::hooks::on_hide(move |_| fs::remove_file(&jpg).unwrap());
+        let error = write_mark(&a, None).unwrap_err();
+        assert_eq!(error.to_string(), "the photo isn't there any more");
+        assert!(names(tmp.path()).is_empty());
+    }
+
+    /// Replaces the sidecar `a.xmp`, which holds "old", with "mine", has `then` called with its path, and
+    /// puts the old one back.
+    fn put_back_after(
+        swaps: bool,
+        then: impl FnOnce(&Path),
+    ) -> (tempfile::TempDir, io::Result<()>) {
+        file::hooks::on_replace(|_| {});
+        file::hooks::ONLY_LINKS.set(!swaps);
+        let tmp = folder(&[("a.xmp", "old")]);
+        let path = tmp.path().join("a.xmp");
+        let old = read(&path).unwrap().unwrap();
+        let kept = file::replace_keeping(&path, &old.permissions, b"mine", || Ok(true));
+        let kept = kept.unwrap().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
+        then(&path);
+        let result = put_old_back(&path, &old, kept, b"mine");
+        (tmp, result)
+    }
+
+    #[test]
+    fn what_another_app_does_to_the_new_sidecar_is_kept_when_the_old_one_would_come_back() {
+        let all = |tmp: &tempfile::TempDir| {
+            let read = |name| fs::read_to_string(tmp.path().join(name)).unwrap();
+            names(tmp.path()).into_iter().map(read).collect::<Vec<_>>()
+        };
+        for swaps in SWAPS {
+            let (tmp, result) = put_back_after(swaps, |_| {});
+            result.unwrap();
+            assert_eq!(all(&tmp), ["old"]);
+            // It saves the sidecar, makes it read-only, or takes it away.
+            let (tmp, result) = put_back_after(swaps, |path| fs::write(path, "theirs").unwrap());
+            result.unwrap();
+            assert_eq!(all(&tmp), ["theirs"]);
+            let (tmp, result) = put_back_after(swaps, |path| set_mode(path, 0o444));
+            result.unwrap();
+            assert_eq!(all(&tmp), ["mine"]);
+            let (tmp, result) = put_back_after(swaps, |path| fs::remove_file(path).unwrap());
+            result.unwrap();
+            assert!(all(&tmp).is_empty());
+        }
+    }
+
+    #[test]
+    fn what_another_app_does_just_before_the_old_sidecar_comes_back_is_kept() {
+        // Once the new sidecar was looked at for the last time.
+        let at_last = |act: fn(&Path)| put_back_after(true, |_| file::hooks::on_replace(act));
+        let (tmp, result) = at_last(|path| fs::write(path, "theirs").unwrap());
+        result.unwrap();
+        assert_eq!(names(tmp.path()), ["a.xmp"]);
+        let text = fs::read_to_string(tmp.path().join("a.xmp")).unwrap();
+        assert_eq!(text, "theirs");
+        let (tmp, result) = at_last(|path| fs::remove_file(path).unwrap());
+        result.unwrap();
+        assert!(names(tmp.path()).is_empty());
+        // Something that can't be read has its name, so the old one is kept beside it.
+        let (tmp, result) = at_last(|path| {
+            fs::remove_file(path).unwrap();
+            fs::create_dir(path).unwrap();
+        });
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("the other version is now "), "{error}");
+        let there = names(tmp.path());
+        assert_eq!(there.len(), 2);
+        assert_eq!(fs::read_to_string(tmp.path().join("a.xmp")).unwrap(), "old");
     }
 
     #[test]
