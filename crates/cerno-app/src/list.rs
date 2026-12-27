@@ -42,6 +42,10 @@ pub fn unwatched(why: &Unwatched) -> String {
                 .to_owned()
         }
         Unwatched::Failed(why) => format!(
+            "Can't follow all changes in this folder: {why}. Cerno tries again by itself, and shows \
+             what other apps changed once it can."
+        ),
+        Unwatched::GaveUp(why) => format!(
             "Can't follow all changes in this folder: {why}. Open it again to see what other apps \
              changed."
         ),
@@ -371,9 +375,16 @@ mod tests {
     #[test]
     fn a_folder_that_isnt_followed_says_why() {
         assert!(unwatched(&Unwatched::Network).contains("network drive"));
-        let text = unwatched(&Unwatched::Failed("no room".to_owned()));
-        assert!(text.contains("in this folder: no room. "), "{text}");
-        assert!(!text.contains("  "), "{text}");
+        let failed = unwatched(&Unwatched::Failed("no room".to_owned()));
+        let gave_up = unwatched(&Unwatched::GaveUp("no room".to_owned()));
+        for text in [&failed, &gave_up] {
+            assert!(text.contains("in this folder: no room. "), "{text}");
+            assert!(!text.contains("  "), "{text}");
+        }
+        // Only a folder that's never tried again has to be opened again.
+        assert!(failed.contains("tries again by itself"), "{failed}");
+        assert!(!failed.contains("Open it again"), "{failed}");
+        assert!(gave_up.contains("Open it again"), "{gave_up}");
     }
 
     #[test]
