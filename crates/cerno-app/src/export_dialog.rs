@@ -703,6 +703,8 @@ struct FirstPhoto {
     sidecar: (Option<bool>, Option<u16>, Option<SavedCrop>, Option<Border>),
     /// Whether a crop was still on its way to the sidecar then.
     cropping: bool,
+    /// Whether a border was still on its way to the sidecar then.
+    bordering: bool,
     /// None when it can't be read.
     size: Option<FullSize>,
 }
@@ -954,6 +956,7 @@ impl Open {
                 marks.border(&row.key),
             );
             let cropping = marks.is_cropping(&row.key);
+            let bordering = marks.is_bordering(&row.key);
             let known = (self.first.as_ref()).filter(|first| {
                 first.key == row.key
                     && first.from_raf == from_raf
@@ -961,6 +964,7 @@ impl Open {
                     && first.border == border
                     && first.sidecar == sidecar
                     && first.cropping == cropping
+                    && first.bordering == bordering
             });
             if known.is_none() {
                 // Only the files' headers, the shot details and the sidecar are read, once for each change.
@@ -972,6 +976,7 @@ impl Open {
                     border,
                     sidecar,
                     cropping,
+                    bordering,
                     size: export::full_size(&row.photo, from_raf, crop, words.as_ref()).ok(),
                 });
             }
