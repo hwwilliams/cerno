@@ -3084,7 +3084,7 @@ impl App {
             None => self.notice.say("Nothing to undo."),
             Some(ToUndo::Mark(row)) => {
                 let row = row.clone();
-                let now = self.go_back_to(&row);
+                let now = self.go_back_to(&row, &[]);
                 self.marks
                     .undo(|_| now.clone().unwrap_or_else(|| row.clone()));
                 self.flash.clear();
@@ -3129,19 +3129,12 @@ impl App {
             .iter()
             .find(|row| Some(row.key.as_path()) == self.current.key());
         let to = current.or(here.last()).map_or(last, |row| *row).clone();
-        self.go_back_to(&to);
-        // The folder may have changed.
-        let find = browse::FindAgain::new(self.show.photos());
-        let here = rows.iter().filter_map(|row| find.row(row));
-        let keys: Vec<PathBuf> = here.map(|row| row.key.clone()).collect();
-        for key in keys {
-            self.show.keep(&key);
-        }
-        self.update_rows();
+        self.go_back_to(&to, rows);
     }
 
-    /// Goes back to the photo whose row this was, for undo. Gives the row it has now, when it's still there.
-    fn go_back_to(&mut self, row: &Row) -> Option<Row> {
+    /// Goes back to the photo whose row this was, for undo, and shows it and the others of its `group` that
+    /// the filter hides. Gives the row it has now, when it's still there.
+    fn go_back_to(&mut self, row: &Row, group: &[Row]) -> Option<Row> {
         // It may have got, lost or changed its JPEG since, and then its row has another key.
         let row_now = |show: &Show| {
             let photos = show.photos();
@@ -3165,6 +3158,10 @@ impl App {
         }
         if let Some(now) = &now {
             self.show.keep(&now.key);
+            let find = browse::FindAgain::new(self.show.photos());
+            let others = group.iter().filter_map(|row| find.row(row));
+            let others: Vec<PathBuf> = others.map(|row| row.key.clone()).collect();
+            others.iter().for_each(|key| self.show.keep(key));
             self.update_rows();
             if let Some(i) = self.rows.iter().position(|r| r.key == now.key) {
                 self.go_to(i);
@@ -3190,18 +3187,17 @@ impl App {
                 photos,
                 left_out,
             } = finished;
-            let text = match given {
+            let (text, have) = match given {
                 Given::Border(border) => {
                     self.kept_border = border.or(self.kept_border);
-                    border_saved(border, photos) + &left_out_text(left_out, "have one")
+                    (border_saved(border, photos), "have one")
                 }
                 Given::Mark(mark) => {
                     let targets = &self.settings.in_use.targets;
-                    marks_changed(mark.as_ref(), photos, targets)
-                        + &left_out_text(left_out, "be marked")
+                    (marks_changed(mark.as_ref(), photos, targets), "be marked")
                 }
             };
-            self.notice.say(text);
+            self.notice.say(text + &left_out_text(left_out, have));
         }
         for key in self.marks.take_turned() {
             self.picture.renew(&key);
@@ -4539,20 +4535,20 @@ fn border_saved(border: Option<Border>, photos: usize) -> String {
 /// The message for a key that gave the selected photos `mark`, or cleared their marks. `photos` is how many
 /// of them it changed.
 fn marks_changed(mark: Option<&Mark>, photos: usize, targets: &[MoveTarget]) -> String {
+    let count = list::photos(photos);
     let Some(mark) = mark else {
         return match photos {
             0 => "None of the selected photos has a mark.".to_owned(),
-            1 => "Mark cleared from 1 photo.".to_owned(),
-            _ => format!("Marks cleared from {photos} photos."),
+            1 => format!("Mark cleared from {count}."),
+            _ => format!("Marks cleared from {count}."),
         };
     };
     if photos == 0 {
         return "The selected photos already have this mark.".to_owned();
     }
-    let photos = list::photos(photos);
     match list::tag_texts(mark, targets).and_then(|mut texts| texts.next()) {
-        Some(target) => format!("{photos} marked for {target}."),
-        None => format!("{photos} {}.", list::mark_label(mark)),
+        Some(target) => format!("{count} marked for {target}."),
+        None => format!("{count} {}.", list::mark_label(mark)),
     }
 }
 

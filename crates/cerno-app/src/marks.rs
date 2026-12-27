@@ -19,8 +19,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cerno_core::settings::TARGETS;
 use cerno_core::{
-    Before, Border, Crop, Fields, Mark, Photo, SavedCrop, Turn, put_back, read_sidecar, turn_photo,
-    write_border, write_crop, write_mark_keeping,
+    Before, Border, Crop, Fields, Mark, Photo, SavedCrop, Turn, is_gone, put_back, read_sidecar,
+    turn_photo, write_border, write_crop, write_mark_keeping,
 };
 use eframe::egui;
 
@@ -722,7 +722,8 @@ impl Marks {
     /// written to the sidecar in the background. `poll` says when that fails.
     pub fn set(&mut self, row: &Row, mark: Option<Mark>) {
         let before = self.read_now(row);
-        self.write(row, mark.clone(), What::Mark(mark), None);
+        let edit = self.write(row, mark.clone(), What::Mark(mark), None);
+        self.queue([edit]);
         self.changes.push(Change {
             row: row.clone(),
             step: Step::Mark,
@@ -769,8 +770,10 @@ impl Marks {
             return;
         }
         let batch = self.new_batch(photos.len(), given, left_out);
+        let mut edits = Vec::with_capacity(photos.len());
         for (row, before) in photos {
-            self.write(row, mark.clone(), What::Mark(mark.clone()), Some(batch));
+            let what = What::Mark(mark.clone());
+            edits.push(self.write(row, mark.clone(), what, Some(batch)));
             self.changes.push(Change {
                 row: row.clone(),
                 step: step(batch),
@@ -779,6 +782,7 @@ impl Marks {
                 undone: false,
             });
         }
+        self.queue(edits);
     }
 
     /// Starts a batch of `writes` writes, and gives its number.
@@ -833,24 +837,26 @@ impl Marks {
             Step::Mark => None,
             Step::Selected(_) | Step::Clearing(_) => Some(self.new_batch(undo.len(), None, 0)),
         };
+        let mut edits = Vec::with_capacity(undo.len());
         for i in undo {
             let change = &mut self.changes[i];
             change.undone = true;
             let (before, what) = (change.before.clone(), What::Undo(change.write));
             let row = now(&change.row);
-            self.write(&row, before, what, batch);
+            edits.push(self.write(&row, before, what, batch));
         }
+        self.queue(edits);
     }
 
     /// Turns `row`'s photo 90°, in the background. `take_turned` gives it once that's written, and
     /// `poll` says when it fails.
     pub fn turn(&mut self, row: &Row, turn: Turn) {
         self.turning.push(row.key.clone());
-        self.queue(Edit::Turn {
+        self.queue([Edit::Turn {
             key: row.key.clone(),
             photo: row.photo.clone(),
             turn,
-        });
+        }]);
     }
 
     /// Whether a turn of the photo is still to be written, by its row's key.
@@ -872,12 +878,12 @@ impl Marks {
         let held = self.held(&row.key, &row.photo);
         held.crop = crop.map(SavedCrop::Straight);
         held.cropping = Some(number);
-        self.queue(Edit::Crop {
+        self.queue([Edit::Crop {
             number,
             key: row.key.clone(),
             photo: row.photo.clone(),
             crop,
-        });
+        }]);
     }
 
     /// Whether a crop of the photo is still to be written, by its row's key.
@@ -934,9 +940,9 @@ impl Marks {
         std::mem::take(&mut self.finished)
     }
 
-    /// Queues a write for `row`'s photo, as part of `batch` if it has one. It has `mark` until the worker
-    /// says what its sidecar holds.
-    fn write(&mut self, row: &Row, mark: Option<Mark>, what: What, batch: Option<u64>) {
+    /// Makes a write for `row`'s photo, as part of `batch` if it has one. The caller queues it. The photo has
+    /// `mark` until the worker says what its sidecar holds.
+    fn write(&mut self, row: &Row, mark: Option<Mark>, what: What, batch: Option<u64>) -> Edit {
         self.writes += 1;
         let write = self.writes;
         let held = match batch {
@@ -950,18 +956,18 @@ impl Marks {
         held.mark = Ok(mark);
         held.writing = Some(write);
         self.version += 1;
-        self.queue(Edit::Mark(Write {
+        Edit::Mark(Write {
             number: write,
             batch,
             key: row.key.clone(),
             photo: row.photo.clone(),
             what,
             old_writes: self.old_writes,
-        }));
+        })
     }
 
-    fn queue(&self, edit: Edit) {
-        lock(&self.shared).edits.push_back(edit);
+    fn queue(&self, edits: impl IntoIterator<Item = Edit>) {
+        lock(&self.shared).edits.extend(edits);
         self.shared.wake.notify_one();
     }
 
@@ -1063,7 +1069,7 @@ impl Marks {
     /// they're done then too.
     pub fn when_written(&self) -> mpsc::Receiver<()> {
         let (tell, written) = mpsc::channel();
-        self.queue(Edit::Tell(tell));
+        self.queue([Edit::Tell(tell)]);
         written
     }
 
@@ -1124,21 +1130,17 @@ fn settle(
                 !undone || !has_base(&change.row.key, &base)
             });
         }
-        // It left the sidecar as it was, so there's nothing to take back.
-        (What::Mark(_), result) => {
-            at.map(|at| changes.remove(at));
-            return result.map(|_| ());
-        }
-        // There's no photo to try again on, and undo has to reach the changes before this one.
-        (What::Undo(_), result) if gone => {
-            at.map(|at| changes.remove(at));
-            return result.map(|_| ());
-        }
         // The photo still has the mark, so undo can try again.
-        (What::Undo(_), result) => {
+        (What::Undo(_), result) if !gone => {
             if let Some(at) = at {
                 changes[at].undone = false;
             }
+            return result.map(|_| ());
+        }
+        // The write left the sidecar as it was, or there's no photo to try the undo on again. So there's
+        // nothing to take back, and undo goes on to the change before.
+        (_, result) => {
+            at.map(|at| changes.remove(at));
             return result.map(|_| ());
         }
     }
@@ -1356,14 +1358,6 @@ impl Writer {
         }
         Ok((Written::Undone, Ok(before.mark().cloned())))
     }
-}
-
-/// Whether the photo's files are gone, and not the drive or the folder with them, which may come back.
-fn is_gone(photo: &Photo) -> bool {
-    let is_there = |file: &Path| !matches!(file.try_exists(), Ok(false));
-    let mut files = photo.images();
-    let folder = photo.key().and_then(Path::parent);
-    folder.is_some_and(Path::is_dir) && !files.any(is_there)
 }
 
 /// What the photo's sidecar holds. A photo whose sidecar can't be read still shows, as its file says.
