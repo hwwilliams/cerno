@@ -109,26 +109,38 @@ fn at(h: &mut Window, label: &str) -> Pos2 {
     whole.or_else(|| parts.next()).unwrap().rect().center()
 }
 
-/// Sends `inputs` in one frame. The button went down in the frame before, as it does with a real mouse.
-fn in_one_frame(h: &mut Window, at: Pos2, modifiers: Modifiers, inputs: &[Input]) {
-    let button = |pressed| egui::Event::PointerButton {
-        pos: at,
+fn button(pos: Pos2, pressed: bool, modifiers: Modifiers) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
         button: PointerButton::Primary,
         pressed,
         modifiers,
-    };
+    }
+}
+
+fn key_event(key: Key, pressed: bool, modifiers: Modifiers) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed,
+        repeat: false,
+        modifiers,
+    }
+}
+
+/// Holds the button down on what's there.
+fn hold(h: &mut Window, at: Pos2, modifiers: Modifiers) {
     h.event(egui::Event::PointerMoved(at));
-    h.event(button(true));
+    h.event(button(at, true, modifiers));
     h.step();
+}
+
+/// Sends `inputs` in one frame. The button went down in the frame before, as it does with a real mouse.
+fn in_one_frame(h: &mut Window, at: Pos2, modifiers: Modifiers, inputs: &[Input]) {
+    hold(h, at, modifiers);
     let events = inputs.iter().map(|input| match *input {
-        Click => button(false),
-        Press(key) => egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        },
+        Click => button(at, false, modifiers),
+        Press(key) => key_event(key, true, Modifiers::NONE),
     });
     h.input_mut().events.extend(events);
     h.step();
@@ -298,6 +310,106 @@ fn enter_after_a_click_on_cancel_saves_no_crop() {
             std::thread::sleep(Duration::from_millis(100));
             h.run();
             assert!(!sidecar.exists());
+        }
+    }
+}
+
+#[test]
+fn a_click_on_a_filter_isnt_lost_when_enter_opens_full_view_before_it() {
+    let tmp = four();
+    let b = cerno_core::pair([tmp.path().join("b.jpg")]).remove(0);
+    cerno_core::write_mark(&b, Some(&Mark::Delete)).unwrap();
+    let mut h = open(tmp.path(), false);
+    let at = at(&mut h, "Show Delete, 1 photo");
+    in_one_frame(&mut h, at, Modifiers::NONE, &[Press(Key::Enter), Click]);
+    wait_for(&mut h, "Exit full view");
+    wait_for(&mut h, "Picture of b");
+}
+
+#[test]
+fn a_key_held_down_since_a_frame_with_a_click_acts_once() {
+    let tmp = four();
+    let mut h = open(tmp.path(), true);
+    let on_b = at(&mut h, "b  ·");
+    let press = |pressed| key_event(Key::Num1, pressed, Modifiers::NONE);
+    h.input_mut().events.push(press(true));
+    h.step();
+    wait_changed(&mut h, tmp.path(), ["", "a", ""], "the first press");
+    hold(&mut h, on_b, Modifiers::NONE);
+    let click = button(on_b, false, Modifiers::NONE);
+    h.input_mut()
+        .events
+        .extend([press(false), press(true), click]);
+    h.step();
+    h.run();
+    // The system repeats the key while it's down.
+    for _ in 0..3 {
+        h.input_mut().events.push(press(true));
+        h.step();
+    }
+    h.run();
+    wait_changed(&mut h, tmp.path(), ["", "ab", ""], "the second press");
+}
+
+#[test]
+fn a_mark_key_between_two_clicks_in_one_frame_marks_nothing() {
+    let tmp = four();
+    let mut h = open(tmp.path(), false);
+    let [on_b, on_c] = ["b  ·", "c  ·"].map(|label| at(&mut h, label));
+    hold(&mut h, on_b, Modifiers::NONE);
+    h.input_mut().events.extend([
+        button(on_b, false, Modifiers::NONE),
+        key_event(Key::X, true, Modifiers::NONE),
+        egui::Event::PointerMoved(on_c),
+        button(on_c, true, Modifiers::NONE),
+        button(on_c, false, Modifiers::NONE),
+    ]);
+    h.step();
+    h.key_up(Key::X);
+    h.run();
+    wait_for(&mut h, "Picture of c");
+    wait_changed(&mut h, tmp.path(), ["", "", ""], "X between two clicks");
+}
+
+#[test]
+fn shift_tab_after_a_click_in_side_by_side_still_moves_the_keyboard() {
+    let tmp = four();
+    let mut h = open(tmp.path(), false);
+    press(&mut h, Key::S);
+    let at = at(&mut h, "Picture of a");
+    hold(&mut h, at, Modifiers::NONE);
+    h.get_by_label("Show Unmarked, 4 photos").focus();
+    h.step();
+    let before = h.ctx.memory(|memory| memory.focused());
+    assert!(before.is_some());
+    h.input_mut().events.extend([
+        button(at, false, Modifiers::NONE),
+        egui::Event::ModifiersChanged(Modifiers::SHIFT),
+        key_event(Key::Tab, true, Modifiers::SHIFT),
+    ]);
+    h.step();
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.run();
+    let now = h.ctx.memory(|memory| memory.focused());
+    assert!(now.is_some() && now != before, "{before:?}, then {now:?}");
+}
+
+#[test]
+fn a_mark_key_with_a_click_that_leaves_full_views_photo_marks_that_photo() {
+    for exits in [false, true] {
+        for inputs in both_orders(Key::X) {
+            let tmp = four();
+            let mut h = open(tmp.path(), false);
+            select(&mut h, &["b", "c"]);
+            press(&mut h, Key::Enter);
+            let exit = at(&mut h, "Exit full view");
+            let next = Pos2::new(1100.0, 350.0);
+            let at = if exits { exit } else { next };
+            in_one_frame(&mut h, at, Modifiers::NONE, &inputs);
+            let shown = if exits { "2 selected" } else { "Picture of b" };
+            wait_for(&mut h, shown);
+            let case = format!("{inputs:?}, exits: {exits}");
+            wait_changed(&mut h, tmp.path(), ["a", "", ""], &case);
         }
     }
 }
