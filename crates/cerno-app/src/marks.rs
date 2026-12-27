@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cerno_core::settings::TARGETS;
 use cerno_core::{
-    Before, Crop, Fields, Mark, Photo, SavedCrop, Turn, put_back, read_sidecar, turn_photo,
+    Before, Border, Crop, Fields, Mark, Photo, SavedCrop, Turn, put_back, read_sidecar, turn_photo,
     write_crop, write_mark_keeping,
 };
 use eframe::egui;
@@ -181,6 +181,7 @@ struct Held {
     crop: Option<SavedCrop>,
     /// The number of the last write of its crop, until the worker says what came of it.
     cropping: Option<u64>,
+    border: Option<Border>,
     /// When the sidecar was last written or put there (`touched`). The time it was read when it came or
     /// went after the scan. None when there never was one.
     written: Option<SystemTime>,
@@ -195,6 +196,7 @@ impl Held {
             orientation: None,
             crop: None,
             cropping: None,
+            border: None,
             written: None,
         }
     }
@@ -549,6 +551,7 @@ impl Marks {
         if held.cropping.is_none() {
             held.crop = read.crop;
         }
+        held.border = read.border;
         if std::mem::replace(&mut held.orientation, read.orientation) != read.orientation {
             self.turned.push(key);
         }
@@ -822,6 +825,11 @@ impl Marks {
     /// The crop that `crop` gives, when it's one that Cerno applies.
     pub fn applied_crop(&self, key: &Path) -> Option<Crop> {
         self.crop(key).and_then(SavedCrop::applied)
+    }
+
+    /// The border in the photo's sidecar, by its row's key, as `crop` gives the crop.
+    pub fn border(&self, key: &Path) -> Option<Border> {
+        self.marks.get(key.as_os_str())?.border
     }
 
     /// What the photo's sidecar holds, by its row's key: its mark, none, or that it can't be read.
@@ -1109,12 +1117,14 @@ fn read(photo: &Photo) -> Held {
     let fields = read.as_ref().ok();
     let orientation = fields.and_then(|fields| fields.orientation);
     let crop = fields.and_then(|fields| fields.crop);
+    let border = fields.and_then(|fields| fields.border);
     Held {
         mark: read.map(|fields| fields.mark).map_err(|_| Unreadable),
         writing: None,
         orientation,
         crop,
         cropping: None,
+        border,
         written: match photo.sidecar() {
             Some(path) => {
                 let written = cerno_core::touched(path);
@@ -1177,6 +1187,7 @@ pub(crate) mod tests {
             orientation: None,
             crop: None,
             cropping: None,
+            border: None,
             written: None,
         }
     }
@@ -1431,13 +1442,16 @@ pub(crate) mod tests {
             marks: vec![late(&marks, &rows[0], None)],
         };
         let crop = Crop::new([0.0, 0.0, 0.5, 0.5]);
+        let border = Some(Border::default());
         write_mark(&rows[0].photo, Some(&Mark::Delete)).unwrap();
         write_crop(&rows[0].photo, crop).unwrap();
+        cerno_core::write_border(&rows[0].photo, border).unwrap();
         assert_eq!(marks.read_now(&rows[0]), delete());
         marks.send.send(older).unwrap();
         marks.poll();
         assert_eq!(marks.get(key), Some(&Mark::Delete));
         assert_eq!(marks.applied_crop(key), crop);
+        assert_eq!(marks.border(key), border);
         // One read after that counts.
         marks.renew(key.clone(), rows[0].photo.clone());
         let newer = Done::Read {
@@ -1448,6 +1462,12 @@ pub(crate) mod tests {
         marks.poll();
         assert_eq!(marks.get(key), None);
         assert_eq!(marks.applied_crop(key), None);
+        assert_eq!(marks.border(key), None);
+        marks.forget([key]);
+        marks.read_now(&rows[0]);
+        assert_eq!(marks.border(key), border);
+        marks.forget([key]);
+        assert_eq!(marks.border(key), None);
     }
 
     /// Polls until `count` crops have been written or have failed. Gives those written, and the failures.
