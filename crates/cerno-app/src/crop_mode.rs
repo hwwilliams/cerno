@@ -128,6 +128,19 @@ fn box_of(crop: Crop, shape: Shape) -> CropBox {
     CropBox::of(exact.upright(shape.1), size_of(shape))
 }
 
+/// What `crop` keeps of a photo that shows with this shape: its width and height at 100%, and the part of
+/// the picture that it is, from (0, 0) to (1, 1). It's the whole photo without a crop.
+pub fn kept(crop: Option<Crop>, shape: Shape) -> ((u32, u32), egui::Rect) {
+    let Some(area) = crop.map(|crop| box_of(crop, shape)) else {
+        let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+        return (shape.0, whole);
+    };
+    let [width, height] = area.size().map(|side| side.round() as u32);
+    let [left, top, right, bottom] = area.crop().edges().map(|edge| edge as f32);
+    let part = egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom));
+    ((width, height), part)
+}
+
 impl CropMode {
     /// Crop mode on the photo of the row with this key.
     pub fn new(key: &Path) -> CropMode {
