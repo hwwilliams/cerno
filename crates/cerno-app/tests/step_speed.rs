@@ -123,7 +123,8 @@ fn picture(harness: &Harness<'_, App>, least: &[usize]) -> Picture {
 }
 
 fn wait_for_picture(harness: &mut Harness<'_, App>, index: usize, least: &[usize]) -> Picture {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // A loop of its own, which draws at the pace of a real window.
+    let deadline = Instant::now() + waits::PATIENCE;
     loop {
         let current = picture(harness, least);
         assert_eq!(current.index, index);
