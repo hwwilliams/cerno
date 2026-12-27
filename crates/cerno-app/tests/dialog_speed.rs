@@ -102,6 +102,7 @@ impl Window {
         took
     }
 
+    /// Draws frames until `done` holds, at the pace of a real window.
     fn until(&mut self, what: &str, done: impl Fn(&Window) -> bool) {
         let deadline = Instant::now() + PATIENCE;
         while !done(self) {
