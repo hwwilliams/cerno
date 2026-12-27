@@ -524,9 +524,8 @@ pub(crate) fn remove_when(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
+    use crate::file::tests::set_mode;
     use crate::preview::tests::{camera_jpeg, solid_jpeg};
     use crate::scan_folder;
 
@@ -1141,19 +1140,20 @@ pub(crate) mod tests {
 
     #[test]
     fn a_sidecar_whose_photo_goes_during_a_write_gets_its_old_text_back() {
+        use std::os::unix::fs::PermissionsExt;
         // Cerno's own as well, since it can hold a crop or stars.
         let own = xmp::with_mark(None, Some(&moved("./picks"))).unwrap();
         for old in [OTHER_APP.replace("RATING", "2"), own.unwrap()] {
             let tmp = folder(&[("a.raf", ""), ("a.jpg", ""), ("a.xmp", &old)]);
             let path = tmp.path().join("a.xmp");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+            set_mode(&path, 0o640);
             let error = mark_as_it_goes(&tmp);
             assert_eq!(error.kind(), io::ErrorKind::NotFound);
             assert_eq!(error.to_string(), "the photo isn't there any more");
             assert_eq!(names(tmp.path()), ["a.xmp"]);
             assert_eq!(fs::read_to_string(&path).unwrap(), old);
-            let mode = fs::metadata(&path).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o640);
+            let permissions = fs::metadata(&path).unwrap().permissions();
+            assert_eq!(permissions.mode() & 0o777, 0o640);
         }
     }
 
