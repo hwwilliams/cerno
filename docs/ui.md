@@ -291,7 +291,7 @@ The shot details are the one place that shows the current photo's file name and 
 - In full view, the mark and the place show even when Settings has no detail picked.
 - The text is smaller on a narrow picture, such as the preview in the grid layout. Lines that don't fit in the picture's height are left out.
 - Clicks and drags go through it to the picture.
-- In side by side, [the captions](#side-by-side) take its place.
+- In side by side, [the captions](#side-by-side) take its place. I then shows and hides only the outline of a saved crop.
 
 ### Focus and highlights
 
@@ -324,7 +324,7 @@ S shows two photos next to each other (D-26, D-29), and so does the Side by side
 **Zoom:** zoom and pan stay in step on both sides, in the browser view too. One pixel of a photo is always as big on one side as on the other. The two photos can differ in size or shape, such as a landscape photo beside a portrait one. Panning then goes on until the edge of the larger photo, and the smaller one stops at its own edge (D-208).
 
 **Captions:** a caption under each side shows the file name, its mark, and its shutter, aperture and ISO (D-60). A value that differs from the other side is underlined, so a change of exposure stands out. The captions sit below the photos and never cover them (D-113).
-- While the photos are zoomed, each caption shows the zoom level too. In the grid layout's small preview, it has no room for that.
+- While the photos are zoomed, each caption shows the zoom level too. A narrow caption has no room for that, such as the one in the grid layout's preview.
 - What has too little room is cut short. The caption is as high for every photo, so the pictures keep their size while stepping.
 - In full view, the captions replace the shot details overlay, the photo's place in the view and the Exit full view button.
 

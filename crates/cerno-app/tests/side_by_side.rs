@@ -108,6 +108,35 @@ fn press(harness: &mut Window, key: Key) {
     harness.run();
 }
 
+/// Presses `keys` in one frame, after the button that's down has come up. `Harness::key_press` takes a frame
+/// for each event.
+fn together(harness: &mut Window, release: Option<Pos2>, keys: &[Key]) {
+    let release = release.map(|pos| button(pos, false));
+    let presses = keys.iter().map(|&key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let events: Vec<_> = release.into_iter().chain(presses).collect();
+    harness.input_mut().events.extend(events);
+    harness.step();
+    for &key in keys {
+        harness.key_up(key);
+    }
+    harness.run();
+}
+
+fn button(pos: Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
 fn compare_button(harness: &mut Window) {
     harness
         .get_by_role_and_label(Role::Button, "Side by side")
@@ -250,12 +279,6 @@ fn seams(h: &mut Window) -> [Option<i32>; 2] {
 }
 
 fn drag(h: &mut Window, from: Pos2, to: Pos2) {
-    let button = |pos, pressed| egui::Event::PointerButton {
-        pos,
-        pressed,
-        button: egui::PointerButton::Primary,
-        modifiers: egui::Modifiers::NONE,
-    };
     h.event(egui::Event::PointerMoved(from));
     h.event(button(from, true));
     h.step();
@@ -426,9 +449,11 @@ fn a_filter_ends_the_pair_before_a_key_acts_and_a_deleted_photo_leaves_its_partn
     pair(&mut h, ["a", "c"], 0);
     let empty = "Show Delete, 0 photos";
     wait_for(&mut h, empty);
-    h.get_by_label(empty).click();
-    h.key_press(Key::X);
-    h.run();
+    let at = h.get_by_label(empty).rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.event(button(at, true));
+    h.step();
+    together(&mut h, Some(at), &[Key::X]);
     wait_for(&mut h, "No photos here are marked for delete");
     assert!(SIDES.iter().all(|side| caption(&h, side).is_none()));
     let all = "Show All, 4 photos";
@@ -493,9 +518,77 @@ fn tab_leaves_the_keyboard_focus_alone() {
     }
     // Both in one frame.
     press(&mut h, Key::S);
-    h.key_press(Key::S);
-    h.key_press(Key::Tab);
-    h.run();
+    together(&mut h, None, &[Key::S, Key::Tab]);
     pair(&mut h, ["a", "b"], 1);
     assert_eq!(h.ctx.memory(|memory| memory.focused()), None);
+}
+
+#[test]
+fn the_message_for_a_mark_doesnt_move_to_the_side_picked_next() {
+    let tmp = four();
+    let settings = Settings {
+        go_to_next: false,
+        ..Settings::default()
+    };
+    let mut h = open(tmp.path(), settings);
+    press(&mut h, Key::S);
+    pair(&mut h, ["a", "b"], 0);
+    let shown = |h: &Window| h.query_all_by_label("Delete").count();
+    let before = shown(&h);
+    together(&mut h, None, &[Key::X]);
+    assert_eq!(shown(&h), before + 1);
+    together(&mut h, None, &[Key::Tab]);
+    assert_eq!(shown(&h), before);
+}
+
+#[test]
+fn each_side_shows_the_outline_of_its_saved_crop() {
+    let tmp = four();
+    for name in ["a.jpg", "b.jpg"] {
+        let photo = cerno_core::pair([tmp.path().join(name)]).remove(0);
+        cerno_core::write_crop(&photo, cerno_core::Crop::new([0.0, 0.0, 0.5, 1.0])).unwrap();
+    }
+    let mut h = open(tmp.path(), Settings::default());
+    press(&mut h, Key::S);
+    pair(&mut h, ["a", "b"], 0);
+    until(&mut h, "both crops", |h| {
+        h.query_all_by_label("Saved crop").count() == 2
+    });
+    for name in ["a", "b"] {
+        let photo = h.get_by_label(&format!("Picture of {name}")).rect();
+        let mut crops = h.query_all_by_label("Saved crop");
+        assert!(crops.any(|crop| photo.contains_rect(crop.rect())), "{name}");
+    }
+    press(&mut h, Key::I);
+    assert_eq!(h.query_all_by_label("Saved crop").count(), 0);
+}
+
+#[test]
+fn full_view_stays_zoomed_as_one_side_goes_before_its_picture_has_loaded() {
+    let photo = || solid_jpeg(3000, 2000, RED);
+    let tmp = folder(&[("a.jpg", photo()), ("b.jpg", photo()), ("c.jpg", photo())]);
+    let mut h = open(tmp.path(), Settings::default());
+    press(&mut h, Key::Enter);
+    press(&mut h, Key::S);
+    pair(&mut h, ["a", "b"], 0);
+    press(&mut h, Key::Z);
+    zoomed(&mut h, "100%");
+    together(&mut h, None, &[Key::D, Key::S]);
+    alone(&mut h, "c");
+    wait_for(&mut h, "Zoomed to 100%");
+}
+
+#[test]
+fn a_jpeg_of_another_size_beside_the_other_sides_raf_goes_back_to_fit() {
+    let raf = cerno_test_files::raf(&solid_jpeg(1200, 800, BLUE), None);
+    let tmp = folder(&[("a.jpg", solid_jpeg(1200, 800, RED)), ("b.raf", raf)]);
+    let mut h = open(tmp.path(), Settings::default());
+    press(&mut h, Key::S);
+    pair(&mut h, ["a", "b"], 0);
+    press(&mut h, Key::Z);
+    zoomed(&mut h, "100%");
+    fs::write(tmp.path().join("b.jpg"), solid_jpeg(2400, 800, BLUE)).unwrap();
+    until(&mut h, "both at fit", |h| {
+        h.query_all_by_label_contains(", zoomed to ").count() == 0
+    });
 }
