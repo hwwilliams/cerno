@@ -89,6 +89,9 @@ const REBUILD_EVERY: Duration = Duration::from_millis(100);
 /// asks for attention.
 const FOCUS_WAIT: Duration = Duration::from_millis(200);
 
+/// How long a mark key may read the selected photos' sidecars, which holds up the window.
+const MARKS_READ_FOR: Duration = Duration::from_millis(100);
+
 /// The long side thumbnails are loaded at, in points. Every layout draws them this size or
 /// smaller, so they share one set.
 const THUMB_LONG: f32 = 240.0;
@@ -2277,7 +2280,8 @@ impl App {
                 let left_out = (selected + usize::from(!has_current)) - rows.len();
                 if rows.len() == 1 && saved == Some(border) {
                     let text = "The border hasn't changed.".to_owned();
-                    self.notice.say(text + &left_out_text(left_out, "have one"));
+                    self.notice
+                        .say(text + &Given::Border(None).left_out(left_out));
                 } else {
                     self.last_border = Some(border);
                     // `poll_marks` says when it's saved.
@@ -3092,18 +3096,21 @@ impl App {
             Some(now.is_ok_and(|now| is_mark(now, mark)))
         };
         // Mostly they've all been read by now. The ones that haven't are read here, when each of the others has
-        // the mark.
+        // the mark. When that takes too long, they all get the mark, which changes none that has it.
+        let until = Instant::now() + MARKS_READ_FOR;
         let mut all_have = |mark: &Mark| {
             let mark = Some(mark);
             (rows.iter()).all(|row| has(&self.marks, row, mark) != Some(false))
-                && (rows.iter()).all(|row| is_mark(self.marks.read_now(row).as_ref(), mark))
+                && (rows.iter()).all(|row| {
+                    Instant::now() < until && is_mark(self.marks.read_now(row).as_ref(), mark)
+                })
         };
         let mark = mark.filter(|mark| !all_have(mark));
         // One that hasn't been read is written too, and the worker finds out what it had.
         let change = |row: &&Row| has(&self.marks, row, mark.as_ref()) != Some(true);
         let change: Vec<&Row> = rows.into_iter().filter(change).collect();
         if change.is_empty() {
-            let text = marks_changed(None, 0, &[]) + &left_out_text(left_out, "be marked");
+            let text = marks_changed(None, 0, &[]) + &Given::Mark(None).left_out(left_out);
             return self.notice.say(text);
         }
         let marked = mark.is_some();
@@ -3279,17 +3286,18 @@ impl App {
                 photos,
                 left_out,
             } = finished;
-            let (text, have) = match given {
+            let left_out = given.left_out(left_out);
+            let text = match given {
                 Given::Border(border) => {
                     self.kept_border = border.or(self.kept_border);
-                    (border_saved(border, photos), "have one")
+                    border_saved(border, photos)
                 }
                 Given::Mark(mark) => {
                     let targets = &self.settings.in_use.targets;
-                    (marks_changed(mark.as_ref(), photos, targets), "be marked")
+                    marks_changed(mark.as_ref(), photos, targets)
                 }
             };
-            self.notice.say(text + &left_out_text(left_out, have));
+            self.notice.say(text + &left_out);
         }
         for key in self.marks.take_turned() {
             self.picture.renew(&key);
@@ -4650,15 +4658,6 @@ fn marks_changed(mark: Option<&Mark>, photos: usize, targets: &[MoveTarget]) -> 
     match list::tag_texts(mark, targets).and_then(|mut texts| texts.next()) {
         Some(target) => format!("{count} marked for {target}."),
         None => format!("{count} {}.", list::mark_label(mark)),
-    }
-}
-
-/// What a message ends with when some of the selected photos were left out, since they can't `have` what the
-/// others got, such as "have one" or "be marked".
-fn left_out_text(left_out: usize, have: &str) -> String {
-    match left_out {
-        0 => String::new(),
-        _ => format!(" {left_out} of the selected files can't {have}."),
     }
 }
 
