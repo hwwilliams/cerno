@@ -259,31 +259,44 @@ fn swap(one: &Path, other: &Path) -> Result<(), Errno> {
 pub(crate) struct Kept(Option<TempFile>);
 
 impl Kept {
-    /// Gives the old file its name back, which has to be free. Where it wasn't kept, a new one with its
-    /// `permissions` and `contents` gets the name. `free` frees the name, or gives `false` when the
-    /// old file isn't wanted there any more.
+    /// Gives the old file its name back, as long as `is_new` says of the file there that it's still the one
+    /// that took its place. What another app has saved there stays, and nothing comes back when the new
+    /// file has gone. Where the old file wasn't kept, one with its `permissions` and `contents` is
+    /// written.
     ///
-    /// When the name can't be had, the old file stays under its hidden name, which the error gives.
+    /// After an error, nothing is deleted. A file that was kept is then under the hidden name in the error.
     pub(crate) fn put_back(
         self,
         path: &Path,
         permissions: &fs::Permissions,
         contents: &[u8],
-        free: impl FnOnce() -> io::Result<bool>,
+        is_new: impl Fn(&Path) -> io::Result<bool>,
     ) -> io::Result<()> {
-        // It's whole on the disk before anything else goes.
-        let temp = match self.0 {
-            Some(temp) => temp,
-            None => TempFile::holding(folder_of(path), Some(permissions), contents)?,
+        let Some(temp) = self.0 else {
+            return replace(path, Some(permissions), contents, || is_new(path)).map(drop);
         };
-        if !free()? {
-            return Ok(());
+        let swap_back = || {
+            if !is_new(path)? {
+                return Ok(());
+            }
+            #[cfg(test)]
+            hooks::before_replace(path);
+            match swap(&temp.path, path) {
+                Err(e) if e == Errno::NOENT => return Ok(()),
+                swapped => swapped?,
+            }
+            if !is_new(&temp.path)? {
+                // Another app saved it just before the swap.
+                swap(&temp.path, path)?;
+            }
+            Ok(())
+        };
+        let result: io::Result<()> = swap_back();
+        if let Err(e) = result {
+            let hidden = temp.keep();
+            let why = format!("{e}, and the other version is now {}", hidden.display());
+            return Err(io::Error::new(e.kind(), why));
         }
-        let hidden = temp.keep();
-        rename_new(&hidden, path).map_err(|e| {
-            let why = format!("it's now {}: {e}", hidden.display());
-            io::Error::new(e.kind(), why)
-        })?;
         sync_folder(path);
         Ok(())
     }

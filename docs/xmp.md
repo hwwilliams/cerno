@@ -85,9 +85,10 @@ When one of the fields is missing or can't be read, the photo counts as having n
 - **Back at the camera's orientation.** Cerno removes `tiff:Orientation`, also when another app wrote it.
 - **When the last mark, rating, crop, border or turn is cleared.** Cerno removes its own fields. If Cerno created the file (`cerno:Created`, D-88) and nothing else is left in it, Cerno deletes the file. Anything another app added keeps the file, even a comment or an attribute outside the properties. White space alone doesn't. Cerno never deletes a sidecar that another app wrote (D-42). The one exception is the `xmp:Rating 0` that takes off the camera's stars (D-188). It stays, and so does the file.
 - **When the photo goes away during the write.** Another app can move or delete the photo's files while Cerno writes the sidecar. The window then says that the photo isn't there any more.
-  - Cerno puts the old sidecar back, so nothing that other apps saved in it is lost.
+  - Cerno puts the old sidecar back, so nothing that other apps saved in it is lost. That can leave a sidecar without its photo.
   - A sidecar that this write created is deleted. It stays when the photo is a link to a file that can't be found, since that file's disk may only be disconnected.
   - A sidecar that went away with its photo doesn't come back. The exception is a disk that can't swap two files in one step, such as some network drives. The old sidecar can then stay behind there.
+  - A sidecar that Cerno created is still deleted when the write clears the last thing in it.
   - A sidecar that another app has changed since the write stays as it is.
 - **Through a link.** A sidecar that is a link to a file is written through the link. Cerno never deletes a sidecar through a link, and empties one it created instead (D-91).
 - **Never over another photo's sidecar.** On a disk that ignores letter case, `dscf0001.xmp` is the same file as `DSCF0001.xmp`. Cerno won't mark, turn or crop `dscf0001.jpg` there while `DSCF0001.RAF` has the sidecar (D-93).
