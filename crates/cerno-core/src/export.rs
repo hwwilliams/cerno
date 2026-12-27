@@ -1278,6 +1278,27 @@ mod tests {
     }
 
     #[test]
+    fn a_sidecar_that_links_to_nothing_stops_the_export() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", shot(600, 400, 1))]);
+        // With no sidecar at all, the photo is exported whole.
+        let (rgb, _) = export_picture(&p, &with_border(None)).unwrap();
+        assert_eq!((rgb.width, rgb.height), (600, 400));
+        crop_to_corner(&p);
+        let (sidecar, real) = (tmp.path().join("a.xmp"), tmp.path().join("real"));
+        fs::rename(&sidecar, &real).unwrap();
+        std::os::unix::fs::symlink("real", &sidecar).unwrap();
+        let (rgb, _) = export_picture(&p, &with_border(None)).unwrap();
+        assert_eq!((rgb.width, rgb.height), (300, 200));
+        fs::remove_file(&real).unwrap();
+        let e = export_picture(&p, &with_border(None)).unwrap_err();
+        assert!(
+            e.to_string().contains("a link to a file that isn't there"),
+            "{e}"
+        );
+    }
+
+    #[test]
     fn a_border_makes_the_photo_smaller_so_a_raf_can_still_use_its_preview() {
         let tmp = tempfile::tempdir().unwrap();
         let preview = solid_jpeg(300, 200, RED);

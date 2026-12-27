@@ -1431,6 +1431,28 @@ mod tests {
         assert!(write("a.jpg"));
     }
 
+    #[test]
+    fn a_sidecar_that_is_a_link_to_nothing_shows_as_a_change() {
+        let tmp = shoot(&["a.jpg", "b.jpg"]);
+        let mut scan = watch(tmp.path());
+        let_late_news_pass(&mut scan);
+        std::os::unix::fs::symlink("nowhere", tmp.path().join("a.xmp")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let changes = loop {
+            assert!(Instant::now() < deadline, "no change came");
+            scan.poll();
+            let changes = scan.take_changes();
+            if !changes.is_empty() {
+                break changes;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].photo.base(), "a");
+        assert!(!changes[0].files);
+        assert!(crate::read_sidecar(&changes[0].photo).is_err());
+    }
+
     /// The photos that the updates sent so far say changed, by their base names.
     fn changed(sent: &Receiver<Update>) -> Vec<String> {
         let changes = sent.try_iter().filter_map(|update| match update {
