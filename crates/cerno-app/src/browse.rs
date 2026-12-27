@@ -391,10 +391,11 @@ fn name_of(key: &Path) -> (Option<&Path>, Option<&OsStr>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    fn rows(names: &[&str]) -> Vec<Row> {
+    /// The rows of JPEGs with these names, which are never read.
+    pub fn rows(names: &[&str]) -> Vec<Row> {
         names
             .iter()
             .map(|n| {
