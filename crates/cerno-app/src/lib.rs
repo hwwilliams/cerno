@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod apply_dialog;
+pub mod border_mode;
 pub mod border_preview;
 pub mod browse;
 pub mod bursts;
