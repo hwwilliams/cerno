@@ -283,6 +283,14 @@ fn refuse_gone(photo: &Photo) -> io::Result<()> {
     Err(error.unwrap_or(gone))
 }
 
+/// Whether the photo's files are gone from their folder. Not when the folder is gone too, since that may be
+/// on a drive that comes back.
+pub fn is_gone(photo: &Photo) -> bool {
+    let folder = photo.key().and_then(Path::parent);
+    folder.is_some_and(Path::is_dir)
+        && refuse_gone(photo).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
 /// An error for a duplicate, since the sidecar with its base name belongs to the photo that paired
 /// (D-86), and for a view-only file, such as a GIF (D-180).
 pub(crate) fn refuse_unmarkable(photo: &Photo) -> io::Result<()> {

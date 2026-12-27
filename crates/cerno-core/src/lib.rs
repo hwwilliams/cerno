@@ -69,7 +69,7 @@ pub use settings::{
     Preset, PresetProblem, Settings, ShutterUnit, TargetProblem, full_folder,
 };
 pub use sidecar::{
-    Before, put_back, read_border, read_crop, read_mark, read_orientation, read_sidecar,
+    Before, is_gone, put_back, read_border, read_crop, read_mark, read_orientation, read_sidecar,
     sidecar_path, turn_photo, write_border, write_crop, write_mark, write_mark_keeping,
 };
 pub use stream::{Scan, Scanned};
