@@ -78,6 +78,7 @@ The tree of a folder starts at its top. The one exception is the last folder wit
   - Cerno tries a folder that can't be read again by itself, until it can be read or is gone. The first try comes after a second. Each wait after that is twice as long as the one before, up to 30 seconds. It's longer when the try itself took long, as on a network drive that doesn't answer. When the folder you open can't be read at the start, Cerno says why and doesn't try it again.
   - When another app changes a photo's file, its picture, thumbnail and shot details load again. A photo that is zoomed in goes back to fit when its size changed.
   - On a network drive, the system tells Cerno only what this computer changes. A message then says that changes from other computers may not show until the folder is opened again. A message also says when the system won't let Cerno watch a folder, and why.
+  - When one folder can't be watched, Cerno goes on watching the others. It tries that folder again after the same waits as for a folder that can't be read. Once the folder can be watched, what changed there meanwhile shows. When the system's limit on watched folders is reached, Cerno stops trying, because every other folder would fail too.
 
 ### Show (filter)
 
