@@ -42,3 +42,4 @@ This page lists what changed in each version of Cerno, with the newest version f
 ### Fixed
 
 - A key pressed at the same moment as a click changes the photo you meant. Before, a mark or a turn could go to the first photo of the filter you clicked, or to the other photo in side by side.
+- Stop in the update dialog always keeps the new version out. Before, an update stopped just before it was installed could still be installed. Closing the window at that moment could cut the install short.

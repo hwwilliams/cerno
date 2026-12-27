@@ -9708,7 +9708,7 @@ mod tests {
                 progress(Step::Arrived {
                     arrived: 1,
                     size: 10,
-                });
+                })?;
                 let deadline = Instant::now() + Duration::from_secs(10);
                 while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
                     std::thread::sleep(Duration::from_millis(1));
@@ -9802,10 +9802,10 @@ mod tests {
                 progress(Step::Arrived {
                     arrived: 1,
                     size: 10,
-                });
+                })?;
                 next();
                 assert!(!stop.load(std::sync::atomic::Ordering::Relaxed));
-                progress(Step::Replacing);
+                progress(Step::Replacing)?;
                 next();
                 Ok(())
             });
