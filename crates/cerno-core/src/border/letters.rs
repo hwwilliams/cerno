@@ -148,11 +148,13 @@ pub(super) fn draw(
     }
 }
 
-/// The SVG that holds `runs` in this colour.
+/// The SVG that holds `runs` in this colour. Without optical sizing, a font's letters are as wide for
+/// their size when they're drawn as when they're measured.
 fn svg(runs: &[Run], [red, green, blue]: [u8; 3]) -> String {
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1000\" height=\"1000\" \
-         font-family=\"Instrument Sans\" fill=\"rgb({red},{green},{blue})\">"
+         font-family=\"Instrument Sans\" font-optical-sizing=\"none\" \
+         fill=\"rgb({red},{green},{blue})\">"
     );
     for Run {
         text,
@@ -199,6 +201,7 @@ static FACES: LazyLock<Faces> = LazyLock::new(|| Faces {
         faces
     }),
     found: Mutex::default(),
+    last: Mutex::default(),
 });
 
 fn own_faces() -> Database {
@@ -218,6 +221,9 @@ struct Faces {
     /// The face found for each letter, or None when no font has it. Finding one opens every font of the
     /// computer, and each measuring asks again.
     found: Mutex<Found>,
+    /// The computer's font that was read last. A font with Japanese letters can take up many megabytes,
+    /// and each measuring asks for it again.
+    last: Mutex<Option<(FontKey, FontData)>>,
 }
 
 /// The faces found, by the letter and the faces that don't have it.
@@ -236,10 +242,13 @@ impl FontResolver for Faces {
 
     fn load(&self, key: FontKey) -> Option<FontData> {
         if key.0 < OWN.len() as u64 {
-            self.own.load(key)
-        } else {
-            self.all.load(key)
+            return self.own.load(key);
         }
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        if last.as_ref().is_none_or(|(there, _)| *there != key) {
+            *last = Some((key, self.all.load(key)?));
+        }
+        last.as_ref().map(|(_, font)| font.clone())
     }
 }
 
@@ -329,5 +338,14 @@ mod tests {
         assert_eq!(bottom, 30 + 40 - 1);
         assert!((38..41).contains(&top), "{top}");
         assert_eq!(picture.pixels[..3], [9; 3]);
+    }
+
+    #[test]
+    fn a_font_of_the_computer_is_read_once() {
+        let first = FontKey(OWN.len() as u64);
+        // A computer without fonts has nothing to check.
+        if let (Some(font), Some(again)) = (FACES.load(first), FACES.load(first)) {
+            assert!(std::sync::Arc::ptr_eq(&font.data, &again.data));
+        }
     }
 }
