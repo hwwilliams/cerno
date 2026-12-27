@@ -17,6 +17,7 @@ mod undo;
 mod updates;
 
 use super::*;
+use crate::dialog;
 use eframe::Storage;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
