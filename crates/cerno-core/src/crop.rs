@@ -209,6 +209,16 @@ mod tests {
         let most = [0.0, 0.0, 1.0, 0.999];
         assert_eq!(crop(most), Crop::new(most));
         assert_eq!(SavedCrop::Tilted.applied(), None);
+        assert_eq!(SavedCrop::Damaged.applied(), None);
+    }
+
+    #[test]
+    fn crop_mode_removes_a_crop_that_shows_and_one_that_cant_be_read() {
+        let straight = |edges| SavedCrop::Straight(Crop::new(edges).unwrap());
+        assert!(straight([0.0, 0.0, 1.0, 0.999]).is_removable());
+        assert!(SavedCrop::Damaged.is_removable());
+        assert!(!straight([0.0, 0.0, 1.0, 1.0]).is_removable());
+        assert!(!SavedCrop::Tilted.is_removable());
     }
 
     #[test]
