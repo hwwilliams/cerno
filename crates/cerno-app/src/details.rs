@@ -83,7 +83,10 @@ impl Details {
         self.loading = None;
         for (key, loaded) in read.unwrap_or_default() {
             if loaded.generation == self.generations.of(&key) {
-                self.generations.made(&key);
+                // A read that failed leaves the cache as it was, maybe with the old ones.
+                if loaded.details.is_some() {
+                    self.generations.made(&key);
+                }
                 self.loaded.insert(key.into(), loaded);
             }
         }
@@ -364,7 +367,7 @@ mod tests {
         }
         // As when reading a took all the time there was.
         let read = Loaded {
-            details: None,
+            details: Some(ShotDetails::default()),
             generation: details.generations.of(key(&a)),
         };
         let done = vec![(key(&a).to_path_buf(), read)];
@@ -372,6 +375,25 @@ mod tests {
         finish(&mut details);
         assert!(!details.generations.is_unmade(key(&a)));
         assert!(details.generations.is_unmade(key(&b)));
+    }
+
+    #[test]
+    fn a_changed_photo_that_failed_once_still_goes_past_the_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = plain(tmp.path(), "a");
+        let mut details = Details::new(&egui::Context::default(), None);
+        std::fs::remove_file(key(&a)).unwrap();
+        details.renew(key(&a));
+        for file_is_back in [false, true] {
+            if file_is_back {
+                plain(tmp.path(), "a");
+                details.clear();
+            }
+            details.want([(key(&a), &a)]);
+            finish(&mut details);
+            assert_eq!(details.get(key(&a)).is_some(), file_is_back);
+            assert_eq!(details.generations.is_unmade(key(&a)), !file_is_back);
+        }
     }
 
     #[test]

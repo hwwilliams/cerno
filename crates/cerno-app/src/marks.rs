@@ -87,7 +87,7 @@ pub fn typed_with_option(key: egui::Key, modifiers: egui::Modifiers) -> bool {
 pub struct HeldKeys(HashSet<(egui::Key, egui::Key)>);
 
 impl HeldKeys {
-    /// Lets go of the keys released this frame. Call it once a frame.
+    /// Takes in the keys pressed and released this frame. Call it once a frame, before any event is taken out.
     pub fn update(&mut self, input: &mut egui::InputState) {
         for event in &input.events {
             let (key, physical, pressed) = match event {
@@ -138,6 +138,9 @@ pub struct Marks {
     asks: u64,
     /// The marks read or made so far. A photo that isn't here hasn't been read yet.
     marks: HashMap<OsString, Held>,
+    /// The number of each photo's newest write of a mark, by its row's key, until the worker says what
+    /// came of it. It's kept when the photo is forgotten, since the write still goes on.
+    newest_writes: HashMap<OsString, u64>,
     /// How many writes there have been. Each one's number tells it apart.
     writes: u64,
     /// The marks made since the window last started over, oldest first, for undo.
@@ -493,6 +496,7 @@ impl Marks {
             asked: HashMap::new(),
             asks: 0,
             marks: HashMap::new(),
+            newest_writes: HashMap::new(),
             writes: 0,
             changes: Vec::new(),
             batches: 0,
@@ -532,9 +536,13 @@ impl Marks {
                     holds,
                 } => {
                     // Unless a newer write of this photo is on its way, it shows what it has.
-                    if let Some(held) = self.marks.get_mut(write.key.as_os_str())
-                        && held.writing == Some(write.number)
-                    {
+                    let key = write.key.as_os_str();
+                    let is_newest = self.newest_writes.get(key) == Some(&write.number);
+                    if is_newest {
+                        self.newest_writes.remove(key);
+                    }
+                    // One forgotten and read again since may have been read before this write.
+                    if is_newest && let Some(held) = self.marks.get_mut(key) {
                         held.writing = None;
                         // One from before the window started over is known from now on.
                         if held.mark != holds || write.number <= self.old_writes {
@@ -995,6 +1003,7 @@ impl Marks {
         };
         held.mark = Ok(mark);
         held.writing = Some(write);
+        self.newest_writes.insert(row.key.clone().into(), write);
         self.version += 1;
         Edit::Mark(Write {
             number: write,
@@ -3272,6 +3281,47 @@ pub(crate) mod tests {
         assert_eq!(marks.known(&rows[1].key), None);
         marks.want(&rows);
         assert_eq!(take_reads(&marks).len(), 2);
+    }
+
+    #[test]
+    fn a_mark_written_after_its_photo_was_forgotten_and_read_shows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a"]);
+        let (mut marks, _send) = Marks::without_worker();
+        marks.want(&rows);
+        marks.set(&rows[0], delete());
+        // Its files change, and a key reads the sidecar before the worker has written the mark.
+        marks.forget(&keys(&rows));
+        marks.want(&rows);
+        assert_eq!(marks.read_now(&rows[0]), None);
+        let version = marks.version();
+        write_next(&marks, &mut Writer::default(), false);
+        assert!(marks.poll().is_empty());
+        assert!(holds(&rows[0], delete().as_ref()));
+        assert_eq!(marks.get(&rows[0].key), Some(&Mark::Delete));
+        assert!(marks.version() > version);
+    }
+
+    #[test]
+    fn only_the_last_of_two_writes_shows_after_its_photo_was_forgotten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a"]);
+        let (mut marks, _send) = Marks::without_worker();
+        marks.want(&rows);
+        marks.set(&rows[0], delete());
+        marks.set(&rows[0], None);
+        marks.forget(&keys(&rows));
+        marks.want(&rows);
+        assert_eq!(marks.read_now(&rows[0]), None);
+        let mut writer = Writer::default();
+        write_next(&marks, &mut writer, false);
+        assert!(marks.poll().is_empty());
+        assert!(holds(&rows[0], delete().as_ref()));
+        assert_eq!(marks.get(&rows[0].key), None, "the user cleared it since");
+        write_next(&marks, &mut writer, false);
+        assert!(marks.poll().is_empty());
+        assert_eq!(marks.known(&rows[0].key), Some(Ok(None)));
+        assert!(marks.newest_writes.is_empty());
     }
 
     #[test]

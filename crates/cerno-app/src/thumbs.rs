@@ -167,7 +167,10 @@ impl Thumbs {
             if generation != queue.generations.of(&key) {
                 continue;
             }
-            queue.generations.made(&key);
+            // One that failed leaves the cache as it was, maybe with the old one.
+            if image.is_some() {
+                queue.generations.made(&key);
+            }
             let texture = image.map(|image| {
                 self.ctx.load_texture(
                     format!("thumbnail {}", key.display()),
@@ -603,6 +606,45 @@ pub(crate) mod tests {
             });
             thumbs.clear();
         }
+    }
+
+    #[test]
+    fn a_changed_photo_that_failed_once_still_goes_past_the_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [mut wide, mut tall] = [jpeg(30, 20), jpeg(20, 30)];
+        let len = wide.len().max(tall.len());
+        wide.resize(len, 0);
+        tall.resize(len, 0);
+        let p = photo(tmp.path(), "a", &wide);
+        let cache = Arc::new(Cache::new(tmp.path(), cerno_core::DEFAULT_LIMIT));
+        let mut thumbs = Thumbs::with_workers(&egui::Context::default(), Some(cache), 72.0, 1);
+        load(&mut thumbs, &[&p]);
+        let saved = std::fs::metadata(key(&p)).unwrap().modified().unwrap();
+        // Another app replaces the file, which is gone for a moment.
+        std::fs::remove_file(key(&p)).unwrap();
+        thumbs.renew(key(&p));
+        crate::waits::until_true("the failed thumbnail", || {
+            if matches!(thumbs.get(key(&p)), Thumb::Failed) {
+                return true;
+            }
+            load(&mut thumbs, &[&p]);
+            false
+        });
+        let unmade = lock(&thumbs.shared).generations.is_unmade(key(&p));
+        assert!(unmade, "nothing was made from the new file");
+        std::fs::write(key(&p), tall).unwrap();
+        let file = std::fs::File::options().write(true).open(key(&p)).unwrap();
+        file.set_modified(saved).unwrap();
+        thumbs.clear();
+        load(&mut thumbs, &[&p]);
+        let Thumb::Ready(texture) = thumbs.get(key(&p)) else {
+            panic!("it has no thumbnail");
+        };
+        assert_eq!(
+            texture.resolution(),
+            [20, 30],
+            "the old one came from the cache"
+        );
     }
 
     #[test]
