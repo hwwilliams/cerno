@@ -2460,8 +2460,9 @@ mod tests {
     fn a_write_that_loses_to_a_move_leaves_the_moved_photo_and_its_sidecar_alone() {
         let (tmp, a) = marked("./picks");
         let old = OTHER_APP.replace("RATING", "2");
-        let old = xmp::with_mark(Some(&old), Some(&Mark::Move("./picks".into()))).unwrap();
-        fs::write(tmp.path().join("a.xmp"), old.as_ref().unwrap()).unwrap();
+        let old = xmp::with_mark(Some(&old), Some(&Mark::Move("./picks".into())));
+        let old = old.unwrap().unwrap();
+        fs::write(tmp.path().join("a.xmp"), &old).unwrap();
         let other = a.clone();
         let mut moved = false;
         hooks::on_replace(move |_| {
@@ -2475,15 +2476,13 @@ mod tests {
         // The new folder has what the move put there.
         let picks = tmp.path().join("picks");
         assert_eq!(names(&picks), ["a.jpg", "a.raf", "a.xmp"]);
-        let without_mark = xmp::with_mark(old.as_deref(), None).unwrap();
+        let without_mark = xmp::with_mark(Some(&old), None).unwrap();
         let there = fs::read_to_string(picks.join("a.xmp")).unwrap();
         assert_eq!(Some(there), without_mark);
         // The write put the old one back by itself, with no photo beside it.
         assert_eq!(names(tmp.path()), ["a.xmp", "picks"]);
-        assert_eq!(
-            Some(fs::read_to_string(tmp.path().join("a.xmp")).unwrap()),
-            old
-        );
+        let left = fs::read_to_string(tmp.path().join("a.xmp")).unwrap();
+        assert_eq!(left, old);
         assert!(crate::scan_folder(tmp.path()).unwrap().is_empty());
     }
 
