@@ -49,6 +49,8 @@ const GROUPS: &[Group] = &[
         name: "Viewing",
         keys: &[
             keys(&["Enter"], "Full view on or off"),
+            keys(&["S"], "Two photos side by side, or one"),
+            keys(&["Tab"], "Side by side: the other side"),
             keys(&["Z"], "Fit or 100% in full view, at the mouse"),
             keys(&["Shift+Z"], "100% in full view, at the focus point"),
             keys(&["F"], "Show or hide the focus point"),
@@ -66,7 +68,10 @@ const GROUPS: &[Group] = &[
             keys(&["Drag", "Middle drag"], "Pan when zoomed in"),
             keys(&["I"], "Show or hide the shot details"),
             keys(&["[", "]"], "Turn the photo left / right"),
-            keys(&["Esc"], "Leave zoom, then the selection, then full view"),
+            keys(
+                &["Esc"],
+                "Leave zoom, side by side, the selection, then full view",
+            ),
         ],
     },
     Group {
