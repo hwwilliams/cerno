@@ -2,7 +2,7 @@
 
 use std::fs::{self, File};
 use std::path::Path;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use cerno_app::app::App;
 use cerno_core::{Mark, Settings};
@@ -11,6 +11,7 @@ use eframe::egui::{self, Key, Modifiers, PointerButton, Pos2};
 use egui_kittest::{Harness, kittest::Queryable};
 
 mod one_device;
+mod waits;
 
 type Window = Harness<'static, App>;
 
@@ -64,16 +65,7 @@ fn open(path: &Path, go_to_next: bool) -> Window {
 
 #[track_caller]
 fn until(h: &mut Window, what: &str, there: impl Fn(&Window) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !there(h) {
-        assert!(
-            Instant::now() < deadline,
-            "{what} never showed. Window: {:#?}",
-            h.root()
-        );
-        h.step();
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    waits::until(h, what, |h| there(h));
 }
 
 fn shows(h: &Window, text: &str) -> bool {
@@ -171,17 +163,12 @@ fn changed(folder: &Path) -> [String; 3] {
 
 #[track_caller]
 fn wait_changed(h: &mut Window, folder: &Path, expected: [&str; 3], case: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while changed(folder) != expected {
-        let now = changed(folder);
-        assert!(
-            Instant::now() < deadline,
-            "{case}: {now:?}, not {expected:?}"
-        );
+    waits::until_equal(case, &expected, || {
         h.step();
-        std::thread::sleep(Duration::from_millis(5));
-    }
+        changed(folder)
+    });
     // Nothing else is still on its way to a sidecar.
+    #[expect(clippy::disallowed_methods, reason = "nothing may happen meanwhile")]
     std::thread::sleep(Duration::from_millis(100));
     h.run();
     assert_eq!(changed(folder), expected, "{case}, a moment later");
@@ -307,6 +294,7 @@ fn enter_after_a_click_on_cancel_saves_no_crop() {
             until(&mut h, "the crop", |_| sidecar.exists());
         } else {
             wait_for(&mut h, "Exit full view");
+            #[expect(clippy::disallowed_methods, reason = "nothing may happen meanwhile")]
             std::thread::sleep(Duration::from_millis(100));
             h.run();
             assert!(!sidecar.exists());

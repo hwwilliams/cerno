@@ -285,6 +285,7 @@ fn holding_the_keys_that_open_the_plan_never_applies_it() {
         // Ctrl let go first.
         press(&mut harness, true, egui::Modifiers::NONE);
     }
+    #[expect(clippy::disallowed_methods, reason = "nothing may happen meanwhile")]
     std::thread::sleep(Duration::from_millis(50));
     harness.run();
     assert!(is_open(&harness));
@@ -586,11 +587,7 @@ fn renders_the_plan_to_pngs() {
     let mut harness = shoot.open();
     open_plan(&mut harness, "Apply 34 marks");
     let save = |harness: &mut Harness<'_, App>, name: &str| {
-        // The thumbnails take a moment.
-        for _ in 0..60 {
-            harness.step();
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        draw_for_a_moment(harness);
         harness.render().unwrap().save(out.join(name)).unwrap();
     };
     save(&mut harness, "apply.png");
@@ -602,6 +599,15 @@ fn renders_the_plan_to_pngs() {
     save(&mut harness, "apply-changed.png");
     harness.set_size(egui::vec2(420.0, 360.0));
     save(&mut harness, "apply-small.png");
+}
+
+/// Gives the thumbnails time to load before a picture is taken to look at.
+fn draw_for_a_moment(harness: &mut Harness<'_, App>) {
+    for _ in 0..60 {
+        harness.step();
+        #[expect(clippy::disallowed_methods, reason = "the pictures are only looked at")]
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Draws the Clear all button and the Clear marks dialog to `target/ui-shots`, to look at.
@@ -619,10 +625,7 @@ fn renders_the_clear_dialog_to_pngs() {
     fs::create_dir_all(&out).unwrap();
     let mut harness = shoot.open();
     let save = |harness: &mut Harness<'_, App>, name: &str| {
-        for _ in 0..60 {
-            harness.step();
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        draw_for_a_moment(harness);
         harness.render().unwrap().save(out.join(name)).unwrap();
     };
     save(&mut harness, "clear-buttons.png");

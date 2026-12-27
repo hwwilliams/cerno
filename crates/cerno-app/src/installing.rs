@@ -364,7 +364,7 @@ mod tests {
                 size: 1000,
             })?;
             let _ = started.send(());
-            crate::waits::until_true("Stop", || stop.load(Ordering::Relaxed));
+            crate::waits::comes(|| stop.load(Ordering::Relaxed));
             Err(Error::Stopped)
         });
         let mut installing = Installing::default();
@@ -390,6 +390,7 @@ mod tests {
         let done = placed.clone();
         let installer: Installer = Arc::new(move |_, _, progress| {
             progress(Step::Replacing)?;
+            #[expect(clippy::disallowed_methods, reason = "it stands in for slow work")]
             std::thread::sleep(Duration::from_millis(100));
             done.store(true, Ordering::Relaxed);
             Ok(())
@@ -404,6 +405,7 @@ mod tests {
 
         // A download that never hears Stop, as on a stalled network.
         let stalled: Installer = Arc::new(|_, _, _| {
+            #[expect(clippy::disallowed_methods, reason = "it stands in for slow work")]
             std::thread::sleep(Duration::from_secs(10));
             Err(Error::Stopped)
         });
@@ -425,7 +427,7 @@ mod tests {
             let last_checks = Mutex::new(last_checks);
             let installer: Installer = Arc::new(move |_, _, progress| {
                 let last_checks = last_checks.lock().unwrap();
-                last_checks.recv_timeout(Duration::from_secs(10)).unwrap();
+                last_checks.recv_timeout(crate::waits::PATIENCE).unwrap();
                 progress(Step::Replacing)?;
                 done.store(true, Ordering::Relaxed);
                 Ok(())

@@ -132,6 +132,10 @@ fn wait_for_picture(harness: &mut Harness<'_, App>, index: usize, least: &[usize
             return current;
         }
         assert!(Instant::now() < deadline, "frame-{index:04} never showed");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "it draws at the pace of a real window"
+        )]
         thread::sleep(Duration::from_secs_f64(1.0 / f64::from(FPS)));
         harness.step();
     }
@@ -139,6 +143,10 @@ fn wait_for_picture(harness: &mut Harness<'_, App>, index: usize, least: &[usize
 
 fn wait_for_frame(start: Instant, frame: u32) {
     let due = start + Duration::from_secs_f64(f64::from(frame) / f64::from(FPS));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "it draws at the pace of a real window"
+    )]
     thread::sleep(due.saturating_duration_since(Instant::now()));
 }
 
@@ -266,6 +274,10 @@ fn hold_right(harness: &mut Harness<'_, App>, mut current: Picture, seconds: u32
             return current;
         }
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "it draws at the pace of a real window"
+    )]
     thread::sleep(deadline.saturating_duration_since(Instant::now()));
     current
 }

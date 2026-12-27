@@ -82,6 +82,10 @@ fn scrolling_3000_thumbnails_keeps_up() {
     for frame in 0..FRAMES {
         // Pace input at 60 Hz so the thumbnail workers have a real frame interval.
         let due = start + Duration::from_secs_f64(f64::from(frame) / f64::from(FPS));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "it draws at the pace of a real window"
+        )]
         thread::sleep(due.saturating_duration_since(Instant::now()));
         harness.event(wheel(
             -POINTS_PER_SECOND / FPS as f32,

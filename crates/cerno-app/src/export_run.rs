@@ -612,6 +612,7 @@ mod tests {
         let (tell, written) = mpsc::channel();
         order.written = written;
         let mut run = ExportRun::start(&egui::Context::default(), order);
+        #[expect(clippy::disallowed_methods, reason = "nothing may happen meanwhile")]
         thread::sleep(std::time::Duration::from_millis(100));
         assert!(run.poll().is_none());
         assert!(!shoot.join("export").exists());
@@ -697,6 +698,10 @@ mod tests {
         let mut replace = order(&mut scan, &shoot, &photos, "./export", "{name}");
         replace.if_exists = IfExists::Replace;
         // After Export was pressed, and before the run lists the folder.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the file has to have a later time"
+        )]
         thread::sleep(Duration::from_millis(50));
         fs::write(out.join("d.jpg"), b"new").unwrap();
         let export = |photo: &Photo, how: &Export, what: &MetadataChoices, to: &Path, if_taken| {
