@@ -963,7 +963,7 @@ impl Open {
                     && first.cropping == cropping
             });
             if known.is_none() {
-                // Only the files' headers, the shot details and the sidecar are read, once for each photo.
+                // Only the files' headers, the shot details and the sidecar are read, once for each change.
                 let words = border.then(|| WordChoices::from_settings(window.settings));
                 self.first = Some(FirstPhoto {
                     key: row.key.clone(),
