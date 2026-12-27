@@ -7,6 +7,8 @@ mod words;
 
 pub use frame::{BorderFrame, Placed};
 pub use words::{BorderWords, WordChoices};
+#[cfg(test)]
+pub(crate) use {frame::tests::bounds, words::tests::choices};
 
 use crate::crop::STEPS;
 

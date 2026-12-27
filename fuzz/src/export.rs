@@ -151,21 +151,12 @@ impl Choices {
         if !self.border {
             return cropped.map(str::to_owned);
         }
-        let text = BorderText {
-            camera: true,
-            exposure: true,
-            recipe_name: true,
-            film: true,
-            recipe_settings: true,
-            date: true,
-            file_name: true,
-        };
         let border = Border::new(
             [self.quality, 128, self.long],
             f64::from(self.quality) / 1000.0,
             BorderShape::ALL[usize::from(self.quality % 4)],
             BorderLayout::ALL[usize::from(self.long % 4)],
-            text,
+            BorderText::ALL,
         );
         with_border(cropped, border).expect("the border can be written")
     }
