@@ -1,6 +1,6 @@
 # Cerno: XMP sidecars
 
-Cerno keeps every mark and crop in an XMP sidecar next to the photo (D-05, D-16). An XMP sidecar is a small XML text file. It describes the photo without changing the photo. Cerno never writes into a JPEG or RAF file.
+Cerno keeps every mark and crop in an XMP sidecar next to the photo (D-05, D-16). An XMP sidecar is a small XML text file. It describes the photo without changing the photo. Cerno never writes into the photo's own files.
 
 ## One sidecar per photo
 
@@ -15,6 +15,8 @@ A RAF and a JPEG with the same base name count as one photo (D-01), and they sha
 A photo with only a RAF or only a JPEG gets a sidecar with the same naming. When two sidecars differ only in the letter case of `.xmp`, such as `a.XMP` and `a.xmp`, the first in byte order is the photo's sidecar, as with two JPEGs (D-72). Cerno reads and writes only that one. A duplicate (D-72) has no sidecar of its own, so it can't be marked, turned or cropped, or have a border (D-86). A view-only file, such as a GIF, has none either (D-180).
 
 When TIFF, PNG and WebP files can be marked, the sidecar of each has its whole file name, such as `2026-12-20_0001.tif.xmp` (D-193).
+
+When Cerno shows other cameras' raw files, their sidecars are named as a RAF's is (D-200). A DNG's sidecar has the whole file name, such as `IMG_1.dng.xmp`, also when a JPEG is paired with the DNG. When `IMG_1.xmp` is already there, Cerno uses that file instead (D-201).
 
 ## What it holds
 
@@ -107,9 +109,9 @@ When one of the fields is missing or can't be read, the photo counts as having n
 Which apps can read Cerno's sidecars is expected behavior, still to be confirmed by testing:
 
 - **Adobe Bridge** shows `xmp:Rating -1` as Rejected.
-- **Lightroom** keeps its pick and reject flags in its own catalog, not in XMP. It's not expected to show Cerno's delete marks.
+- **Lightroom** keeps its pick and reject flags in its own catalog, not in XMP. It's not expected to show Cerno's delete marks. It's also expected to ignore a sidecar with a DNG's whole file name (D-201). Only reports from users say so.
 - **digiKam** reads ratings from XMP sidecars, and has a setting for sidecars named like Adobe's.
-- **darktable** treats a rating of -1 as rejected. It reads only its own sidecars, named `2026-12-20_0001.raf.xmp`, so it doesn't see Cerno's file without a manual import (D-16).
+- **darktable** treats a rating of -1 as rejected. It reads only its own sidecars, named `2026-12-20_0001.raf.xmp`, so it doesn't see Cerno's file without a manual import (D-16). A sidecar with the photo's whole file name is the exception, such as that of a DNG or a TIFF (D-193, D-201). It has the name that darktable uses, so the two apps will share that file.
 - **Crops** are read only by Adobe apps, through the `crs:` fields. Cerno reads the crops that Adobe apps write, which was checked ([The crop](#the-crop)). Whether Lightroom shows a crop that Cerno wrote is still untested.
 - **Turns** use the standard `tiff:Orientation` field, which Adobe apps are expected to read.
 - **Move marks** are Cerno's own, and no other app reads them.
