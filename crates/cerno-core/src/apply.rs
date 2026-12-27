@@ -2455,6 +2455,33 @@ mod tests {
         }
     }
 
+    /// Another Cerno moves the photo, with its sidecar, just before this one saves a crop in it. A
+    /// sidecar left there would give its mark to a duplicate, or to a later photo with the same name.
+    #[test]
+    fn a_write_that_loses_to_a_move_leaves_no_sidecar_behind() {
+        let (tmp, a) = marked("./picks");
+        let old = OTHER_APP.replace("RATING", "2");
+        let old = xmp::with_mark(Some(&old), Some(&Mark::Move("./picks".into())));
+        let old = old.unwrap().unwrap();
+        fs::write(tmp.path().join("a.xmp"), &old).unwrap();
+        let other = a.clone();
+        let mut moved = false;
+        hooks::on_replace(move |_| {
+            if !std::mem::replace(&mut moved, true) {
+                assert!(move_locked(&other, "./picks", None).unwrap().left.is_none());
+            }
+        });
+        let crop = crate::crop::Crop::new([0.1, 0.1, 0.5, 0.5]);
+        let error = sidecar::write_crop(&a, crop).unwrap_err();
+        assert_eq!(error.to_string(), "the photo isn't there any more");
+        let picks = tmp.path().join("picks");
+        assert_eq!(names(&picks), ["a.jpg", "a.raf", "a.xmp"]);
+        let without_mark = xmp::with_mark(Some(&old), None).unwrap();
+        let there = fs::read_to_string(picks.join("a.xmp")).unwrap();
+        assert_eq!(Some(there), without_mark);
+        assert_eq!(names(tmp.path()), ["picks"]);
+    }
+
     /// Two copies of Cerno link one RAF into two folders. The other one then moves the rest.
     #[test]
     fn an_undo_never_brings_back_a_part_of_a_photo_that_went_elsewhere() {
