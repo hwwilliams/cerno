@@ -105,7 +105,12 @@ pub(crate) fn find(photo: &Photo) -> io::Result<Option<(PathBuf, Sidecar)>> {
     let Some(path) = on_disk(photo)? else {
         return Ok(None);
     };
-    Ok(read(&path)?.map(|sidecar| (path, sidecar)))
+    if let Some(sidecar) = read(&path)? {
+        return Ok(Some((path, sidecar)));
+    }
+    // It went just now. When only the file it links to did, that's an error.
+    Target::of(&path, "the sidecar")?;
+    Ok(None)
 }
 
 /// Writes `mark` to the photo's sidecar, or clears its mark when `mark` is `None`. Creates the
@@ -371,7 +376,7 @@ pub(crate) fn spellings(folder: &Path, base: &OsStr, ext: &str) -> impl Iterator
 /// only in case would share one sidecar. A link to nothing is refused too (`on_disk`).
 fn sidecar_for_write(photo: &Photo) -> io::Result<PathBuf> {
     if let Some(path) = photo.sidecar()
-        && exists(path)?
+        && path.is_file()
     {
         return Ok(path.to_owned());
     }
@@ -382,8 +387,8 @@ fn sidecar_for_write(photo: &Photo) -> io::Result<PathBuf> {
     if exists(&path)? {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "another file has the name this photo's sidecar needs, such as one named in another \
-             letter case",
+            "something else has the name this photo's sidecar needs, such as a folder, or a file named \
+             in another letter case",
         ));
     }
     Ok(path)
@@ -1635,6 +1640,26 @@ pub(crate) mod tests {
             symlink(name, &link).unwrap();
             assert!(read_sidecar(&a).is_err());
         }
+    }
+
+    #[test]
+    fn a_sidecar_that_came_beside_a_link_to_nothing_is_read_and_written() {
+        let tmp = folder(&[("a.jpg", ""), ("real", &OTHER_APP.replace("RATING", "2"))]);
+        let link = tmp.path().join("a.XMP");
+        std::os::unix::fs::symlink("real", &link).unwrap();
+        let a = photo(tmp.path(), "a");
+        assert_eq!(a.sidecar(), Some(link.as_path()));
+        fs::remove_file(tmp.path().join("real")).unwrap();
+        let path = tmp.path().join("a.xmp");
+        if path.is_symlink() {
+            // The disk ignores letter case, so there can't be two.
+            return;
+        }
+        fs::write(&path, OTHER_APP.replace("RATING", "-1")).unwrap();
+        assert_eq!(read_mark(&a).unwrap(), Some(Mark::Delete));
+        write_mark(&a, Some(&moved("./picks"))).unwrap();
+        assert_eq!(read_mark(&a).unwrap(), Some(moved("./picks")));
+        assert!(link.is_symlink());
     }
 
     #[cfg(unix)]
