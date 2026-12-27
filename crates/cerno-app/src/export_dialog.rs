@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::thread;
 
-use cerno_core::export::{Export, OutputFolder, exported_size, full_size};
+use cerno_core::export::{self, Export, FullSize, OutputFolder};
 use cerno_core::names::{NameOf, Named, Names, Pattern, date_of, file_name, name_all, repeats};
 use cerno_core::settings::name_parts;
 use cerno_core::{
@@ -463,6 +463,7 @@ impl<'a> Plan<'a> {
                 from_raf: picked.from_raf,
                 sharpen: settings.sharpen_raws,
                 crop: picked.crop,
+                border: None,
             },
             metadata: MetadataChoices::from_settings(settings),
             output,
@@ -569,10 +570,10 @@ fn quality(preset: &Preset) -> String {
 
 /// How a size choice reads: its name, and the size of a photo that's `full` in size when exported at
 /// it, or else its long side. Then its quality.
-pub fn size_label(name: &str, preset: &Preset, full: Option<(u32, u32)>) -> String {
+pub fn size_label(name: &str, preset: &Preset, full: Option<&FullSize>) -> String {
     let size = match (full, preset.long_side()) {
         (Some(full), long) => {
-            let (width, height) = exported_size(full, long);
+            let (width, height) = full.exported(long);
             let megapixels = f64::from(width) * f64::from(height) / 1e6;
             format!("{width} × {height} px ({megapixels:.1} MP)")
         }
@@ -660,7 +661,7 @@ struct Open {
     /// A text field has the keyboard focus this frame, or gave it up.
     field_now: bool,
     /// The size of the first photo's picture, once it's been read.
-    full: Option<FullSize>,
+    first: Option<FirstPhoto>,
     names: NameCache,
     /// The height of the choices and the text under them. It's set when the dialog opens, so no choice
     /// moves the buttons or the dialog's edges (#347).
@@ -670,7 +671,7 @@ struct Open {
 }
 
 /// The size of a photo's picture, for the sizes the dialog offers.
-struct FullSize {
+struct FirstPhoto {
     key: PathBuf,
     /// Whether the export starts from its RAF.
     from_raf: bool,
@@ -682,7 +683,7 @@ struct FullSize {
     /// Whether a crop was still on its way to the sidecar then.
     cropping: bool,
     /// None when it can't be read.
-    size: Option<(u32, u32)>,
+    size: Option<FullSize>,
 }
 
 enum Click {
@@ -756,7 +757,7 @@ impl ExportDialog {
                 chosen: false,
                 in_field: false,
                 field_now: false,
-                full: None,
+                first: None,
                 names: NameCache::default(),
                 middle: None,
                 export_width: None,
@@ -927,25 +928,25 @@ impl Open {
             let marks = window.marks;
             let sidecar = (read, marks.orientation(&row.key), marks.crop(&row.key));
             let cropping = marks.is_cropping(&row.key);
-            let known = (self.full.as_ref()).filter(|full| {
-                full.key == row.key
-                    && full.from_raf == from_raf
-                    && full.crop == crop
-                    && full.sidecar == sidecar
-                    && full.cropping == cropping
+            let known = (self.first.as_ref()).filter(|first| {
+                first.key == row.key
+                    && first.from_raf == from_raf
+                    && first.crop == crop
+                    && first.sidecar == sidecar
+                    && first.cropping == cropping
             });
             if known.is_none() {
                 // Only the file's headers and the sidecar are read, once for each photo.
-                self.full = Some(FullSize {
+                self.first = Some(FirstPhoto {
                     key: row.key.clone(),
                     from_raf,
                     crop,
                     sidecar,
                     cropping,
-                    size: full_size(&row.photo, from_raf, crop).ok(),
+                    size: export::full_size(&row.photo, from_raf, crop, None).ok(),
                 });
             }
-            self.full.as_ref()?.size
+            self.first.as_ref()?.size.as_ref()
         });
         for (i, preset) in window.settings.presets.iter().enumerate() {
             let label = match preset.problem() {
@@ -1575,12 +1576,16 @@ mod tests {
     #[test]
     fn each_size_says_how_big_the_first_photo_comes_out() {
         let share = Preset::new("Share", 2048, 85, 0);
+        let full = |width, height| FullSize {
+            picture: (width, height),
+            frame: None,
+        };
         assert_eq!(
-            size_label("Share", &share, Some((6000, 4000))),
+            size_label("Share", &share, Some(&full(6000, 4000))),
             "Share: 2048 × 1365 px (2.8 MP), quality 85"
         );
         assert_eq!(
-            size_label("Share", &share, Some((1000, 1500))),
+            size_label("Share", &share, Some(&full(1000, 1500))),
             "Share: 1000 × 1500 px (1.5 MP), quality 85"
         );
         assert_eq!(

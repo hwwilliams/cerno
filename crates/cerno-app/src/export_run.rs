@@ -524,6 +524,7 @@ mod tests {
                 from_raf: false,
                 sharpen: false,
                 crop: false,
+                border: None,
             },
             metadata: MetadataChoices::default(),
             output,

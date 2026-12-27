@@ -6,7 +6,7 @@ mod letters;
 mod words;
 
 pub use frame::{Frame, Placed};
-pub use words::BorderWords;
+pub use words::{BorderWords, WordChoices};
 
 use crate::crop::STEPS;
 
