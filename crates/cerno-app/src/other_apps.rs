@@ -89,10 +89,15 @@ impl OtherApps {
     /// Whether `path`, which the system asks Cerno to open, is what Cerno gave the system a moment ago.
     /// Cerno is the system's default app for it then (D-176).
     pub fn gave(&mut self, path: &Path) -> bool {
-        self.given.retain(|(_, at)| at.elapsed() < BACK_WITHIN);
+        self.forget_old();
         let path = real_path(path).ok();
         let back = (self.given.iter()).position(|(given, _)| real_path(given).ok() == path);
         back.map(|back| self.given.remove(back)).is_some()
+    }
+
+    /// Forgets what was given too long ago to come back.
+    fn forget_old(&mut self) {
+        self.given.retain(|(_, at)| at.elapsed() < BACK_WITHIN);
     }
 
     /// What didn't work since the last call, and why. Call it once a frame.
@@ -108,7 +113,7 @@ impl OtherApps {
             // Its folder opens where no file manager can select it.
             Action::ShowInFolder => file.parent().unwrap_or(&file).to_path_buf(),
         };
-        self.given.retain(|(_, at)| at.elapsed() < BACK_WITHIN);
+        self.forget_old();
         self.given.push((opened, Instant::now()));
         let (run, send, ctx) = (self.run.clone(), self.send.clone(), ctx.clone());
         thread::Builder::new()
