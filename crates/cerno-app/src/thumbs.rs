@@ -349,7 +349,7 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Queue> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use super::*;
 
@@ -409,19 +409,13 @@ pub(crate) mod tests {
 
     /// Asks for `photos` and polls until none is loading.
     fn load(thumbs: &mut Thumbs, photos: &[&Photo]) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
+        crate::waits::until_true("the thumbnails", || {
             thumbs.poll();
             thumbs.want(photos.iter().map(|p| (key(p), *p)));
-            if photos
+            photos
                 .iter()
                 .all(|p| !matches!(thumbs.get(key(p)), Thumb::Loading))
-            {
-                return;
-            }
-            assert!(Instant::now() < deadline, "the thumbnails never came");
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        });
     }
 
     #[test]
@@ -607,16 +601,10 @@ pub(crate) mod tests {
         thumbs.renew(key(&p));
         // It's asked for until the new one has come. After that, it comes from the cache.
         for _ in 0..2 {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
+            crate::waits::until_true("the new thumbnail", || {
                 load(&mut thumbs, &[&p]);
-                if let Thumb::Ready(texture) = thumbs.get(key(&p))
-                    && texture.resolution() == [20, 30]
-                {
-                    break;
-                }
-                assert!(Instant::now() < deadline, "the old one still shows");
-            }
+                matches!(thumbs.get(key(&p)), Thumb::Ready(t) if t.resolution() == [20, 30])
+            });
             thumbs.clear();
         }
     }

@@ -310,13 +310,10 @@ mod tests {
 
     /// Polls until the install has ended.
     fn settle(installing: &mut Installing) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        installing.poll();
-        while matches!(installing.phase, Phase::Running(_)) {
-            assert!(Instant::now() < deadline, "the install never ended");
-            std::thread::sleep(Duration::from_millis(1));
+        crate::waits::until_true("the end of the install", || {
             installing.poll();
-        }
+            !matches!(installing.phase, Phase::Running(_))
+        });
     }
 
     #[test]
@@ -367,10 +364,7 @@ mod tests {
                 size: 1000,
             })?;
             let _ = started.send(());
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            crate::waits::until_true("Stop", || stop.load(Ordering::Relaxed));
             Err(Error::Stopped)
         });
         let mut installing = Installing::default();
@@ -402,11 +396,9 @@ mod tests {
         });
         let mut installing = Installing::default();
         installing.start(&ctx, &installer, &release());
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while installing.state() != State::Replacing {
-            assert!(Instant::now() < deadline, "it never went in place");
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        crate::waits::until_true("the file going in place", || {
+            installing.state() == State::Replacing
+        });
         installing.finish();
         assert!(placed.load(Ordering::Relaxed));
 
