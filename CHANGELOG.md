@@ -41,4 +41,5 @@ This page lists what changed in each version of Cerno, with the newest version f
 
 ### Fixed
 
+- A key pressed at the same moment as a click changes the photo you meant. Before, a mark or a turn could go to the first photo of the filter you clicked, or to the other photo in side by side.
 - Crop mode says when the crop saved in a photo's sidecar can't be read, and Remove crop deletes it.
