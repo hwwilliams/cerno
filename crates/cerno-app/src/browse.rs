@@ -151,10 +151,19 @@ impl Current {
         self.key().filter(|_| viewed)
     }
 
-    /// Makes `step` from the current photo. Whether the current photo changed.
-    pub fn go(&mut self, rows: &[Row], step: Move, columns: usize) -> bool {
+    /// Makes `step` from the current photo and skips `other`, the index of the other side's photo.
+    /// Returns whether the current photo changed.
+    pub fn go(&mut self, rows: &[Row], step: Move, columns: usize, other: Option<usize>) -> bool {
         let Some(to) = step.target(self.index, rows.len(), columns) else {
             return false;
+        };
+        let to = if other == Some(to) {
+            let Some(beside) = beside_target(self.index, to, rows.len()) else {
+                return false;
+            };
+            beside
+        } else {
+            to
         };
         self.go_to(rows, to)
     }
@@ -187,12 +196,17 @@ impl Current {
         moved
     }
 
-    /// The current photo and its neighbours in rows `count` long, by how soon each is needed:
-    /// the next in the direction last stepped, the one behind, then two more ahead (D-107). At
-    /// either end, the only way left to step is ahead. Gives where each one sits, and how many
-    /// steps away it is.
-    pub fn near(&self, count: usize) -> impl Iterator<Item = (usize, usize)> {
+    /// Gives row indices and distances in steps for the photos in `count` rows, in load order.
+    /// The current photo comes first. Then come the next photo in the direction of the last step,
+    /// the photo behind the current one and two more ahead (D-107).
+    /// At either end, the only way left to step is ahead.
+    /// Steps skip the other side's index `other` when it points to a different photo in the rows.
+    pub fn near(&self, count: usize, other: Option<usize>) -> impl Iterator<Item = (usize, usize)> {
         let current = self.index.filter(|&i| i < count);
+        let other = other.filter(|&i| i < count && current != Some(i));
+        // Count steps in the rows with the other photo left out.
+        let count = count - usize::from(other.is_some());
+        let current = current.map(|i| i - usize::from(other.is_some_and(|other| other < i)));
         let backwards = match current {
             Some(0) => false,
             Some(i) if i + 1 == count => true,
@@ -203,6 +217,7 @@ impl Current {
             .filter_map(move |ahead: isize| {
                 let step = if backwards { -ahead } else { ahead };
                 let i = current?.checked_add_signed(step).filter(|&i| i < count)?;
+                let i = i + usize::from(other.is_some_and(|other| other <= i));
                 Some((i, ahead.unsigned_abs()))
             })
     }
@@ -271,6 +286,17 @@ impl Current {
             last,
             ..Current::default()
         };
+    }
+}
+
+/// Finds the photo beside `to` in the direction from `from`, or on the other side at an end.
+fn beside_target(from: Option<usize>, to: usize, count: usize) -> Option<usize> {
+    let before = to.checked_sub(1);
+    let after = (to + 1 < count).then_some(to + 1);
+    if from.is_some_and(|i| i > to) {
+        before.or(after)
+    } else {
+        after.or(before)
     }
 }
 
@@ -669,26 +695,29 @@ mod tests {
         let rows = rows(&["a", "b", "c", "d", "e", "f", "g", "h"]);
         let mut current = Current::default();
         let near = |current: &Current| -> Vec<usize> {
-            let near = current.near(rows.len());
+            let near = current.near(rows.len(), None);
             near.map(|(i, _)| i).collect()
         };
         assert!(near(&current).is_empty(), "no current photo");
         current.find(&rows);
         assert_eq!(near(&current), [0, 1, 2, 3]);
         current.pick(&rows, 3);
-        current.go(&rows, Move::Next, 1);
+        current.go(&rows, Move::Next, 1, None);
         assert_eq!(near(&current), [4, 5, 3, 6, 7]);
-        current.go(&rows, Move::Previous, 1);
+        current.go(&rows, Move::Previous, 1, None);
         assert_eq!(near(&current), [3, 2, 4, 1, 0]);
-        let steps: Vec<_> = current.near(rows.len()).map(|(_, steps)| steps).collect();
+        let steps: Vec<_> = current
+            .near(rows.len(), None)
+            .map(|(_, steps)| steps)
+            .collect();
         assert_eq!(steps, [0, 1, 1, 2, 3]);
         // At either end, all three lie the only way left to go.
-        current.go(&rows, Move::First, 1);
-        current.go(&rows, Move::Previous, 1);
+        current.go(&rows, Move::First, 1, None);
+        current.go(&rows, Move::Previous, 1, None);
         assert_eq!(near(&current), [0, 1, 2, 3]);
-        current.go(&rows, Move::Last, 1);
+        current.go(&rows, Move::Last, 1, None);
         assert_eq!(near(&current), [7, 6, 5, 4]);
-        assert_eq!(current.near(5).count(), 0, "the rows were cut short");
+        assert_eq!(current.near(5, None).count(), 0, "the rows were cut short");
     }
 
     #[test]
@@ -696,15 +725,133 @@ mod tests {
         let mut current = Current::default();
         let a = rows(&["a", "b", "c"]);
         current.find(&a);
-        assert!(current.go(&a, Move::Next, 1));
+        assert!(current.go(&a, Move::Next, 1, None));
         assert_eq!(name(&current, &a), Some("b"));
-        assert!(current.go(&a, Move::Last, 1));
-        assert!(!current.go(&a, Move::Next, 1));
-        assert!(!current.go(&[], Move::Next, 1));
+        assert!(current.go(&a, Move::Last, 1, None));
+        assert!(!current.go(&a, Move::Next, 1, None));
+        assert!(!current.go(&[], Move::Next, 1, None));
         // A moved photo is picked, so it stays current as rows move.
         let b = rows(&["x", "a", "b", "c"]);
         current.find(&b);
         assert_eq!(name(&current, &b), Some("c"));
+    }
+
+    #[test]
+    fn go_steps_past_the_other_sides_photo_or_stops_short() {
+        use Move::{First, Last, Next, Previous, RowDown, RowUp};
+
+        let photos = rows(&["a", "b", "c", "d", "e", "f", "g"]);
+        for (count, columns, from, other, step, to) in [
+            (4, 1, 1, 2, Next, 3),
+            (4, 1, 2, 3, Next, 2),
+            (4, 1, 2, 1, Previous, 0),
+            (4, 1, 3, 0, First, 1),
+            (4, 1, 1, 0, First, 1),
+            (4, 1, 1, 0, Previous, 1),
+            (4, 1, 1, 3, Last, 2),
+            (4, 1, 2, 3, Last, 2),
+            (7, 3, 1, 4, RowDown, 5),
+            (7, 3, 5, 2, RowUp, 1),
+            (7, 3, 4, 6, RowDown, 5),
+            (7, 3, 3, 0, RowUp, 1),
+        ] {
+            let rows = &photos[..count];
+            let mut current = Current::default();
+            current.pick(rows, from);
+            assert_eq!(current.go(rows, step, columns, Some(other)), from != to);
+            assert_eq!(
+                current.index(),
+                Some(to),
+                "{step:?} from {from} past {other}"
+            );
+        }
+    }
+
+    #[test]
+    fn go_with_no_current_photo_picks_one_beside_the_other_sides_photo() {
+        let rows = rows(&["a", "b", "c", "d"]);
+        let mut current = Current::default();
+        assert!(!current.go(&rows[..1], Move::Next, 1, Some(0)));
+        assert_eq!(current.index(), None);
+        assert!(current.go(&rows, Move::Next, 1, Some(0)));
+        assert_eq!(name(&current, &rows), Some("b"));
+
+        let mut current = Current::default();
+        assert!(current.go(&rows, Move::Last, 1, Some(3)));
+        assert_eq!(name(&current, &rows), Some("c"));
+    }
+
+    #[test]
+    fn near_counts_steps_past_the_other_sides_photo_and_turns_at_either_end() {
+        let rows = rows(&["a", "b", "c", "d", "e", "f", "g"]);
+        let mut current = Current::default();
+        current.pick(&rows, 3);
+        assert!(
+            current
+                .near(7, Some(4))
+                .eq([(3, 0), (5, 1), (2, 1), (6, 2)])
+        );
+        assert!(current.near(7, Some(7)).eq(current.near(7, None)));
+
+        current.pick(&rows, 2);
+        assert!(current.near(4, Some(3)).eq([(2, 0), (1, 1), (0, 2)]));
+        current.backwards = true;
+        current.pick(&rows, 1);
+        assert!(current.near(4, Some(0)).eq([(1, 0), (2, 1), (3, 2)]));
+    }
+
+    #[test]
+    fn go_and_near_with_every_pair_in_small_grids() {
+        use Move::{First, Last, Next, Previous, RowDown, RowUp};
+
+        let photos = rows(&["a", "b", "c", "d", "e", "f", "g"]);
+        for count in 2..=photos.len() {
+            let rows = &photos[..count];
+            for from in 0..count {
+                for other in 0..count {
+                    let kept: Vec<_> = (0..count).filter(|&i| i != other || i == from).collect();
+                    for backwards in [false, true] {
+                        let current = Current {
+                            index: Some(from),
+                            backwards,
+                            ..Current::default()
+                        };
+                        let reduced = Current {
+                            index: kept.iter().position(|&i| i == from),
+                            backwards,
+                            ..Current::default()
+                        };
+                        let expected = reduced
+                            .near(kept.len(), None)
+                            .map(|(i, steps)| (kept[i], steps));
+                        assert!(
+                            current.near(count, Some(other)).eq(expected),
+                            "{count} photos, current {from}, other {other}, backwards {backwards}"
+                        );
+                    }
+                    for columns in 1..=4 {
+                        for step in [Previous, Next, RowUp, RowDown, First, Last] {
+                            let mut current = Current::default();
+                            current.pick(rows, from);
+                            let expected = step.target(Some(from), count, columns);
+                            assert_eq!(
+                                current.go(rows, step, columns, None),
+                                expected != Some(from)
+                            );
+                            assert_eq!(current.index(), expected);
+
+                            current.pick(rows, from);
+                            current.go(rows, step, columns, Some(other));
+                            assert_ne!(
+                                current.index(),
+                                Some(other),
+                                "{count} photos, {columns} columns, {step:?} from {from} past {other}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -721,7 +868,7 @@ mod tests {
         assert_eq!(name(&current, &rows), Some("e"));
         assert!(current.seek(&rows, true, wanted));
         // The pictures behind load first now.
-        assert_eq!(current.near(rows.len()).nth(1), Some((2, 1)));
+        assert_eq!(current.near(rows.len(), None).nth(1), Some((2, 1)));
         assert!(current.seek(&rows, true, wanted));
         assert!(!current.seek(&rows, true, wanted));
         assert_eq!(name(&current, &rows), Some("a"));
@@ -827,7 +974,7 @@ mod tests {
         let mut current = last("c.jpg");
         let a = rows(&["a", "b"]);
         current.find(&a);
-        current.go(&a, Move::Next, 1);
+        current.go(&a, Move::Next, 1, None);
         let b = rows(&["a", "b", "c"]);
         current.find(&b);
         assert_eq!(name(&current, &b), Some("b"));
@@ -868,7 +1015,7 @@ mod tests {
         let a = rows(&["a", "b"]);
         current.find(&a);
         assert_eq!(current.take_viewed(), None);
-        current.go(&a, Move::Next, 1);
+        current.go(&a, Move::Next, 1, None);
         assert_eq!(current.take_viewed(), Some(Path::new("/s/b.jpg")));
         assert_eq!(current.take_viewed(), None);
     }
