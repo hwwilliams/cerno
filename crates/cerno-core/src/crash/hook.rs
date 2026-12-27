@@ -365,7 +365,7 @@ pub(crate) mod tests {
             log::set_max_level(LevelFilter::Info);
             reports_in(&folder).install();
             let took = timed("loader", || panic!("on purpose"));
-            assert!(took >= WAIT && took < LONG, "{took:?}");
+            assert!(took >= WAIT && took < WAIT * 5, "{took:?}");
             // The report is at the log only once it has the parts before it.
             HELD.wait();
             return;
