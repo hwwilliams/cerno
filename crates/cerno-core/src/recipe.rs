@@ -265,6 +265,14 @@ impl RecipeSettings {
     /// Each setting after the film simulation, with its label and its value: ("Highlight", "−1"). One
     /// the camera doesn't have is left out.
     pub fn labelled(&self) -> Vec<(&'static str, String)> {
+        (self.slots().into_iter())
+            .filter_map(|(label, value)| Some((label, value?)))
+            .collect()
+    }
+
+    /// What `labelled` gives, with a place for each setting whether the camera has it or not. D-Range
+    /// Priority is in the place of the dynamic range.
+    pub(crate) fn slots(&self) -> [(&'static str, Option<String>); 11] {
         let steps = |steps: Option<Steps>| steps.map(|steps| steps.to_string());
         let named = |choice: Option<Choice>| choice.map(|choice| choice.text.to_owned());
         let (range_label, range) = match self.dynamic_range {
@@ -293,9 +301,6 @@ impl RecipeSettings {
             ("FX blue", named(self.fx_blue)),
             ("WB", balance),
         ]
-        .into_iter()
-        .filter_map(|(label, value)| Some((label, value?)))
-        .collect()
     }
 
     /// The settings that `table` holds, as `write` leaves them. One that isn't there is None. The
