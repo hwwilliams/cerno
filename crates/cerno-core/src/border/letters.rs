@@ -13,6 +13,7 @@ use resvg::usvg::{
     Resolvers, Tree,
 };
 
+use crate::flat::without_alpha;
 use crate::thumb::Rgb;
 use crate::xmp::can_hold;
 
@@ -138,14 +139,13 @@ pub(super) fn draw(
         (origin[1] - f64::from(top)) as f32,
     );
     resvg::render(&tree, to, &mut drawn.as_mut());
-    // Nothing in it is see-through, since the paper isn't.
-    let pixels = drawn.data().as_chunks::<4>().0.iter();
+    let mut pixels = drawn.take();
+    // The paper isn't see-through, so this changes no colour.
+    without_alpha(&mut pixels);
     Some(Rgb {
         width,
         height,
-        pixels: pixels
-            .flat_map(|[red, green, blue, _]| [*red, *green, *blue])
-            .collect(),
+        pixels,
     })
 }
 

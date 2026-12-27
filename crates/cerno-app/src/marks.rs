@@ -364,7 +364,6 @@ enum Done {
         photo: Photo,
         result: io::Result<()>,
         holds: Option<Border>,
-        border: Option<Border>,
     },
 }
 
@@ -386,30 +385,17 @@ pub struct Bordered {
 /// A mark, turn, crop or border that couldn't be written. For a batch, the first that failed.
 pub struct Failed {
     photo: Photo,
-    edit: FailedEdit,
+    /// What Cerno can't do, up to the photo's name, for one photo and for more.
+    action: [&'static str; 2],
     error: io::Error,
     /// How many photos of its batch failed.
     count: usize,
 }
 
-enum FailedEdit {
-    Mark,
-    Turn,
-    Crop,
-    Border,
-}
-
 impl fmt::Display for Failed {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let name = self.photo.base().to_string_lossy();
-        let action = match (&self.edit, self.count) {
-            (FailedEdit::Mark, 1) => "change the mark of",
-            (FailedEdit::Mark, _) => "change the marks of",
-            (FailedEdit::Turn, _) => "turn",
-            (FailedEdit::Crop, _) => "change the crop of",
-            (FailedEdit::Border, 1) => "change the border of",
-            (FailedEdit::Border, _) => "change the borders of",
-        };
+        let action = self.action[usize::from(self.count > 1)];
         match self.count {
             1 => write!(f, "Can't {action} {name}: {}", self.error),
             n => write!(
@@ -423,6 +409,8 @@ impl fmt::Display for Failed {
 
 /// The writes of a clearing, its undo, or a change of borders.
 struct Batch {
+    /// What its photos get, when it's a batch of borders.
+    border: Option<Border>,
     left: usize,
     written: usize,
     failed: Option<Failed>,
@@ -503,7 +491,7 @@ impl Marks {
                     let failed = settle(&mut self.changes, &write, result).err();
                     let failed = failed.map(|error| Failed {
                         photo,
-                        edit: FailedEdit::Mark,
+                        action: ["change the mark of", "change the marks of"],
                         error,
                         count: 1,
                     });
@@ -528,7 +516,7 @@ impl Marks {
                         }
                         Err(error) => failures.push(Failed {
                             photo,
-                            edit: FailedEdit::Turn,
+                            action: ["turn"; 2],
                             error,
                             count: 1,
                         }),
@@ -552,7 +540,7 @@ impl Marks {
                         Ok(crop) => self.cropped.push(crop),
                         Err(error) => failures.push(Failed {
                             photo,
-                            edit: FailedEdit::Crop,
+                            action: ["change the crop of"; 2],
                             error,
                             count: 1,
                         }),
@@ -565,7 +553,6 @@ impl Marks {
                     photo,
                     result,
                     holds,
-                    border,
                 } => {
                     // Not when it was changed again since. A photo whose sidecar was read just before this
                     // write has the old one until now.
@@ -577,14 +564,14 @@ impl Marks {
                     }
                     let failed = result.err().map(|error| Failed {
                         photo,
-                        edit: FailedEdit::Border,
+                        action: ["change the border of", "change the borders of"],
                         error,
                         count: 1,
                     });
                     if let Some(batch) = self.batch_done(batch, failed) {
                         if batch.written > 0 {
                             self.bordered.push(Bordered {
-                                border,
+                                border: batch.border,
                                 photos: batch.written,
                             });
                         }
@@ -706,7 +693,7 @@ impl Marks {
         if photos.is_empty() {
             return;
         }
-        let batch = self.new_batch(photos.len());
+        let batch = self.new_batch(photos.len(), None);
         for (row, mark) in photos {
             self.write(row, None, What::Mark(None), Some(batch));
             self.changes.push(Change {
@@ -720,9 +707,10 @@ impl Marks {
     }
 
     /// Starts a batch of `writes` writes, and gives its number.
-    fn new_batch(&mut self, writes: usize) -> u64 {
+    fn new_batch(&mut self, writes: usize, border: Option<Border>) -> u64 {
         self.batches += 1;
         let batch = Batch {
+            border,
             left: writes,
             written: 0,
             failed: None,
@@ -763,7 +751,7 @@ impl Marks {
         };
         let batch = self.changes[last]
             .clearing
-            .map(|_| self.new_batch(undo.len()));
+            .map(|_| self.new_batch(undo.len(), None));
         for i in undo {
             let change = &mut self.changes[i];
             change.undone = true;
@@ -833,7 +821,7 @@ impl Marks {
         if rows.is_empty() {
             return;
         }
-        let batch = self.new_batch(rows.len());
+        let batch = self.new_batch(rows.len(), border);
         let mut queue = lock(&self.shared);
         for row in rows {
             self.writes += 1;
@@ -1167,7 +1155,6 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
                             photo,
                             result,
                             holds,
-                            border,
                         }
                     }
                 });
@@ -1839,7 +1826,6 @@ pub(crate) mod tests {
                 photo,
                 result: Ok(()),
                 holds: border,
-                border,
             })
             .unwrap();
             assert!(marks.poll().is_empty());
