@@ -208,10 +208,98 @@ pub(crate) fn replace(
     if !still_wanted()? {
         return Ok(false);
     }
+    #[cfg(test)]
+    hooks::before_replace(path);
     fs::rename(&temp.path, path)?;
     temp.renamed = true;
     sync_folder(path);
     Ok(true)
+}
+
+/// Does what `replace` does to a file that is there, and keeps the old one until the result is dropped.
+/// None means that nothing was written, because `still_wanted` said no or the file has gone.
+pub(crate) fn replace_keeping(
+    path: &Path,
+    permissions: &fs::Permissions,
+    contents: &[u8],
+    still_wanted: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<Option<Kept>> {
+    let mut temp = TempFile::holding(folder_of(path), Some(permissions), contents)?;
+    if !still_wanted()? {
+        return Ok(None);
+    }
+    #[cfg(test)]
+    hooks::before_replace(path);
+    let kept = match swap(&temp.path, path) {
+        // The hidden name is the old file's now.
+        Ok(()) => Kept(Some(temp)),
+        Err(e) if e == Errno::NOENT => return Ok(None),
+        Err(e) if CANT_REFUSE.contains(&e) => {
+            fs::rename(&temp.path, path)?;
+            temp.renamed = true;
+            Kept(None)
+        }
+        Err(e) => return Err(e.into()),
+    };
+    sync_folder(path);
+    Ok(Some(kept))
+}
+
+/// Has two files trade names in one step, so neither name is ever missing.
+fn swap(one: &Path, other: &Path) -> Result<(), Errno> {
+    #[cfg(test)]
+    if hooks::ONLY_COPIES.get() || hooks::ONLY_LINKS.get() {
+        return Err(CANT_REFUSE[0]);
+    }
+    renameat_with(CWD, one, CWD, other, RenameFlags::EXCHANGE)
+}
+
+/// The file that `replace_keeping` replaced, under a hidden name. None on a disk that can't swap two
+/// files, such as an NFS one on Linux, where the old one is gone.
+pub(crate) struct Kept(Option<TempFile>);
+
+impl Kept {
+    /// Gives the old file its name back, as long as `is_new` says of the file there that it's still the one
+    /// that took its place. What another app has saved there stays, and nothing comes back when the new
+    /// file has gone. Where the old file wasn't kept, one with its `permissions` and `contents` is
+    /// written.
+    ///
+    /// After an error, nothing is deleted. A file that was kept is then under the hidden name in the error.
+    pub(crate) fn put_back(
+        self,
+        path: &Path,
+        permissions: &fs::Permissions,
+        contents: &[u8],
+        is_new: impl Fn(&Path) -> io::Result<bool>,
+    ) -> io::Result<()> {
+        let Some(temp) = self.0 else {
+            return replace(path, Some(permissions), contents, || is_new(path)).map(drop);
+        };
+        let swap_back = || {
+            if !is_new(path)? {
+                return Ok(());
+            }
+            #[cfg(test)]
+            hooks::before_replace(path);
+            match swap(&temp.path, path) {
+                Err(e) if e == Errno::NOENT => return Ok(()),
+                swapped => swapped?,
+            }
+            if !is_new(&temp.path)? {
+                // Another app saved it just before the swap.
+                swap(&temp.path, path)?;
+            }
+            Ok(())
+        };
+        let result: io::Result<()> = swap_back();
+        if let Err(e) = result {
+            let hidden = temp.keep();
+            let why = format!("{e}, and the other version is now {}", hidden.display());
+            return Err(io::Error::new(e.kind(), why));
+        }
+        sync_folder(path);
+        Ok(())
+    }
 }
 
 /// Writes `contents` to a new file at `path`, with `permissions` if given. It never takes the place
@@ -1053,6 +1141,7 @@ pub(crate) mod hooks {
         /// The disk fails whenever a folder is synced.
         pub(crate) static NO_SYNC: Cell<bool> = const { Cell::new(false) };
         static AFTER_RENAME: Act = const { RefCell::new(None) };
+        static BEFORE_REPLACE: Act = const { RefCell::new(None) };
     }
 
     /// Has `act` called with the path of each file that is copied whole or has a second link, before
@@ -1085,6 +1174,16 @@ pub(crate) mod hooks {
     /// Has `act` called with the new path of each file that was renamed, before anything else happens.
     pub(crate) fn on_rename(act: impl FnMut(&Path) + 'static) {
         AFTER_RENAME.set(Some(Box::new(act)));
+    }
+
+    /// Has `act` called with the path of each file that is about to be replaced, after the last look at
+    /// it.
+    pub(crate) fn on_replace(act: impl FnMut(&Path) + 'static) {
+        BEFORE_REPLACE.set(Some(Box::new(act)));
+    }
+
+    pub(super) fn before_replace(path: &Path) {
+        run(&BEFORE_REPLACE, path);
     }
 
     pub(super) fn after_rename(path: &Path) {

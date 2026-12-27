@@ -79,13 +79,19 @@ When one of the fields is missing or can't be read, the photo counts as having n
 ## When Cerno writes it
 
 - **On every change.** Cerno writes the sidecar as soon as a mark, rating, crop, border or turn changes. The write runs in the background, and closing the window waits for it.
-- **Whole or not at all.** Cerno writes the new sidecar to a hidden file in the same folder, then renames it over the old one. A crash leaves either the old sidecar or the new one.
+- **Whole or not at all.** Cerno writes the new sidecar to a hidden file in the same folder. That file then takes the old one's place in one step. A crash leaves either the old sidecar or the new one.
 - **Only when needed.** A photo that never gets a mark, rating, crop, border or turn never gets a sidecar.
 - **Alongside other apps.** If another app already wrote the sidecar, Cerno keeps every field it doesn't own and changes only its own. Every other byte of the file stays as it was (D-85).
 - **Over another app's crop.** A new crop replaces a straight crop that another app wrote, and clearing the crop removes its fields. Other `crs:` fields stay.
 - **Over another app's rating.** A delete mark replaces the photo's rating with -1, and keeps the old rating in `cerno:RatingBefore`. Clearing the mark puts the old rating back (D-84). A kept rating of -1 is dropped instead, since putting it back would leave the photo marked for delete. Rating a photo in Cerno replaces its stars, whichever app wrote them. On a photo marked for delete, it replaces the stars in `cerno:RatingBefore`, and the delete mark stays (D-187).
 - **Back at the camera's orientation.** Cerno removes `tiff:Orientation`, also when another app wrote it.
 - **When the last mark, rating, crop, border or turn is cleared.** Cerno removes its own fields. If Cerno created the file (`cerno:Created`, D-88) and nothing else is left in it, Cerno deletes the file. Anything another app added keeps the file, even a comment or an attribute outside the properties. White space alone doesn't. Cerno never deletes a sidecar that another app wrote (D-42). The one exception is the `xmp:Rating 0` that takes off the camera's stars (D-188). It stays, and so does the file.
+- **When the photo goes away during the write.** Another app can move or delete the photo's files while Cerno writes the sidecar. The window then says that the photo isn't there any more.
+  - Cerno puts the old sidecar back, so nothing that other apps saved in it is lost. That can leave a sidecar without its photo.
+  - A sidecar that this write created is deleted. It stays when the photo is a link to a file that can't be found, since that file's disk may only be disconnected.
+  - A sidecar that went away with its photo doesn't come back. The exception is a disk that can't swap two files in one step, such as some network drives. The old sidecar can then stay behind there.
+  - A sidecar that Cerno created is still deleted when the write clears the last thing in it.
+  - A sidecar that another app has changed since the write stays as it is.
 - **Through a link.** A sidecar that is a link to a file is written through the link. Cerno never deletes a sidecar through a link, and empties one it created instead (D-91).
 - **Never over another photo's sidecar.** On a disk that ignores letter case, `dscf0001.xmp` is the same file as `DSCF0001.xmp`. Cerno won't mark, turn or crop `dscf0001.jpg` there while `DSCF0001.RAF` has the sidecar (D-93).
 - **Never into a file it can't read back.** Taking a field out joins the text on either side of it, which could leave text that isn't well-formed XML. Cerno then leaves the sidecar as it is, and the window says that the mark can't be saved.
