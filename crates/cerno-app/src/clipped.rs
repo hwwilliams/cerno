@@ -42,13 +42,29 @@ impl SeeThrough<'_> {
         } else {
             Color32::WHITE
         };
+        let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+        self.paint_over(painter, rect, whole, under);
+    }
+
+    /// Paints a `part` of the picture as it is over all of `rect`. The part goes from (0, 0) at the
+    /// picture's top left to (1, 1) at its bottom right.
+    pub fn paint_part(&self, painter: &egui::Painter, rect: egui::Rect, part: egui::Rect) {
+        self.paint_over(painter, rect, part, Color32::WHITE);
+    }
+
+    fn paint_over(
+        &self,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        part: egui::Rect,
+        under: Color32,
+    ) {
         // A mesh, like the picture's own. egui softens the edges of a filled rect, which would
         // show around the picture.
         let mut mesh = egui::Mesh::default();
         mesh.add_colored_rect(rect, under);
         painter.add(mesh);
-        let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-        painter.image(self.0.id(), rect, whole, Color32::WHITE);
+        painter.image(self.0.id(), rect, part, Color32::WHITE);
     }
 }
 
