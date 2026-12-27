@@ -1,8 +1,9 @@
 //! A photo's border at export (D-56). The `xmp` module reads and writes it.
 
 #[allow(dead_code, reason = "nothing draws a border yet")]
-mod letters;
+mod layout;
 #[allow(dead_code, reason = "nothing draws a border yet")]
+mod letters;
 mod words;
 
 pub use words::BorderWords;
