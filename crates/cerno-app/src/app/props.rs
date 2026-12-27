@@ -161,7 +161,7 @@ enum Undo {
     Mark(usize, Option<M>),
     /// The marks that a clearing took off.
     Clearing(Vec<(usize, M)>),
-    /// The selected photos and the marks they had before.
+    /// The selected photos whose marks a key changed, and the marks they had before.
     Selected(Vec<(usize, Option<M>)>),
 }
 
@@ -325,17 +325,19 @@ impl Model {
     fn mark_selected(&mut self, mark: Option<M>) {
         let group: Vec<_> = self.selected.iter().map(|&p| (p, self.marks[p])).collect();
         let new = mark.filter(|&mark| group.iter().any(|&(_, old)| old != Some(mark)));
-        if group.iter().all(|&(_, old)| old == new) {
+        // Undo takes back only what the key changed.
+        let changed: Vec<_> = group.into_iter().filter(|&(_, old)| old != new).collect();
+        if changed.is_empty() {
             return;
         }
-        for &(p, _) in &group {
+        for &(p, _) in &changed {
             self.marks[p] = new;
         }
         if new.is_some() && self.go_to_next {
             self.go_after(*self.selected.last().unwrap());
             self.selected.clear();
         }
-        self.undo.push(Undo::Selected(group));
+        self.undo.push(Undo::Selected(changed));
     }
 
     fn go_after(&mut self, p: usize) {
@@ -350,19 +352,7 @@ impl Model {
         }
     }
 
-    fn undoes_partial_group(&self, step: Step) -> bool {
-        let Some(Undo::Selected(group)) = self.undo.last() else {
-            return false;
-        };
-        let takes_back_group = match step {
-            Step::Undo => true,
-            Step::ClearAndUndo => self.shown().iter().all(|&p| self.marks[p].is_none()),
-            _ => false,
-        };
-        takes_back_group && group.iter().any(|&(p, before)| self.marks[p] == before)
-    }
-
-    /// Undo shows the photos it changes. It keeps the current photo when it was in the group.
+    /// Undo shows the photos it changes. It keeps the current photo when it's one of them.
     /// Otherwise it goes to the last one. After Clear all, the view stays put (D-132, D-190).
     fn take_back(&mut self) {
         match self.undo.pop() {
@@ -571,9 +561,6 @@ fn marks_hold(case: &Case) -> Result<(), TestCaseError> {
     let sidecar = |p: usize| root.join(format!("{}.xmp", NAMES[p]));
     let mut batches: Vec<BatchBefore> = Vec::new();
     for &step in &case.steps {
-        // Undo currently leaves out selected photos whose mark stayed the same. That can hide
-        // a member of the group or send the view back to the wrong photo.
-        prop_assume!(!model.undoes_partial_group(step));
         if let (Step::Turn(_), Some(p)) = (step, model.current) {
             for batch in &mut batches {
                 batch.turned.insert(p);

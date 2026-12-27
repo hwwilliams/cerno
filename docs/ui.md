@@ -213,7 +213,7 @@ Ctrl/Cmd+click selects a photo in the strip or the grid, or takes it out of the 
   - When every selected photo already has the mark, its key clears it from all of them. Otherwise, the key gives it to all of them. Ratings work the same way.
   - A message says how many photos changed. Photos that can't be marked are left out, and the message counts them too. The picture doesn't show the mark, because it can be of a photo that isn't selected.
   - When some of the sidecars can't be written, the other photos still change. A warning says how many failed and why.
-  - Ctrl/Cmd+Z takes back the change to all of them in one step. The current photo stays when it's one of them. Otherwise, Cerno goes back to the last of them. The ones that the filter hides show again, as after the undo of a single mark (D-127).
+  - Ctrl/Cmd+Z takes back the change to all of them in one step. The current photo stays when it's one of those that the key changed. Otherwise, Cerno goes back to the last one that it changed. Those that the filter hides show again, as after the undo of a single mark (D-127).
   - When Settings says to go on after a mark or a rating, Cerno goes to the photo after the last selected one and selects none (D-191). Otherwise, it stays on the current photo and keeps the selection. The view stays where it is then, also when the current photo is out of view. Clearing always stays.
 - In full view, a mark or a rating goes only to the photo shown, because the selection can't be seen there. The selection is still there after full view.
 - Screen readers say that a photo is selected.
