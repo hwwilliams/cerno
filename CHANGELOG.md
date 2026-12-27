@@ -42,4 +42,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 ### Fixed
 
 - A key pressed at the same moment as a click changes the photo you meant. Before, a mark or a turn could go to the first photo of the filter you clicked, or to the other photo in side by side.
+- Stop in the update dialog always keeps the new version out. Before, an update stopped just before it was installed could still be installed. Closing the window at that moment could cut the install short.
+- After another app replaces a photo, Cerno shows that photo's own mark, thumbnail and shot details. Before, the old ones could stay.
+- When Cerno is the default app for photos, opening two of them in another app within a few seconds no longer takes you to another folder.
 - With Apply crops and Add borders both off, the export dialog says how many photos have a sidecar that can't be read. A turn you saved could be missing from them, and nothing said so before.

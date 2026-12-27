@@ -10,7 +10,7 @@ use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -57,13 +57,22 @@ const BACK_WITHIN: Duration = Duration::from_secs(10);
 
 type Run = dyn Fn(Action, &Path) -> io::Result<()> + Send + Sync;
 
+/// The files and folders given to the system to open a moment ago, and when.
+type Given = Vec<(PathBuf, Instant)>;
+
+/// What was given lately enough to come back.
+fn lately(given: &Mutex<Given>) -> MutexGuard<'_, Given> {
+    let mut given = given.lock().unwrap_or_else(PoisonError::into_inner);
+    given.retain(|(_, at)| at.elapsed() < BACK_WITHIN);
+    given
+}
+
 /// Hands files to other apps in the background.
 pub struct OtherApps {
     run: Arc<Run>,
     send: mpsc::Sender<String>,
     failed: mpsc::Receiver<String>,
-    /// The file or folder last given to the system to open, and when.
-    given: Option<(PathBuf, Instant)>,
+    given: Arc<Mutex<Given>>,
 }
 
 impl Default for OtherApps {
@@ -82,17 +91,19 @@ impl OtherApps {
             run: Arc::new(run),
             send,
             failed,
-            given: None,
+            given: Arc::default(),
         }
     }
 
     /// Whether `path`, which the system asks Cerno to open, is what Cerno gave the system a moment ago.
     /// Cerno is the system's default app for it then (D-176).
-    pub fn gave(&mut self, path: &Path) -> bool {
-        let is_back = |(given, at): &mut (PathBuf, Instant)| {
-            at.elapsed() < BACK_WITHIN && real_path(given).ok() == real_path(path).ok()
-        };
-        self.given.take_if(is_back).is_some()
+    pub fn gave(&self, path: &Path) -> bool {
+        let mut lately = lately(&self.given);
+        // One that's gone is known only by its path as written.
+        let real = |path: &Path| real_path(path).unwrap_or_else(|_| path.to_path_buf());
+        let path = real(path);
+        let back = lately.iter().position(|(given, _)| real(given) == path);
+        back.map(|back| lately.remove(back)).is_some()
     }
 
     /// What didn't work since the last call, and why. Call it once a frame.
@@ -102,18 +113,27 @@ impl OtherApps {
 
     /// Starts `action` with `file`, and wakes the window when it fails. Nothing waits for it, so
     /// closing Cerno doesn't either.
-    pub fn start(&mut self, ctx: &egui::Context, action: Action, file: PathBuf) {
+    pub fn start(&self, ctx: &egui::Context, action: Action, file: PathBuf) {
         let opened = match action {
             Action::Open | Action::OpenFolder => file.clone(),
             // Its folder opens where no file manager can select it.
             Action::ShowInFolder => file.parent().unwrap_or(&file).to_path_buf(),
         };
-        self.given = Some((opened, Instant::now()));
+        let now = (opened, Instant::now());
+        {
+            let mut lately = lately(&self.given);
+            // Given twice, it still counts once, so that a request of the user's own isn't refused.
+            lately.retain(|(given, _)| *given != now.0);
+            lately.push(now.clone());
+        }
+        let given = self.given.clone();
         let (run, send, ctx) = (self.run.clone(), self.send.clone(), ctx.clone());
         thread::Builder::new()
             .name("other app".into())
             .spawn(move || {
                 if let Err(e) = run(action, &file) {
+                    // It won't come back, unless it was given again since.
+                    lately(&given).retain(|given| *given != now);
                     let failure = action.failure(&file);
                     // The window gives only the file's name, which another folder may have too.
                     // It's an error, since what the user asked for failed (D-149).
@@ -271,12 +291,51 @@ mod tests {
         ctx.set_request_repaint_callback(move |_| {
             let _ = send.send(());
         });
-        let mut apps = OtherApps::with_run(|_, _| Err(io::Error::other("why")));
+        let apps = OtherApps::with_run(|_, _| Err(io::Error::other("why")));
         apps.start(&ctx, Action::Open, "/shoots/a.jpg".into());
         let deadline = Duration::from_secs(10);
         woken.recv_timeout(deadline).expect("the window wakes");
         let failures: Vec<_> = apps.poll().collect();
         assert_eq!(failures, ["Can't open a.jpg: why"]);
+        let given = Path::new("/shoots/a.jpg");
+        assert!(!apps.gave(given), "the system never got it");
+    }
+
+    #[test]
+    fn each_file_given_a_moment_ago_is_known_when_it_comes_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = ["a.jpg", "b.jpg"].map(|name| tmp.path().join(name));
+        let apps = OtherApps::with_run(|_, _| Ok(()));
+        for file in &files {
+            fs::write(file, "").unwrap();
+            apps.start(&egui::Context::default(), Action::Open, file.clone());
+        }
+        for file in &files {
+            assert!(apps.gave(file), "{}", file.display());
+            assert!(!apps.gave(file), "it came back once already");
+        }
+    }
+
+    #[test]
+    fn a_folder_given_twice_comes_back_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let apps = OtherApps::with_run(|_, _| Ok(()));
+        for name in ["a.jpg", "b.jpg"] {
+            let file = tmp.path().join(name);
+            apps.start(&egui::Context::default(), Action::ShowInFolder, file);
+        }
+        assert!(apps.gave(tmp.path()));
+        assert!(!apps.gave(tmp.path()), "the user asks for it now");
+    }
+
+    #[test]
+    fn a_file_thats_gone_isnt_taken_for_another_one_thats_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [given, other] = ["a.jpg", "b.jpg"].map(|name| tmp.path().join(name));
+        let apps = OtherApps::with_run(|_, _| Ok(()));
+        apps.start(&egui::Context::default(), Action::Open, given.clone());
+        assert!(!apps.gave(&other));
+        assert!(apps.gave(&given));
     }
 
     #[test]
