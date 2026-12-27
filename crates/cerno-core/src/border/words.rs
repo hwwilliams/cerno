@@ -102,16 +102,6 @@ mod tests {
     use crate::recipe::RecipeSettings;
     use crate::recipe::tests::notes;
 
-    const ALL: BorderText = BorderText {
-        camera: true,
-        exposure: true,
-        recipe_name: true,
-        film: true,
-        recipe_settings: true,
-        date: true,
-        file_name: true,
-    };
-
     fn words(text: BorderText, details: &ShotDetails) -> BorderWords {
         BorderWords::new(text, details, Some("LECIA X"), "DSCF0042", ShutterUnit::Sec)
     }
@@ -132,7 +122,7 @@ mod tests {
 
     #[test]
     fn a_border_says_what_it_is_set_to() {
-        let all = words(ALL, &details());
+        let all = words(BorderText::ALL, &details());
         assert_eq!(all.camera.as_deref(), Some("FUJIFILM X100VI"));
         assert_eq!(all.exposure, ["23 mm", "f/5.6", "1/250 sec", "ISO 400"]);
         assert_eq!(all.recipe_name.as_deref(), Some("LECIA X"));
@@ -158,7 +148,13 @@ mod tests {
 
     #[test]
     fn what_a_photo_lacks_is_left_out() {
-        let bare = BorderWords::new(ALL, &ShotDetails::default(), None, "a\nb", ShutterUnit::S);
+        let bare = BorderWords::new(
+            BorderText::ALL,
+            &ShotDetails::default(),
+            None,
+            "a\nb",
+            ShutterUnit::S,
+        );
         let name = BorderWords {
             file_name: Some("a b".into()),
             ..BorderWords::default()
@@ -169,7 +165,7 @@ mod tests {
             camera: Some(" \0".into()),
             ..ShotDetails::default()
         };
-        let some = words(ALL, &some);
+        let some = words(BorderText::ALL, &some);
         assert_eq!((some.camera, some.exposure), (None, vec!["ISO 80".into()]));
     }
 }

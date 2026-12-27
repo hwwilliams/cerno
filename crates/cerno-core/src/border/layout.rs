@@ -107,7 +107,7 @@ fn tiers(words: &BorderWords, card: bool, wide: f64) -> Caption {
     let room = wide.max(if grid { GRID_WIDTH } else { LEAST_WIDTH });
     let mut caption = Caption::default();
     caption.add(&pack(camera(words), room), room, CENTRE);
-    caption.add(&pack(exposure(words, FULL), room), room, CENTRE);
+    caption.add(&pack(pieces(&words.exposure, FULL), room), room, CENTRE);
     caption.add(&pack(recipe(words), room), room, CENTRE);
     if grid {
         caption.add_grid(words, (room - GRID_WIDTH) / 2.0);
@@ -137,7 +137,7 @@ fn tiers(words: &BorderWords, card: bool, wide: f64) -> Caption {
 /// line. When the recipe doesn't fit beside it, the exposure takes two lines. When that isn't enough,
 /// the text is made smaller.
 fn columns(words: &BorderWords, wide: f64) -> Caption {
-    let (camera, exposure, recipe) = (camera(words), exposure(words, FULL), recipe(words));
+    let (camera, exposure, recipe) = (camera(words), pieces(&words.exposure, FULL), recipe(words));
     let tail = [small(&words.date), small(&words.file_name)].concat();
     let grid = !words.settings.is_empty();
 
@@ -194,7 +194,7 @@ fn bar(words: &BorderWords, wide: f64) -> Caption {
         (side, wide)
     };
     let (left, left_width) = side([camera(words), tail]);
-    let (mut right, right_width) = side([exposure(words, FULL_BOLD), recipe(words)]);
+    let (mut right, right_width) = side([pieces(&words.exposure, FULL_BOLD), recipe(words)]);
     let height = left.height.max(right.height);
 
     let between = BAR_GAP + RULE_WIDTH + RULE_GAP;
@@ -235,8 +235,8 @@ impl Piece {
     }
 }
 
-fn pieces(text: &Option<String>, style: Style) -> Vec<Piece> {
-    (text.iter())
+fn pieces<'a>(texts: impl IntoIterator<Item = &'a String>, style: Style) -> Vec<Piece> {
+    (texts.into_iter())
         .map(|text| Piece::new(text.as_str(), style))
         .collect()
 }
@@ -249,27 +249,17 @@ fn camera(words: &BorderWords) -> Vec<Piece> {
     pieces(&words.camera, FULL_BOLD)
 }
 
-fn exposure(words: &BorderWords, style: Style) -> Vec<Piece> {
-    (words.exposure.iter())
-        .map(|text| Piece::new(text.as_str(), style))
-        .collect()
-}
-
 /// The recipe's name and the film simulation.
 fn recipe(words: &BorderWords) -> Vec<Piece> {
     [pieces(&words.recipe_name, RECIPE_NAME), small(&words.film)].concat()
 }
 
-/// The dot between two pieces of a line, in the line's own size.
-fn dot(line: &[Piece]) -> Piece {
-    let style = line.first().map_or(SMALL, |piece| piece.style);
-    Piece::new(
-        "·",
-        Style {
-            weight: Weight::Medium,
-            ..style
-        },
-    )
+/// The style of the dot between two pieces of a line, in the line's own size.
+fn dot_style(line: &[Piece]) -> Style {
+    Style {
+        weight: Weight::Medium,
+        ..line.first().map_or(SMALL, |piece| piece.style)
+    }
 }
 
 /// How wide `line` is, with a dot between its pieces.
@@ -279,11 +269,11 @@ fn line_width(line: &[Piece]) -> f64 {
 }
 
 fn dot_width(line: &[Piece]) -> f64 {
-    if line.is_empty() {
+    if line.len() < 2 {
         return 0.0;
     }
-    let dot = dot(line);
-    dot.width + 2.0 * DOT_ROOM * dot.style.size
+    let dot = dot_style(line);
+    width("·", dot) + 2.0 * DOT_ROOM * dot.size
 }
 
 fn line_height(size: f64) -> f64 {
@@ -346,15 +336,17 @@ impl Caption {
     fn add(&mut self, lines: &[Vec<Piece>], wide: f64, place: f64) {
         for line in lines {
             let mut left = (wide - line_width(line)) * place;
-            let dot = dot(line);
+            let dot = dot_style(line);
+            let gap = dot_width(line);
             for (i, piece) in line.iter().enumerate() {
                 if i > 0 {
-                    left += DOT_ROOM * dot.style.size;
-                    left = self.write(&dot, left) + DOT_ROOM * dot.style.size;
+                    self.write("·", dot, left + DOT_ROOM * dot.size);
+                    left += gap;
                 }
-                left = self.write(piece, left);
+                self.write(&piece.text, piece.style, left);
+                left += piece.width;
             }
-            self.height += line_height(dot.style.size);
+            self.height += line_height(dot.size);
         }
     }
 
@@ -366,11 +358,8 @@ impl Caption {
             let mut at = left;
             for ((label, value), columns) in row.iter().zip(GRID_COLUMNS.chunks(2)) {
                 if let Some(value) = value {
-                    self.write(&Piece::new(*label, LABEL), at);
-                    self.write(
-                        &Piece::new(value.as_str(), VALUE),
-                        at + columns[0] + GRID_GAP,
-                    );
+                    self.write(label, LABEL, at);
+                    self.write(value, VALUE, at + columns[0] + GRID_GAP);
                 }
                 at += columns[0] + columns[1] + 2.0 * GRID_GAP;
             }
@@ -378,17 +367,16 @@ impl Caption {
         }
     }
 
-    /// Writes `piece` on the line that starts at the caption's height. Gives where it ends.
-    fn write(&mut self, piece: &Piece, left: f64) -> f64 {
-        let size = piece.style.size;
+    /// Writes `text` at `left` on the line that starts at the caption's height.
+    fn write(&mut self, text: &str, style: Style, left: f64) {
+        let size = style.size;
         let above = (line_height(size) - (ASCENT + DESCENT) * size) / 2.0;
         self.runs.push(Run {
-            text: piece.text.clone(),
-            style: piece.style,
+            text: text.to_owned(),
+            style,
             left,
             baseline: self.height + above + ASCENT * size,
         });
-        left + piece.width
     }
 
     /// Puts `other` at `left`, in the middle of this one's height.
@@ -536,24 +524,22 @@ pub(super) mod tests {
             change(&mut words, long_words());
             words
         };
+        let settings = some(|words, long| words.settings = long.settings);
         let words = [
             mockup_words(),
             long_words(),
             some(|words, long| words.camera = long.camera),
             some(|words, long| words.recipe_name = long.recipe_name),
             some(|words, long| words.file_name = long.file_name),
-            some(|words, long| words.settings = long.settings),
+            settings.clone(),
             some(|words, long| (words.date, words.film) = (long.date, long.film)),
         ];
         for words in &words {
             for layout in BorderLayout::ALL {
                 // The bar has no settings.
-                if words.camera.is_none() && words.settings.len() == 11 && words.film.is_none() {
-                    let shown = caption(words, layout, 948.0).is_some();
-                    assert_eq!(shown, layout != BorderLayout::BottomBar);
-                    if !shown {
-                        continue;
-                    }
+                if layout == BorderLayout::BottomBar && *words == settings {
+                    assert_eq!(caption(words, layout, 948.0), None);
+                    continue;
                 }
                 for wide in [948.0, 281.0, 0.08] {
                     check(words, layout, wide);
