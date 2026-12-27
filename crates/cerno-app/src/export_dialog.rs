@@ -252,7 +252,7 @@ impl Sidecars {
                     match marks.crop(key) {
                         Some(SavedCrop::Straight(_)) => sidecars.applied += 1,
                         Some(SavedCrop::Tilted) => sidecars.tilted += 1,
-                        None => {}
+                        Some(SavedCrop::Damaged) | None => {}
                     }
                     sidecars.borders += usize::from(marks.border(key).is_some());
                 }
