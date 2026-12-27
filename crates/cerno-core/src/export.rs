@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::apply::{make_folder, missing_folder};
-use crate::border::{BorderWords, Frame, WordChoices};
+use crate::border::{BorderFrame, BorderWords, WordChoices};
 use crate::crop::{Crop, Cut, SavedCrop};
 use crate::develop::develop_raw;
 use crate::file::{Id, exists, folder_of, place_new, replace};
@@ -76,7 +76,7 @@ pub struct FullSize {
     /// Its width and height, upright, cropped and at full size.
     pub picture: (u32, u32),
     /// The border that goes around it.
-    pub frame: Option<Frame>,
+    pub frame: Option<BorderFrame>,
 }
 
 impl FullSize {
@@ -137,10 +137,10 @@ fn frame(
     saved: &Fields,
     picture: (u32, u32),
     choices: Option<&WordChoices>,
-) -> Option<Frame> {
+) -> Option<BorderFrame> {
     let (border, choices) = (saved.border?, choices?);
     let words = BorderWords::of(photo, border.text, choices);
-    Some(Frame::new(&border, &words, picture))
+    Some(BorderFrame::new(&border, &words, picture))
 }
 
 /// The orientation to turn the photo's files by, and what its sidecar holds: the crop when `crop` asks
