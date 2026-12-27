@@ -1,6 +1,6 @@
 # Cerno: XMP sidecars
 
-Cerno keeps every mark and crop in an XMP sidecar next to the photo (D-05, D-16). An XMP sidecar is a small XML text file. It describes the photo without changing the photo. Cerno never writes into a JPEG or RAF file.
+Cerno keeps every mark and crop in an XMP sidecar next to the photo (D-05, D-16). An XMP sidecar is a small XML text file. It describes the photo without changing the photo. Cerno never writes into the photo's own files.
 
 ## One sidecar per photo
 
@@ -15,6 +15,8 @@ A RAF and a JPEG with the same base name count as one photo (D-01), and they sha
 A photo with only a RAF or only a JPEG gets a sidecar with the same naming. When two sidecars differ only in the letter case of `.xmp`, such as `a.XMP` and `a.xmp`, the first in byte order is the photo's sidecar, as with two JPEGs (D-72). Cerno reads and writes only that one. A duplicate (D-72) has no sidecar of its own, so it can't be marked, turned or cropped, or have a border (D-86). A view-only file, such as a GIF, has none either (D-180).
 
 When TIFF, PNG and WebP files can be marked, the sidecar of each has its whole file name, such as `2026-12-20_0001.tif.xmp` (D-193).
+
+When Cerno shows other cameras' raw files, their sidecars are named as a RAF's is (D-200). A DNG's sidecar has the whole file name, such as `IMG_1.dng.xmp`, also when a JPEG is paired with the DNG. When `IMG_1.xmp` is already there, Cerno uses that file instead (D-201).
 
 ## What it holds
 
@@ -77,13 +79,19 @@ When one of the fields is missing or can't be read, the photo counts as having n
 ## When Cerno writes it
 
 - **On every change.** Cerno writes the sidecar as soon as a mark, rating, crop, border or turn changes. The write runs in the background, and closing the window waits for it.
-- **Whole or not at all.** Cerno writes the new sidecar to a hidden file in the same folder, then renames it over the old one. A crash leaves either the old sidecar or the new one.
+- **Whole or not at all.** Cerno writes the new sidecar to a hidden file in the same folder. That file then takes the old one's place in one step. A crash leaves either the old sidecar or the new one.
 - **Only when needed.** A photo that never gets a mark, rating, crop, border or turn never gets a sidecar.
 - **Alongside other apps.** If another app already wrote the sidecar, Cerno keeps every field it doesn't own and changes only its own. Every other byte of the file stays as it was (D-85).
 - **Over another app's crop.** A new crop replaces a straight crop that another app wrote, and clearing the crop removes its fields. Other `crs:` fields stay.
 - **Over another app's rating.** A delete mark replaces the photo's rating with -1, and keeps the old rating in `cerno:RatingBefore`. Clearing the mark puts the old rating back (D-84). A kept rating of -1 is dropped instead, since putting it back would leave the photo marked for delete. Rating a photo in Cerno replaces its stars, whichever app wrote them. On a photo marked for delete, it replaces the stars in `cerno:RatingBefore`, and the delete mark stays (D-187).
 - **Back at the camera's orientation.** Cerno removes `tiff:Orientation`, also when another app wrote it.
 - **When the last mark, rating, crop, border or turn is cleared.** Cerno removes its own fields. If Cerno created the file (`cerno:Created`, D-88) and nothing else is left in it, Cerno deletes the file. Anything another app added keeps the file, even a comment or an attribute outside the properties. White space alone doesn't. Cerno never deletes a sidecar that another app wrote (D-42). The one exception is the `xmp:Rating 0` that takes off the camera's stars (D-188). It stays, and so does the file.
+- **When the photo goes away during the write.** Another app can move or delete the photo's files while Cerno writes the sidecar. The window then says that the photo isn't there any more.
+  - Cerno puts the old sidecar back, so nothing that other apps saved in it is lost. That can leave a sidecar without its photo.
+  - A sidecar that this write created is deleted. It stays when the photo is a link to a file that can't be found, since that file's disk may only be disconnected.
+  - A sidecar that went away with its photo doesn't come back. The exception is a disk that can't swap two files in one step, such as some network drives. The old sidecar can then stay behind there.
+  - A sidecar that Cerno created is still deleted when the write clears the last thing in it.
+  - A sidecar that another app has changed since the write stays as it is.
 - **Through a link.** A sidecar that is a link to a file is written through the link. Cerno never deletes a sidecar through a link, and empties one it created instead (D-91).
 - **Never over another photo's sidecar.** On a disk that ignores letter case, `dscf0001.xmp` is the same file as `DSCF0001.xmp`. Cerno won't mark, turn or crop `dscf0001.jpg` there while `DSCF0001.RAF` has the sidecar (D-93).
 - **Never into a file it can't read back.** Taking a field out joins the text on either side of it, which could leave text that isn't well-formed XML. Cerno then leaves the sidecar as it is, and the window says that the mark can't be saved.
@@ -107,9 +115,9 @@ When one of the fields is missing or can't be read, the photo counts as having n
 Which apps can read Cerno's sidecars is expected behavior, still to be confirmed by testing:
 
 - **Adobe Bridge** shows `xmp:Rating -1` as Rejected.
-- **Lightroom** keeps its pick and reject flags in its own catalog, not in XMP. It's not expected to show Cerno's delete marks.
+- **Lightroom** keeps its pick and reject flags in its own catalog, not in XMP. It's not expected to show Cerno's delete marks. It's also expected to ignore a sidecar with a DNG's whole file name (D-201). Only reports from users say so.
 - **digiKam** reads ratings from XMP sidecars, and has a setting for sidecars named like Adobe's.
-- **darktable** treats a rating of -1 as rejected. It reads only its own sidecars, named `2026-12-20_0001.raf.xmp`, so it doesn't see Cerno's file without a manual import (D-16).
+- **darktable** treats a rating of -1 as rejected. It reads only its own sidecars, named `2026-12-20_0001.raf.xmp`, so it doesn't see Cerno's file without a manual import (D-16). A sidecar with the photo's whole file name is the exception, such as that of a DNG or a TIFF (D-193, D-201). It has the name that darktable uses, so the two apps will share that file.
 - **Crops** are read only by Adobe apps, through the `crs:` fields. Cerno reads the crops that Adobe apps write, which was checked ([The crop](#the-crop)). Whether Lightroom shows a crop that Cerno wrote is still untested.
 - **Turns** use the standard `tiff:Orientation` field, which Adobe apps are expected to read.
 - **Move marks** are Cerno's own, and no other app reads them.
