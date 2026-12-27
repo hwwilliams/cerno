@@ -654,30 +654,34 @@ impl<'a> Follower<'a> {
             && self.say_unwatched()
     }
 
-    /// Has `unheard` and every folder under them read again, and the files there that changed since the
-    /// scan began looked at, because what happened there wasn't heard.
-    fn look_again(&mut self, unheard: &[PathBuf]) {
-        // Each once, also when one is under another.
-        let folders = unheard.iter().flat_map(|folder| self.under(folder));
-        let folders: BTreeSet<PathBuf> = folders.cloned().collect();
-        let photos = folders.iter().flat_map(|folder| &self.folders[folder]);
-        let photos: Vec<&Photo> = photos.collect();
+    /// Finds what changed in the folders where it wasn't heard: all of them when the system lost
+    /// count, or else those that can be watched again.
+    fn find_unheard(&mut self) {
+        let mut unheard = self.watching.try_again();
+        // Another folder may have taken the place of one under them.
+        let under = unheard.iter().flat_map(|folder| self.under(folder));
+        let mut under: Vec<PathBuf> = under.cloned().collect();
+        // On macOS, one watch covers the whole tree.
+        let is_all = cfg!(target_os = "macos") && !unheard.is_empty();
+        if std::mem::take(&mut self.lost) || is_all {
+            under = self.folders.keys().cloned().collect();
+            unheard.clone_from(&under);
+        }
+        // One may have gone before it was ever read.
+        let photos = unheard.iter().filter_map(|path| self.folders.get(path));
+        let photos: Vec<&Photo> = photos.flatten().collect();
         let files = photos.par_iter().flat_map_iter(|photo| photo.files());
         let changed = files.filter(|file| touched_since(file, self.began));
         let changed: Vec<_> = changed.map(Path::to_path_buf).collect();
         for file in changed {
             self.seen.entry(file).or_insert(false);
         }
-        self.dirty.extend(folders);
+        self.dirty.extend(under);
     }
 
     /// Sorts what was heard into files to look at and folders to read again.
     fn sort_seen(&mut self) {
-        let mut unheard = self.watching.try_again();
-        if std::mem::take(&mut self.lost) {
-            unheard.push(self.root.to_path_buf());
-        }
-        self.look_again(&unheard);
+        self.find_unheard();
         for (path, whole) in std::mem::take(&mut self.seen) {
             if self.folders.contains_key(&path) {
                 // It may be another folder by the same name, and then those under it are too.
@@ -1324,6 +1328,29 @@ mod tests {
         add(root, "b/newer.jpg");
         until(&mut scan, |s| photos(s, &root.join("b")).len() == 3);
         assert_eq!(scan.take_unwatched(), None, "it's said once");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn photos_under_a_folder_that_can_be_watched_again_dont_change_twice() {
+        let tmp = shoot(&["a.jpg", "sub/b.jpg"]);
+        let root = tmp.path();
+        let (mut scan, why) = watch_refusing(root, root);
+        fs::write(root.join("sub/b.jpg"), b"other").unwrap();
+        assert!(change(&mut scan, "b").files);
+        fs::write(root.join("a.jpg"), b"other").unwrap();
+        *why.lock().unwrap() = None;
+        // They'd come together.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut bases = Vec::new();
+        while bases.is_empty() {
+            assert!(Instant::now() < deadline, "no change came");
+            thread::sleep(Duration::from_millis(5));
+            scan.poll();
+            let changes = scan.take_changes().into_iter();
+            bases.extend(changes.map(|change| change.photo.base().to_owned()));
+        }
+        assert_eq!(bases, ["a"]);
     }
 
     #[test]
