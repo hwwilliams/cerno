@@ -79,6 +79,12 @@
 //! white_balance_red = 2
 //! white_balance_blue = -4
 //!
+//! [[recipes]]
+//! name = "Warm Acros"
+//! film_simulation = "Acros"
+//! toning_warm = 2
+//! toning_green = -3
+//!
 //! [cache]
 //! limit_mb = 1000
 //! folder = "/mnt/ssd/cerno"
@@ -2866,6 +2872,32 @@ limit_mb = 500
         assert_eq!(name(&CLASSIC.replace("-1.5", "-1")), None);
         assert_eq!(name(&format!("{CLASSIC}clarity = 0\n")), None);
         assert_eq!(Settings::default().recipe_with(&settings(CLASSIC)), None);
+    }
+
+    #[test]
+    fn recipes_apart_only_in_their_toning_each_match_their_own_photos() {
+        let toned = |warm, green| {
+            format!("film_simulation = \"Acros\"\ntoning_warm = {warm}\ntoning_green = {green}\n")
+        };
+        // The first was saved before Cerno read the toning.
+        let (_tmp, path) = file(&format!(
+            "[[recipes]]\nname = \"Plain\"\nfilm_simulation = \"Acros\"\n\n\
+             [[recipes]]\nname = \"Warm\"\n{}\n\
+             [[recipes]]\nname = \"Magenta\"\n{}\n\
+             [[recipes]]\nname = \"Color\"\n{CLASSIC}",
+            toned(3, 0),
+            toned(0, -3),
+        ));
+        let saved = Settings::load(&path).unwrap();
+        let name = |photo: &str| {
+            let photo = RecipeSettings::from_text(photo).unwrap();
+            Some(saved.recipe_with(&photo)?.name.as_str())
+        };
+        assert_eq!(name(&toned(0, 0)), Some("Plain"));
+        assert_eq!(name(&toned(3, 0)), Some("Warm"));
+        assert_eq!(name(&toned(0, -3)), Some("Magenta"));
+        assert_eq!(name(&toned(3, -3)), None);
+        assert_eq!(name(CLASSIC), Some("Color"));
     }
 
     #[test]

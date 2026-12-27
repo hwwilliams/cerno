@@ -89,7 +89,7 @@ impl BorderWords {
 pub(crate) mod tests {
     use super::*;
     use crate::recipe::RecipeSettings;
-    use crate::recipe::tests::notes;
+    use crate::recipe::tests::{acros, notes};
 
     /// The choices with a recipe that a photo with the usual maker notes matches.
     pub(crate) fn choices(shutter_unit: ShutterUnit) -> WordChoices {
@@ -144,6 +144,22 @@ pub(crate) mod tests {
             ..BorderWords::default()
         };
         assert_eq!(words(only, &details()), film);
+    }
+
+    #[test]
+    fn a_border_leaves_the_toning_out() {
+        let toned = |warm, green| ShotDetails {
+            recipe: acros(1, warm, green),
+            ..details()
+        };
+        assert_ne!(toned(3, -18), toned(0, 0));
+        let words = |details| words(BorderText::ALL, &details);
+        assert_eq!(words(toned(3, -18)), words(toned(0, 0)));
+        let labels = words(toned(3, -18))
+            .settings
+            .into_iter()
+            .map(|(label, _)| label);
+        assert!(!labels.collect::<Vec<_>>().contains(&"Toning"));
     }
 
     #[test]

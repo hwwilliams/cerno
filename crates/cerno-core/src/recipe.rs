@@ -8,7 +8,7 @@ use std::fmt;
 
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
-use crate::details::{SATURATION, black_and_white, film_names, film_simulation};
+use crate::details::{SATURATION, black_and_white, film_names, film_simulation, is_toned};
 use crate::develop::{D_RANGE_PRIORITY, DEVELOPMENT_DYNAMIC_RANGE, priority_strength};
 use crate::maker_notes::{Unreadable, has_every_entry, numbers};
 use crate::settings::{Listed, get, set};
@@ -25,6 +25,9 @@ const SHADOW: u16 = 0x1040;
 const HIGHLIGHT: u16 = 0x1041;
 const GRAIN: u16 = 0x1047;
 const COLOR_CHROME: u16 = 0x1048;
+/// `BWAdjustment` and `BWMagentaGreen`, as exiftool calls them.
+const TONING_WARM: u16 = 0x1049;
+const TONING_GREEN: u16 = 0x104b;
 const GRAIN_SIZE: u16 = 0x104c;
 const FX_BLUE: u16 = 0x104e;
 const DYNAMIC_RANGE: u16 = 0x1402;
@@ -81,7 +84,8 @@ impl Listed for Recipe {
 
 /// The settings of a film recipe. Two photos have the same recipe when these are equal.
 ///
-/// A setting is None when the camera doesn't have it, as an older one has no clarity.
+/// A setting is None when the camera doesn't have it, as an older one has no clarity. Only the toning
+/// counts as 0 instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecipeSettings {
     /// The film simulation, by the name `ShotDetails::film_simulation` gives it. None only when it's
@@ -101,6 +105,10 @@ pub struct RecipeSettings {
     white_balance: Option<WhiteBalance>,
     /// How far the white balance is shifted towards red and blue.
     white_balance_shift: Option<[Steps; 2]>,
+    /// How far a black and white photo is toned towards warm and green. Below 0, it's towards cool and
+    /// magenta. None with a film simulation that the camera doesn't tone. One that it does tone always
+    /// has both, and each is 0 when the photo or the saved recipe doesn't say.
+    toning: Option<[Steps; 2]>,
 }
 
 /// A value the camera lists by name.
@@ -254,6 +262,7 @@ impl RecipeSettings {
             fx_blue: strength(FX_BLUE)?,
             white_balance: white_balance(note)?,
             white_balance_shift: white_balance_shift(note)?,
+            toning: toning(note, film)?,
         })
     }
 
@@ -263,15 +272,18 @@ impl RecipeSettings {
     }
 
     /// Each setting after the film simulation, with its label and its value: ("Highlight", "−1"). One
-    /// the camera doesn't have is left out.
+    /// the camera doesn't have is left out, except the toning, which then says 0.
     pub fn labelled(&self) -> Vec<(&'static str, String)> {
+        let toning = (self.toning).map(|[warm, green]| format!("WC{warm} MG{green}"));
         (self.slots().into_iter())
+            .chain([("Toning", toning)])
             .filter_map(|(label, value)| Some((label, value?)))
             .collect()
     }
 
     /// What `labelled` gives, with a place for each setting whether the camera has it or not. D-Range
-    /// Priority is in the place of the dynamic range.
+    /// Priority is in the place of the dynamic range. The toning has no place, since a border leaves it
+    /// out (D-59).
     pub(crate) fn slots(&self) -> [(&'static str, Option<String>); 11] {
         let steps = |steps: Option<Steps>| steps.map(|steps| steps.to_string());
         let named = |choice: Option<Choice>| choice.map(|choice| choice.text.to_owned());
@@ -303,8 +315,8 @@ impl RecipeSettings {
         ]
     }
 
-    /// The settings that `table` holds, as `write` leaves them. One that isn't there is None. The
-    /// error says which value is wrong, by its place after `path`.
+    /// The settings that `table` holds, as `write` leaves them. One that isn't there is None, or 0 for
+    /// the toning. The error says which value is wrong, by its place after `path`.
     pub(crate) fn from_table(table: &dyn TableLike, path: &str) -> Result<RecipeSettings, String> {
         let at = |key: &str| format!("{path}.{key}");
         // With the limits that the camera's own values have.
@@ -336,11 +348,16 @@ impl RecipeSettings {
             whole("white_balance_red", 9)?,
             whole("white_balance_blue", 9)?,
         ];
+        let toning = [
+            whole("toning_warm", MOST_TONING)?,
+            whole("toning_green", MOST_TONING)?,
+        ];
+        let film = get(table, &at("film_simulation"), &one_of(&films), |item| {
+            let name = item.as_str()?;
+            films.iter().copied().find(|film| *film == name)
+        })?;
         Ok(RecipeSettings {
-            film: get(table, &at("film_simulation"), &one_of(&films), |item| {
-                let name = item.as_str()?;
-                films.iter().copied().find(|film| *film == name)
-            })?,
+            film,
             dynamic_range: get(table, &at("dynamic_range"), &ranges, |item| {
                 if item.as_str() == Some("auto") {
                     return Some(DynamicRange::Auto);
@@ -369,6 +386,9 @@ impl RecipeSettings {
             // Written by hand, one may stand alone.
             white_balance_shift: (shift != [None; 2])
                 .then(|| shift.map(|steps| steps.unwrap_or(Steps(0)))),
+            // A recipe saved before Cerno read the toning has none.
+            toning: (film.is_some_and(is_toned))
+                .then(|| toning.map(|steps| steps.unwrap_or(Steps(0)))),
         })
     }
 
@@ -415,6 +435,8 @@ impl RecipeSettings {
             ("white_balance", balance),
             ("white_balance_red", steps(shift.map(|[red, _]| red))),
             ("white_balance_blue", steps(shift.map(|[_, blue]| blue))),
+            ("toning_warm", steps(self.toning.map(|[warm, _]| warm))),
+            ("toning_green", steps(self.toning.map(|[_, green]| green))),
         ] {
             match value {
                 Some(value) => set(table, key, value),
@@ -576,6 +598,26 @@ fn white_balance_shift(note: &[u8]) -> Result<Option<[Steps; 2]>, Unreadable> {
     }
 }
 
+/// The most steps the camera can tone a photo by, either way.
+const MOST_TONING: u8 = 18;
+
+/// The toning towards warm and green of a photo with `film`. An older camera has only the first, or
+/// neither.
+fn toning(note: &[u8], film: &str) -> Result<Option<[Steps; 2]>, Unreadable> {
+    if !is_toned(film) {
+        return Ok(None);
+    }
+    let steps = |tag| {
+        let steps = read(note, tag, |n| {
+            // The camera calls the byte unsigned and writes −18 as 238. Exiftool reads it as signed too.
+            let n = u8::try_from(n).map_or(n, |byte| byte.cast_signed().into());
+            Steps::new(n, 1, MOST_TONING.into())
+        })?;
+        Ok(steps.unwrap_or(Steps(0)))
+    };
+    Ok(Some([steps(TONING_WARM)?, steps(TONING_GREEN)?]))
+}
+
 /// The number in `item`, with a fraction or without.
 fn number(item: &Item) -> Option<f64> {
     let whole = item.as_integer().and_then(|n| i32::try_from(n).ok());
@@ -614,6 +656,7 @@ pub(crate) mod tests {
     use crate::details::tests::samples;
     use crate::develop::{D_RANGE_PRIORITY_AUTO, D_RANGE_PRIORITY_FIXED};
     use crate::maker_notes::tests::notes_with;
+    use crate::preview::tests::{jpeg_with_maker_notes, photo, solid_jpeg};
 
     /// One tag of the maker notes: its number, its type and its values.
     pub(crate) type Setting<'a> = (u16, u16, &'a [i32]);
@@ -650,6 +693,7 @@ pub(crate) mod tests {
         let kept = (X100VI.iter()).filter(|(tag, ..)| !is_changed(*tag) && !left_out.contains(tag));
         let bytes = |(tag, kind, values): &Setting| {
             let bytes: Vec<u8> = match kind {
+                1 | 6 => values.iter().map(|v| *v as u8).collect(),
                 3 => (values.iter())
                     .flat_map(|v| (*v as u16).to_le_bytes())
                     .collect(),
@@ -841,6 +885,80 @@ pub(crate) mod tests {
         assert!(acros.labelled().iter().all(|(label, _)| *label != "Color"));
     }
 
+    /// Acros with a yellow filter, toned by `warm` and `green` as the maker notes have them.
+    pub(crate) fn acros(kind: u16, warm: i32, green: i32) -> Option<RecipeSettings> {
+        let toning = [
+            (TONING_WARM, kind, &[warm][..]),
+            (TONING_GREEN, kind, &[green]),
+        ];
+        settings(&[ACROS, toning[0], toning[1]], &[FILM_MODE])
+    }
+
+    const ACROS: Setting = (SATURATION, 3, &[0x502]);
+
+    #[test]
+    fn a_black_and_white_photo_reads_every_step_of_its_toning() {
+        // The camera writes an unsigned byte, and exiftool a signed one.
+        for kind in [1, 6] {
+            for step in -18..=18 {
+                let toned = acros(kind, step, -step).unwrap();
+                let said = match step {
+                    0 => "WC0 MG0".to_owned(),
+                    _ => format!("WC{step:+} MG{:+}", -step).replace('-', "−"),
+                };
+                assert_eq!(toned.labelled().last(), Some(&("Toning", said)));
+            }
+            for (warm, green) in [(19, 0), (0, -19), (127, 0), (0, -128)] {
+                assert_eq!(acros(kind, warm, green), None, "{warm} {green}");
+            }
+        }
+        // 238 is −18.
+        assert_eq!(acros(1, 238, 0), acros(1, -18, 0));
+    }
+
+    #[test]
+    fn a_toning_the_camera_doesnt_have_counts_as_0() {
+        let warm = settings(&[ACROS, (TONING_WARM, 1, &[3])], &[FILM_MODE]);
+        assert_eq!(warm, acros(1, 3, 0));
+        assert_eq!(settings(&[ACROS], &[FILM_MODE]), acros(1, 0, 0));
+    }
+
+    #[test]
+    fn toning_counts_only_for_the_films_the_camera_tones() {
+        let toned = [(TONING_WARM, 1, &[3][..]), (TONING_GREEN, 1, &[99])];
+        assert_eq!(settings(&toned, &[]), settings(&[], &[]));
+        const SEPIA: Setting = (SATURATION, 3, &[0x310]);
+        let sepia = settings(&[SEPIA, toned[0], toned[1]], &[FILM_MODE]);
+        assert_eq!(sepia, settings(&[SEPIA], &[FILM_MODE]));
+        assert!(
+            sepia
+                .unwrap()
+                .labelled()
+                .iter()
+                .all(|(l, _)| *l != "Toning")
+        );
+        // The same holds for a recipe that was written by hand.
+        let from_text = |text: &str| RecipeSettings::from_text(text).unwrap();
+        for film in ["", "film_simulation = \"Velvia\"\n"] {
+            let toned = format!("{film}toning_warm = 3\n");
+            assert_eq!(from_text(&toned), from_text(film));
+        }
+    }
+
+    #[test]
+    fn a_recipe_saved_without_its_toning_has_none() {
+        let plain = settings(&[ACROS], &[FILM_MODE]).unwrap();
+        let text = plain.to_text();
+        assert!(
+            text.ends_with("toning_warm = 0\ntoning_green = 0\n"),
+            "{text}"
+        );
+        let (before, _) = text.split_once("toning_warm").unwrap();
+        assert_eq!(RecipeSettings::from_text(before), Some(plain));
+        let half = format!("{before}toning_green = -2\n");
+        assert_eq!(RecipeSettings::from_text(&half), acros(1, 0, -2));
+    }
+
     #[test]
     fn a_camera_without_a_setting_has_a_recipe_without_it() {
         let older = settings(&[], &[CLARITY, GRAIN_SIZE, FX_BLUE]).unwrap();
@@ -934,6 +1052,7 @@ pub(crate) mod tests {
             (DEVELOPMENT_DYNAMIC_RANGE, 3, &[200]),
         ];
         let grain = [(GRAIN, 9, &[64][..]), (GRAIN_SIZE, 3, &[32])];
+        let toning = [ACROS, (TONING_WARM, 1, &[18]), (TONING_GREEN, 1, &[238])];
         for (changed, left_out) in [
             (&[][..], &[][..]),
             (&[], &[CLARITY, WHITE_BALANCE_SHIFT]),
@@ -942,6 +1061,7 @@ pub(crate) mod tests {
             (&halves, &[]),
             (&range, &[]),
             (&grain, &[]),
+            (&toning, &[FILM_MODE]),
         ] {
             let settings = settings(changed, left_out).unwrap();
             let mut doc = DocumentMut::new();
@@ -1022,6 +1142,14 @@ white_balance_blue = -2
                 "r.white_balance_red should be a whole number from -9 to 9",
             ),
             (
+                "toning_warm = 19",
+                "r.toning_warm should be a whole number from -18 to 18",
+            ),
+            (
+                "toning_green = 0.5",
+                "r.toning_green should be a whole number from -18 to 18",
+            ),
+            (
                 "fx_blue = \"on\"",
                 "r.fx_blue should be \"off\", \"weak\" or \"strong\"",
             ),
@@ -1052,12 +1180,43 @@ white_balance_blue = -2
                 let photo = &crate::pair([file.to_path_buf()])[0];
                 let ours = crate::shot_details(photo).unwrap().recipe;
                 let ours = ours.unwrap_or_else(|| panic!("{name} has no recipe"));
-                let ours: Vec<_> = (ours.labelled().into_iter())
-                    .map(|(label, value)| (label, value.replace('−', "-")))
-                    .collect();
-                assert_eq!(ours, exiftools(file), "{name}");
+                assert_eq!(as_exiftool(&ours), exiftools(file), "{name}");
             }
         }
+    }
+
+    /// Compares toned photos too, which the sample files may not have. These JPEGs are made here, with
+    /// maker notes as an X100VI writes them.
+    #[test]
+    #[ignore]
+    fn the_toning_of_made_photos_matches_exiftool() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (film, warm, green) in [
+            (0x300, 18, -18),
+            (0x301, -18, 18),
+            (0x500, 1, -1),
+            (0x502, 0, 0),
+            (0x503, -7, 12),
+        ] {
+            let film = [film];
+            let toned = [
+                (SATURATION, 3, &film[..]),
+                (TONING_WARM, 1, &[warm]),
+                (TONING_GREEN, 1, &[green]),
+            ];
+            let notes = notes(&toned, &[FILM_MODE]);
+            let jpeg = jpeg_with_maker_notes(&solid_jpeg(64, 48, [90; 3]), notes);
+            let photo = photo(tmp.path(), &[("a.jpg", jpeg)]);
+            let ours = crate::shot_details(&photo).unwrap().recipe.unwrap();
+            assert_eq!(as_exiftool(&ours), exiftools(photo.jpg().unwrap()));
+        }
+    }
+
+    /// The settings after the film simulation, with the minus sign that exiftool has.
+    fn as_exiftool(settings: &RecipeSettings) -> Vec<(&'static str, String)> {
+        (settings.labelled().into_iter())
+            .map(|(label, value)| (label, value.replace('−', "-")))
+            .collect()
     }
 
     /// The settings of the photo at `file` after its film simulation, as exiftool reads them. The
@@ -1117,6 +1276,13 @@ white_balance_blue = -2
             };
             format!("{balance} R{} B{}", sign(shift[0]), sign(shift[1]))
         });
+        // Such as "None (B&W)", "B&W Red Filter" or "Acros Yellow Filter".
+        let film = tag("Saturation").unwrap_or_default();
+        let is_toned = film != "B&W Sepia" && (film.contains("B&W") || film.starts_with("Acros"));
+        let toning = is_toned.then(|| {
+            let by = |name| tag(name).unwrap_or("0");
+            format!("WC{} MG{}", by("BWAdjustment"), by("BWMagentaGreen"))
+        });
         [
             range,
             ("Highlight", steps("HighlightTone")),
@@ -1129,6 +1295,7 @@ white_balance_blue = -2
             ("Color chrome", named("ColorChromeEffect")),
             ("FX blue", named("ColorChromeFXBlue")),
             ("WB", balance),
+            ("Toning", toning),
         ]
         .into_iter()
         .filter_map(|(label, value)| Some((label, value?)))

@@ -310,6 +310,12 @@ pub(crate) fn black_and_white(saturation: i64) -> Option<&'static str> {
     Some(films.find(|(number, _)| *number == saturation)?.1)
 }
 
+/// Whether the camera tones photos with `film`. Its manual says that it does so with Acros and
+/// Monochrome, so not with Sepia.
+pub(crate) fn is_toned(film: &str) -> bool {
+    film != "Sepia" && BLACK_AND_WHITE_FILMS.iter().any(|(_, name)| *name == film)
+}
+
 /// The names that `film_simulation` can give, each once.
 pub(crate) fn film_names() -> Vec<&'static str> {
     let color = FILMS.iter().map(|(_, name)| *name);
