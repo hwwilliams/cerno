@@ -77,8 +77,8 @@ impl Frame {
 }
 
 /// The photo's shot details, from the EXIF of its JPEG. A photo with only a RAF, or whose JPEG gives
-/// none, uses the EXIF in the RAF's built-in preview. A photo with no EXIF gives no details. When a
-/// file can't be read and no other gives any, it's an error.
+/// none but the camera, uses the EXIF in the RAF's built-in preview. A photo with no EXIF gives no
+/// details. When a file can't be read and no other gives any, it's an error.
 pub fn shot_details(photo: &Photo) -> io::Result<ShotDetails> {
     details_with(photo, |_, read| read())
 }
@@ -95,17 +95,33 @@ pub(crate) fn details_with(
         (photo.raf(), raf_exif),
     ];
     let mut none = Ok(ShotDetails::default());
+    let mut camera = None;
     for (file, read_exif) in files {
         let Some(file) = file else { continue };
         let read = || {
             let exif = read_exif(file)?;
             Ok((exif.as_ref().map(ShotDetails::from_exif)).unwrap_or_default())
         };
-        match get(file, &read) {
-            Ok(details) if details == ShotDetails::default() => {}
-            Ok(details) => return Ok(details),
-            Err(e) => none = none.and(Err(e)),
+        let mut details = match get(file, &read) {
+            Ok(details) => details,
+            Err(e) => {
+                none = none.and(Err(e));
+                continue;
+            }
+        };
+        // An app that saves a JPEG again can keep the camera's name and drop the rest.
+        let named = details.camera.take();
+        if details != ShotDetails::default() {
+            details.camera = named.or(camera);
+            return Ok(details);
         }
+        camera = camera.or(named);
+    }
+    if camera.is_some() {
+        return Ok(ShotDetails {
+            camera,
+            ..ShotDetails::default()
+        });
     }
     none
 }
@@ -395,6 +411,26 @@ pub(crate) mod tests {
         assert_eq!(shutter(detailed_jpeg((1, 250))), "1/250 s");
         assert_eq!(shutter(solid_jpeg(64, 48, [0; 3])), "1/60 s");
         assert_eq!(shutter(Vec::new()), "1/60 s");
+    }
+
+    #[test]
+    fn a_jpeg_that_only_names_its_camera_leaves_the_rest_to_the_raf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let named = jpeg_with(
+            &solid_jpeg(64, 48, [0; 3]),
+            &[(Tag::Model, ascii("X100VI"))],
+        );
+        let raf = raf_with(&detailed_jpeg((1, 60)));
+        let p = photo(tmp.path(), &[("a.jpg", named), ("a.raf", raf)]);
+        let details = shot_details(&p).unwrap();
+        assert_eq!(details.shutter_text(ShutterUnit::S).unwrap(), "1/60 s");
+        assert_eq!(details.camera.as_deref(), Some("FUJIFILM X-T5"));
+        std::fs::remove_file(p.raf().unwrap()).unwrap();
+        let camera = ShotDetails {
+            camera: Some("X100VI".into()),
+            ..ShotDetails::default()
+        };
+        assert_eq!(shot_details(&p).unwrap(), camera);
     }
 
     #[test]
