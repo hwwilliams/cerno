@@ -228,9 +228,9 @@ struct Change {
     write: u64,
     /// Taken back. It's kept until that has been written, since that can still fail.
     undone: bool,
-    /// Its photo wasn't there when an undo was last written. The photo may only be on a drive that comes back,
-    /// so undo takes these back once nothing else is left.
-    gone: bool,
+    /// Its photo wasn't there when an undo was last written, or had become a duplicate. The photo may only be on
+    /// a drive that comes back, so undo takes these back once nothing else is left.
+    put_off: bool,
 }
 
 /// What a change was made with. Undo takes back a whole step.
@@ -730,7 +730,7 @@ impl Marks {
             before,
             write: self.writes,
             undone: false,
-            gone: false,
+            put_off: false,
         });
     }
 
@@ -781,7 +781,7 @@ impl Marks {
                 before,
                 write: self.writes,
                 undone: false,
-                gone: false,
+                put_off: false,
             });
         }
         self.queue(edits);
@@ -816,16 +816,16 @@ impl Marks {
 
     /// The changes that `undo` takes back: what's left to undo of the last step.
     fn last_changes(&self) -> Vec<usize> {
-        let last = |gone| (self.changes.iter()).rposition(|c| !c.undone && c.gone == gone);
+        let last = |off| (self.changes.iter()).rposition(|c| !c.undone && c.put_off == off);
         let Some(last) = last(false).or_else(|| last(true)) else {
             return Vec::new();
         };
-        let Change { step, gone, .. } = self.changes[last];
+        let Change { step, put_off, .. } = self.changes[last];
         if step == Step::Mark {
             return vec![last];
         }
         let changes = self.changes.iter().enumerate();
-        let left = changes.filter(|(_, c)| !c.undone && c.gone == gone && c.step == step);
+        let left = changes.filter(|(_, c)| !c.undone && c.put_off == put_off && c.step == step);
         left.map(|(i, _)| i).collect()
     }
 
@@ -1118,11 +1118,12 @@ fn settle(changes: &mut Vec<Change>, write: &Write, result: io::Result<Written>)
         What::Undo(number) => number,
     };
     let base = write.base();
-    let gone = (result.as_ref()).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
-    if gone || changes.iter().any(|change| change.gone) {
+    let no_photo = [io::ErrorKind::NotFound, io::ErrorKind::InvalidInput];
+    let put_off = (result.as_ref()).is_err_and(|e| no_photo.contains(&e.kind()));
+    if put_off || changes.iter().any(|change| change.put_off) {
         let of_photo = changes.iter_mut();
         for change in of_photo.filter(|change| has_base(&change.row.key, &base)) {
-            change.gone = gone;
+            change.put_off = put_off;
         }
     }
     // They're in the order they were written.
@@ -2413,6 +2414,30 @@ pub(crate) mod tests {
         marks.undo(Row::clone);
         assert_eq!(written(&mut marks).1, [text]);
         assert_eq!(marks.to_undo(), left());
+    }
+
+    #[test]
+    fn undo_goes_past_a_photo_that_has_become_a_duplicate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.set(&rows[0], delete());
+        marks.set(&rows[1], delete());
+        // Another JPEG with its base name came, which sorts before it (D-72).
+        let other = tmp.path().join("b.jpeg");
+        std::fs::copy(&rows[1].key, &other).unwrap();
+        let photos = cerno_core::pair([other, rows[1].key.clone()]);
+        let duplicate = photos.into_iter().find(|photo| !photo.can_be_marked());
+        let mut now = rows[1].clone();
+        now.photo = duplicate.unwrap();
+        now.key = now.photo.key().unwrap().to_owned();
+        marks.undo(|_| now.clone());
+        let failed = written(&mut marks).1;
+        assert!(
+            failed[0].contains("a duplicate has no sidecar"),
+            "{failed:?}"
+        );
+        assert_eq!(marks.to_undo(), Some(ToUndo::Mark(&rows[0])));
     }
 
     #[test]
