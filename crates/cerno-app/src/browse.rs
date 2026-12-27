@@ -156,7 +156,10 @@ impl Current {
     pub fn go(&mut self, rows: &[Row], step: Move, columns: usize, other: Option<usize>) -> bool {
         let to = step.target(self.index, rows.len(), columns);
         let to = to.and_then(|to| match other == Some(to) {
-            true => beside(self.index, to, rows.len()),
+            true => {
+                let row = matches!(step, Move::RowUp | Move::RowDown).then_some(columns.max(1));
+                beside(self.index, to, rows.len(), row)
+            }
             false => Some(to),
         });
         to.is_some_and(|to| self.go_to(rows, to))
@@ -282,15 +285,18 @@ impl Current {
     }
 }
 
-/// The photo one past `to`, coming from `from`. At an end, the one before it.
-fn beside(from: Option<usize>, to: usize, count: usize) -> Option<usize> {
+/// The photo one past `to`, coming from `from`. At an end, the one before it. A step up or down a grid
+/// `columns` wide stays in the row of `to` when that has another photo.
+fn beside(from: Option<usize>, to: usize, count: usize, columns: Option<usize>) -> Option<usize> {
     let before = to.checked_sub(1);
     let after = (to + 1 < count).then_some(to + 1);
-    if from.is_some_and(|i| i > to) {
-        before.or(after)
-    } else {
-        after.or(before)
-    }
+    let nearest = match from.is_some_and(|i| i > to) {
+        true => [before, after],
+        false => [after, before],
+    };
+    let mut nearest = nearest.into_iter().flatten();
+    let in_row = |i: &usize| columns.is_some_and(|columns| i / columns == to / columns);
+    nearest.clone().find(in_row).or_else(|| nearest.next())
 }
 
 /// Where the first photo of `before` after `index` that's still in `rows` sits there, or else the last
@@ -747,6 +753,9 @@ mod tests {
             (7, 3, 5, 2, RowUp, 1),
             (7, 3, 4, 6, RowDown, 5),
             (7, 3, 3, 0, RowUp, 1),
+            // These stay in the row they step to.
+            (7, 3, 6, 3, RowUp, 4),
+            (7, 3, 2, 5, RowDown, 4),
         ] {
             let rows = &photos[..count];
             let mut current = Current::default();
