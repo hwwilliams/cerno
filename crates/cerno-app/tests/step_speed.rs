@@ -29,6 +29,7 @@ use sample_pairs::sample_pairs;
 
 mod one_device;
 mod sample_pairs;
+mod waits;
 
 const PHOTOS: usize = 3000;
 const FPS: u32 = 60;
@@ -356,12 +357,9 @@ fn stepping_through_3000_photos_keeps_up() {
             App::new(&cc.egui_ctx, Some(folder), None)
         });
     harness.input_mut().max_texture_side = Some(8192);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while harness.state().is_scanning() {
-        assert!(Instant::now() < deadline, "the scan never ended");
-        harness.step();
-        thread::sleep(Duration::from_millis(1));
-    }
+    waits::until(&mut harness, "the end of the scan", |harness| {
+        !harness.state().is_scanning()
+    });
     harness.get_by_label_contains(" · 3000 photos");
     tap(&mut harness, egui::Key::Enter);
     harness.step();

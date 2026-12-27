@@ -13,6 +13,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
 mod one_device;
+mod waits;
 
 const SAVED: &str = "Border saved. Export adds it.";
 const REMOVED: &str = "Border removed.";
@@ -89,16 +90,7 @@ fn open_with(folder: &Path, set_up: impl FnOnce(App) -> App + 'static) -> Harnes
 
 #[track_caller]
 fn until(harness: &mut Harness<'_, App>, what: &str, there: impl Fn(&Harness<'_, App>) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !there(harness) {
-        assert!(
-            Instant::now() < deadline,
-            "{what:?} never came. The window shows: {:#?}",
-            harness.root()
-        );
-        harness.step();
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    waits::until(harness, what, |harness| there(harness));
     harness.run();
 }
 
