@@ -259,10 +259,14 @@ fn hide_home(text: &str, home: &str) -> String {
     out
 }
 
-/// Whether a line comes from Cerno, by the crate its target names: `cerno`, or one whose name
-/// starts with `cerno_`. Others come from libraries.
-fn is_cerno(target: &str) -> bool {
-    let krate = target.split("::").next().unwrap_or(target);
+/// The crate that a line's target names.
+fn krate_of(target: &str) -> &str {
+    target.split("::").next().unwrap_or(target)
+}
+
+/// Whether a line comes from Cerno, by its crate: `cerno`, or one whose name starts with `cerno_`.
+/// Others come from libraries.
+fn is_cerno(krate: &str) -> bool {
     krate == "cerno" || krate.starts_with("cerno_")
 }
 
@@ -353,34 +357,33 @@ impl LogFile {
         &self.folder
     }
 
-    /// The level that lines are kept from, for Cerno's lines when `cerno` is true.
-    fn level_for(&self, cerno: bool) -> LevelFilter {
-        if cerno {
-            self.level
-        } else {
-            self.level.min(LevelFilter::Warn)
+    /// The level that the lines of the crate `krate` are kept from. usvg warns of each letter that it
+    /// takes from another font, and a border's text can hold thousands of those in one export.
+    fn level_for(&self, krate: &str) -> LevelFilter {
+        match krate {
+            _ if is_cerno(krate) => self.level,
+            "usvg" => self.level.min(LevelFilter::Error),
+            _ => self.level.min(LevelFilter::Warn),
         }
     }
 }
 
 impl Log for LogFile {
     fn enabled(&self, metadata: &Metadata) -> bool {
-        metadata.level() <= self.level_for(is_cerno(metadata.target()))
+        metadata.level() <= self.level_for(krate_of(metadata.target()))
     }
 
     /// Hands the line to the thread that writes. When too many are waiting already, it's
     /// dropped and counted, so the caller never waits.
     fn log(&self, record: &Record) {
-        let target = record.target();
-        let krate = target.split("::").next().unwrap_or(target);
-        let cerno = is_cerno(krate);
-        if record.level() > self.level_for(cerno) {
+        let krate = krate_of(record.target());
+        if record.level() > self.level_for(krate) {
             return;
         }
         let line = Line {
             time: SystemTime::now(),
             level: record.level(),
-            library: (!cerno).then(|| krate.to_owned()),
+            library: (!is_cerno(krate)).then(|| krate.to_owned()),
             text: record.args().to_string(),
         };
         // The thread stops only when it panics, and then nothing can be told.
@@ -856,6 +859,9 @@ pub(crate) mod tests {
         // A library whose name only starts like Cerno's is another library.
         assert!(!kept(&info, "cernovich", Level::Info));
         assert!(kept(&info, "cerno_export::run", Level::Info));
+        // Its warnings are about letters, one line for each.
+        assert!(!kept(&info, "usvg::text::layout", Level::Warn));
+        assert!(kept(&info, "usvg::text::layout", Level::Error));
 
         let debug = log_in(tmp.path(), LevelFilter::Debug);
         assert!(kept(&debug, "cerno_app::picture", Level::Debug));
