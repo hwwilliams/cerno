@@ -2077,8 +2077,9 @@ impl App {
         let Some(mode) = (self.crop_mode.as_mut()).filter(|mode| mode.is_on(&row.key)) else {
             return;
         };
-        let saved = self.marks.applied_crop(&row.key);
-        let is_removable = (self.marks.crop(&row.key)).is_some_and(SavedCrop::is_removable);
+        let crop = self.marks.crop(&row.key);
+        let saved = crop.and_then(SavedCrop::applied);
+        let is_removable = crop.is_some_and(SavedCrop::is_removable);
         match pressed {
             BarButton::Kind(kind) => {
                 mode.pick(kind);
