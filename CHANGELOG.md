@@ -46,3 +46,4 @@ This page lists what changed in each version of Cerno, with the newest version f
 - After another app replaces a photo, Cerno shows that photo's own mark, thumbnail and shot details. Before, the old ones could stay.
 - When Cerno is the default app for photos, opening two of them in another app within a few seconds no longer takes you to another folder.
 - With Apply crops and Add borders both off, the export dialog says how many photos have a sidecar that can't be read. A turn you saved could be missing from them, and nothing said so before.
+- Crop mode says when the crop saved in a photo's sidecar can't be read, and Remove crop deletes it.
