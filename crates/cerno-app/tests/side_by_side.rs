@@ -441,7 +441,7 @@ fn esc_leaves_zoom_then_side_by_side_then_the_selection_then_full_view() {
 }
 
 #[test]
-fn a_filter_ends_the_pair_before_a_key_acts_and_a_deleted_photo_leaves_its_partner() {
+fn a_key_with_a_click_on_a_filter_marks_the_active_photo_and_a_deleted_one_leaves_its_partner() {
     let tmp = four();
     let mut h = open(tmp.path(), Settings::default());
     select(&mut h, &["a", "c"]);
@@ -454,17 +454,15 @@ fn a_filter_ends_the_pair_before_a_key_acts_and_a_deleted_photo_leaves_its_partn
     h.event(button(at, true));
     h.step();
     together(&mut h, Some(at), &[Key::X]);
-    wait_for(&mut h, "No photos here are marked for delete");
-    assert!(SIDES.iter().all(|side| caption(&h, side).is_none()));
-    let all = "Show All, 4 photos";
-    h.get_by_label(all).click();
+    // It's the only one that the filter shows.
+    alone(&mut h, "a");
+    let marked = [Some(Mark::Delete), None, None, None];
+    until(&mut h, "the mark of a", |_| {
+        marks(tmp.path(), ["a", "b", "c", "d"]) == marked
+    });
+    h.get_by_label("Show All, 4 photos").click();
     h.run();
     alone(&mut h, "a");
-    assert!(h.query_by_label(empty).is_some());
-    assert_eq!(
-        marks(tmp.path(), ["a", "b", "c", "d"]),
-        [None, None, None, None]
-    );
 
     select(&mut h, &["a", "c"]);
     press(&mut h, Key::S);

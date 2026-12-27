@@ -545,6 +545,8 @@ When a newer version is out, an "Update to 0.2.0" button shows at the right end 
 
 In full view at fit, a click on the left or right quarter of the picture goes to the previous or next photo, and a double-click in the middle leaves full view. Zoomed in, the left button only pans.
 
+A click and a key can reach Cerno in the same frame. They then act in the order they came in (#469). A click that brings in other photos, such as one on a filter or a folder, is the exception. There, the key acts before the click, so it changes the photo that was on screen when it was pressed. When such a click ends crop mode or border mode, the key does nothing.
+
 When Tab or Shift+Tab moves the keyboard focus to a control that is scrolled out of view, Cerno scrolls to it (#363, #373). This holds in the dialogs, the folder tree and the filters. A click or the mouse wheel never makes the view jump back to the focus.
 
 A dialog that asks before it acts has one button that finishes it, such as Apply, and one that leaves it, such as Back. When you move the keyboard to the button that leaves, it stays there until you move it elsewhere, with Tab, an arrow key or a click in a text field. Any other click in the dialog leaves it there (#388). A photo's menu takes the keyboard while it's open, and gives it back to that button when it closes. This holds in the Apply marks, Export, Clear marks and Update dialogs.

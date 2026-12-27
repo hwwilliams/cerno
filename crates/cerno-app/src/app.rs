@@ -387,6 +387,8 @@ pub struct App {
     marker: Option<Arc<Marker>>,
     flash: Flash,
     held_keys: HeldKeys,
+    /// The keys pressed after a click in the same frame, which act in the next one (#469).
+    later_keys: Vec<egui::Event>,
     held_u: HeldU,
     /// Opens on a right-click on a photo (D-102).
     menu: PhotoMenu,
@@ -527,6 +529,7 @@ impl App {
             marker: None,
             flash: Flash::default(),
             held_keys: HeldKeys::default(),
+            later_keys: Vec::new(),
             held_u: HeldU::default(),
             menu: PhotoMenu::default(),
             other_apps: OtherApps::default(),
@@ -1449,6 +1452,7 @@ impl App {
                 .request_discard("the tree was scrolled past its end");
         }
         if let Some(folder) = picked {
+            self.act_on_later_keys(ui.ctx());
             self.select_folder(folder);
             // Draw this frame again, so the view doesn't show the old folder's photos for a frame.
             ui.ctx().request_discard("a folder was picked");
@@ -1495,6 +1499,7 @@ impl App {
     fn filters(&mut self, ui: &mut egui::Ui) {
         let picked = filter_list::show(ui, self.show.choices(), self.show.filter());
         if let Some(filter) = picked {
+            self.act_on_later_keys(ui.ctx());
             self.pick_filter(filter);
             // Draw this frame again, so the bars drawn before this name the new filter.
             ui.ctx().request_discard("a filter was picked");
@@ -1843,6 +1848,7 @@ impl App {
                 _ => None,
             };
             if let Some(step) = step {
+                self.act_on_later_keys(ui.ctx());
                 self.current.go(&self.rows, step, 1, self.other());
                 ui.ctx().request_discard("a click stepped to another photo");
                 return;
@@ -2375,6 +2381,7 @@ impl App {
 
     /// Back to the browser view, which scrolls to the photo full view was on.
     fn leave_full_view(&mut self, ui: &egui::Ui) {
+        self.act_on_later_keys(ui.ctx());
         self.full_view = false;
         self.zoom.fit();
         self.reveal = true;
@@ -2646,6 +2653,54 @@ impl App {
     fn takes_enter(&self, modifiers: egui::Modifiers) -> bool {
         modifiers.is_none() && self.scan.is_some() && !self.is_editing()
             || modifiers.matches_exact(egui::Modifiers::COMMAND)
+    }
+
+    /// Keeps the order of a click and the keys pressed in the same frame, since a click acts only as what
+    /// was clicked is drawn. The keys pressed before it act here. Those pressed after it wait for the next
+    /// frame, so they act on the photo that was clicked.
+    fn order_keys(&mut self, ctx: &egui::Context) {
+        // The frame's second pass is no later frame, and has no events of its own.
+        if ctx.current_pass_index() == 0 {
+            let later = std::mem::take(&mut self.later_keys);
+            ctx.input_mut(|input| drop(input.events.splice(0..0, later)));
+        }
+        // Side by side has Tab. Elsewhere, egui has moved the focus with it already.
+        let takes_tab = self.beside().is_some();
+        let waits = |event: &mut egui::Event| match event {
+            egui::Event::Key { key, .. } => takes_tab || *key != egui::Key::Tab,
+            egui::Event::Text(_) => true,
+            _ => false,
+        };
+        if !self.has_keys(ctx) {
+            return;
+        }
+        let has_click = ctx.input_mut(|input| {
+            let Some(click) = input.events.iter().rposition(is_click) else {
+                return false;
+            };
+            self.later_keys = input.events.extract_if(click.., waits).collect();
+            true
+        });
+        if !has_click {
+            return;
+        }
+        self.keys(ctx);
+        if self.later_keys.iter().any(moves_focus) {
+            // As in `keys`, which sees them too late for that.
+            ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+        }
+    }
+
+    /// Acts on the keys pressed after this frame's click too. Call it before the click brings in photos that
+    /// weren't on screen when the keys were pressed. In crop mode and border mode, the keys go on waiting,
+    /// and they go with the mode when the click ends it.
+    fn act_on_later_keys(&mut self, ctx: &egui::Context) {
+        if self.is_editing() {
+            return;
+        }
+        let later = std::mem::take(&mut self.later_keys);
+        ctx.input_mut(|input| input.events.extend(later));
+        self.keys(ctx);
     }
 
     /// Acts on the keys pressed this frame, in the order they were pressed: the moves of the
@@ -3713,6 +3768,9 @@ impl App {
         self.keep_viewed();
         self.show_dialogs(ctx);
         self.drop_hint(ctx);
+        if !self.later_keys.is_empty() {
+            ctx.request_repaint();
+        }
     }
 
     /// While something is dragged over the window, says which folder a drop opens (D-161).
@@ -3837,8 +3895,13 @@ impl eframe::App for App {
         self.update_rows();
         self.thumbs.poll();
         self.poll_picture();
+        let was_editing = self.is_editing();
         self.check_crop_mode(&ui.ctx().clone());
         self.check_border_mode(&ui.ctx().clone());
+        if was_editing && !self.is_editing() {
+            // They were pressed for the mode, and not for the photo shown now.
+            self.later_keys.clear();
+        }
         self.copy_system_info(ui.ctx(), frame);
         self.copy_image.poll(ui.ctx(), &mut self.notice);
         for failure in self.other_apps.poll() {
@@ -3862,9 +3925,10 @@ impl eframe::App for App {
             self.update_last_border(storage);
         }
         self.update_window_title(&ui.ctx().clone());
+        let ctx = ui.ctx().clone();
+        self.order_keys(&ctx);
         // egui also takes Enter as a click on the widget with keyboard focus, such as Open folder, so
         // that widget gives up its focus first when the key is the window's.
-        let ctx = ui.ctx().clone();
         let enter = ctx.input(|i| {
             i.events.iter().any(|e| {
                 matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. }
@@ -3924,6 +3988,33 @@ impl eframe::App for App {
         self.save_last_folder(storage);
         self.update_last_border(storage);
     }
+}
+
+/// Whether the left button came up, which ends a click or a drag.
+fn is_click(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::PointerButton {
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            ..
+        }
+    )
+}
+
+/// Whether egui moves the keyboard focus with this key.
+fn moves_focus(event: &egui::Event) -> bool {
+    let egui::Event::Key { key, .. } = event else {
+        return false;
+    };
+    matches!(
+        key,
+        egui::Key::Tab
+            | egui::Key::ArrowUp
+            | egui::Key::ArrowDown
+            | egui::Key::ArrowLeft
+            | egui::Key::ArrowRight
+    )
 }
 
 /// The keys held down as the click in this frame came up. Those of the frame can differ, when a key
