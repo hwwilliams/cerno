@@ -1830,8 +1830,14 @@ mod tests {
                 assert_eq!(cleared, off);
             } else {
                 assert_eq!(crop_of(&off), Some(SavedCrop::Damaged), "{to}");
-                // The rest stays as it was, as it does when a crop that can be read is cleared.
-                assert_eq!(Some(cleared), cropped(&theirs, None), "{to}");
+                // The rest stays as it was, as it does when a crop that can be read is cleared. A field
+                // taken out above left its line behind.
+                let lines = |xml: &str| -> Vec<String> {
+                    let lines = xml.lines().filter(|line| !line.trim().is_empty());
+                    lines.map(str::to_owned).collect()
+                };
+                let readable = cropped(&theirs, None).unwrap();
+                assert_eq!(lines(&cleared), lines(&readable), "{to}");
             }
             // A new crop can take its place.
             let new = crop([0.2, 0.3, 0.4, 0.5]);
