@@ -112,6 +112,7 @@ fn open(folder: &Path, cache: &Path, checker: Option<Checker>) -> [Duration; 2] 
         });
     harness.key_press(egui::Key::G);
     let (mut screen, mut details) = (None, None);
+    // A loop of its own, since it takes the time of two things as they come.
     while screen.is_none() || details.is_none() {
         assert!(start.elapsed() < Duration::from_secs(60), "it never opened");
         harness.step();

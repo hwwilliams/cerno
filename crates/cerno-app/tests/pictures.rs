@@ -5,7 +5,7 @@
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cerno_app::app::App;
 use cerno_app::look;
@@ -14,6 +14,7 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotOptions};
 
 mod one_device;
+mod waits;
 
 /// The window's size. A set, modest size keeps the saved pictures small, since they stay in git.
 const SIZE: [f32; 2] = [800.0, 520.0];
@@ -135,25 +136,20 @@ fn open(folder: &Path, set_up: impl FnOnce(App) -> App + 'static) -> Harness<'st
 }
 
 /// Draws frames until `done` holds, which shows `what`, then until the window settles.
+#[track_caller]
 fn until<'a>(
     harness: &mut Harness<'a, App>,
     what: &str,
     mut done: impl FnMut(&mut Harness<'a, App>) -> bool,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        harness.step();
-        if done(harness) {
-            harness.run();
-            return;
-        }
-        assert!(Instant::now() < deadline, "{what} never came");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    harness.step();
+    waits::until(harness, what, |harness| done(harness));
+    harness.run();
 }
 
 /// Draws frames until every thumbnail in view and the current photo's picture show, and the marks
 /// and shot details are read. A photo marked for delete shows dimmed. The first photo is current.
+#[track_caller]
 fn settle(harness: &mut Harness<'_, App>, photos: &[Photo]) {
     wait_for_colours(harness, "the photos", |harness| {
         harness.query_by_label("1 to delete · 1 to move")?;
@@ -188,6 +184,7 @@ fn above_the_band(rect: egui::Rect) -> egui::Pos2 {
 /// Draws frames until each point that `points` gives shows its colour, give or take 30 in each
 /// channel. `points` gives None until the window is ready to look at. A point outside the window
 /// passes, since the strip scrolls photos out of it.
+#[track_caller]
 fn wait_for_colours(
     harness: &mut Harness<'_, App>,
     what: &str,
@@ -323,6 +320,7 @@ fn full_view_zoomed_in() {
 }
 
 /// Draws frames until both sides show their photos, near the middle of their sides, over the white band.
+#[track_caller]
 fn settle_sides(harness: &mut Harness<'_, App>, photos: [&Photo; 2]) {
     wait_for_colours(harness, "both photos", |harness| {
         let above = |photo: &Photo| {

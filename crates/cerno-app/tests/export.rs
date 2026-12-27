@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use cerno_app::app::App;
 use cerno_core::{Mark, Settings, pair, write_mark};
@@ -12,6 +12,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
 mod one_device;
+mod waits;
 
 /// A folder `shoot` with a small JPEG for each name, and its mark. They sort in this order.
 fn shoot(photos: &[(&str, Option<Mark>)]) -> tempfile::TempDir {
@@ -51,24 +52,14 @@ fn open(tmp: &Path, settings: Settings) -> Harness<'static, App> {
         .build_eframe(move |cc| {
             App::new(&cc.egui_ctx, Some(folder), None).with_settings(None, settings, None)
         });
-    wait(&mut harness, "the scan", |h| !h.state().is_scanning());
+    waits::until(&mut harness, "the scan", |h| !h.state().is_scanning());
     harness.run();
     harness
 }
 
-/// Draws frames until `done`.
-fn wait(harness: &mut Harness<'_, App>, what: &str, done: impl Fn(&Harness<'_, App>) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !done(harness) {
-        assert!(Instant::now() < deadline, "{what} never came");
-        harness.step();
-        std::thread::sleep(Duration::from_millis(2));
-    }
-}
-
 /// Waits until the button `label` is there, and says whether it's on.
 fn is_on(harness: &mut Harness<'_, App>, label: &str) -> bool {
-    wait(harness, label, |h| h.query_by_label(label).is_some());
+    waits::until(harness, label, |h| h.query_by_label(label).is_some());
     harness.run();
     !harness.get_by_label(label).accesskit_node().is_disabled()
 }
@@ -100,7 +91,7 @@ fn e_opens_the_dialog_and_export_saves_this_photo_in_the_export_folder() {
     harness.run();
     assert!(!is_open(&harness));
     let done = "Exported 1 photo to ./export.";
-    wait(&mut harness, done, |h| h.query_by_label(done).is_some());
+    waits::until(&mut harness, done, |h| h.query_by_label(done).is_some());
     assert_eq!(exported(tmp.path()), ["a_24-mp.jpg"]);
 }
 
@@ -119,7 +110,7 @@ fn apply_crops_sets_the_sizes_and_cuts_the_files_until_its_turned_off() {
     fs::write(file("b.xmp"), tilted).unwrap();
     let mut harness = open(tmp.path(), Settings::default());
     let badge = "a  ·  JPG only  ·  Cropped";
-    wait(&mut harness, badge, |h| h.query_by_label(badge).is_some());
+    waits::until(&mut harness, badge, |h| h.query_by_label(badge).is_some());
     let size = |name: &str| {
         let jpeg = fs::read(file("export").join(name)).unwrap();
         let header = turbojpeg::read_header(&jpeg).unwrap();
@@ -132,11 +123,11 @@ fn apply_crops_sets_the_sizes_and_cuts_the_files_until_its_turned_off() {
     harness.get_by_label_contains(" 1 cropped.");
     harness.get_by_label("Export 1 photo").click();
     let done = "Exported 1 photo to ./export.";
-    wait(&mut harness, done, |h| h.query_by_label(done).is_some());
+    waits::until(&mut harness, done, |h| h.query_by_label(done).is_some());
     assert_eq!(size("a_24-mp.jpg"), (24, 32));
 
     // Turned off from the keyboard. The first message goes first, so the next one is told from it.
-    wait(&mut harness, "the message's end", |h| {
+    waits::until(&mut harness, "the message's end", |h| {
         h.query_by_label(done).is_none()
     });
     harness.key_press(egui::Key::E);
@@ -148,7 +139,7 @@ fn apply_crops_sets_the_sizes_and_cuts_the_files_until_its_turned_off() {
     harness.get_by_label("24 MP: 48 × 32 px (0.0 MP), quality 90");
     assert!(harness.query_by_label_contains(" 1 cropped.").is_none());
     harness.get_by_label("Export 1 photo").click();
-    wait(&mut harness, done, |h| h.query_by_label(done).is_some());
+    waits::until(&mut harness, done, |h| h.query_by_label(done).is_some());
     assert_eq!(size("a_24-mp_2.jpg"), (48, 32));
 
     // The tilted one is saved whole, and the message says so.
@@ -160,7 +151,7 @@ fn apply_crops_sets_the_sizes_and_cuts_the_files_until_its_turned_off() {
     harness.get_by_label("Export 1 photo").click();
     let whole = "Exported 1 photo to ./export. 1 was saved whole, since Cerno can't apply its \
                  tilted crop.";
-    wait(&mut harness, whole, |h| h.query_by_label(whole).is_some());
+    waits::until(&mut harness, whole, |h| h.query_by_label(whole).is_some());
     assert_eq!(size("b_24-mp.jpg"), (48, 32));
 }
 
@@ -182,7 +173,7 @@ fn the_sizes_follow_the_first_photos_files_while_the_dialog_is_open() {
             fs::write(&new, if is_raf { raf(&picture, None) } else { picture }).unwrap();
             fs::rename(new, folder.join(name)).unwrap();
             let label = size(width, height);
-            wait(harness, &label, |h| h.query_by_label(&label).is_some());
+            waits::until(harness, &label, |h| h.query_by_label(&label).is_some());
         }
     };
     harness.get_by_label(&size(48, 32));
@@ -199,7 +190,7 @@ fn the_group_the_filter_shows_is_chosen_and_only_its_photos_export() {
     let tmp = shoot(&[("a", None), ("b", delete.clone()), ("c", delete)]);
     let mut harness = open(tmp.path(), Settings::default());
     let filter = "Show Delete, 2 photos";
-    wait(&mut harness, filter, |h| h.query_by_label(filter).is_some());
+    waits::until(&mut harness, filter, |h| h.query_by_label(filter).is_some());
     harness.get_by_label(filter).click();
     harness.run();
     harness.key_press(egui::Key::E);
@@ -207,7 +198,7 @@ fn the_group_the_filter_shows_is_chosen_and_only_its_photos_export() {
     harness.get_by_value("Photos marked for delete (2)");
     harness.get_by_label("Export 2 photos").click();
     let done = "Exported 2 photos to ./export.";
-    wait(&mut harness, done, |h| h.query_by_label(done).is_some());
+    waits::until(&mut harness, done, |h| h.query_by_label(done).is_some());
     assert_eq!(exported(tmp.path()), ["b_24-mp.jpg", "c_24-mp.jpg"]);
 }
 
@@ -221,7 +212,7 @@ fn names_that_would_repeat_with_numbering_off_keep_export_off() {
     };
     let mut harness = open(tmp.path(), settings);
     let filter = "Show Unmarked, 2 photos";
-    wait(&mut harness, filter, |h| h.query_by_label(filter).is_some());
+    waits::until(&mut harness, filter, |h| h.query_by_label(filter).is_some());
     harness.get_by_label(filter).click();
     harness.run();
     harness.key_press(egui::Key::E);
@@ -276,7 +267,7 @@ fn enter_presses_export_once_it_is_on() {
     assert!(is_on(&mut harness, "Export 1 photo"));
     harness.key_press(egui::Key::Enter);
     let done = "Exported 1 photo to ./export.";
-    wait(&mut harness, done, |h| h.query_by_label(done).is_some());
+    waits::until(&mut harness, done, |h| h.query_by_label(done).is_some());
     assert_eq!(exported(tmp.path()), ["a_24-mp.jpg"]);
 }
 
@@ -469,7 +460,7 @@ fn fewer_photos_with_wider_digits_move_no_button() {
     let tmp = shoot(&photos);
     let mut harness = open(tmp.path(), Settings::default());
     let marked = "Show Unmarked, 10 photos";
-    wait(&mut harness, marked, |h| h.query_by_label(marked).is_some());
+    waits::until(&mut harness, marked, |h| h.query_by_label(marked).is_some());
     harness.key_press(egui::Key::E);
     assert!(is_on(&mut harness, "Export 1 photo"));
     let first = places(&harness);

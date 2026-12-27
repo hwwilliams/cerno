@@ -19,6 +19,7 @@ use shade::shade;
 
 mod one_device;
 mod shade;
+mod waits;
 
 /// How far a frame moves the window's clock, in seconds. With egui_kittest's own quarter of a second,
 /// a few frames more change what the window does: a mouse button held down for four is no click any
@@ -69,12 +70,9 @@ fn start(
         .with_max_steps(MOST_FRAMES)
         .with_step_dt(FRAME)
         .build_eframe(move |cc| set_up(App::new(&cc.egui_ctx, Some(folder), cache)));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while harness.state().is_scanning() {
-        assert!(Instant::now() < deadline, "the scan never ended");
-        harness.step();
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    waits::until(&mut harness, "the end of the scan", |harness| {
+        !harness.state().is_scanning()
+    });
     harness.run();
     harness
 }
@@ -125,7 +123,7 @@ fn copies_exported_while_the_folder_is_open_leave_its_view_as_it_was() {
     fs::create_dir(root.join("export")).unwrap();
     put(&root.join("export"), "a_share.jpg", b"");
     put(&root.join("export"), "b_share.jpg", b"");
-    until(&mut harness, "the export folder", |h| {
+    waits::until(&mut harness, "the export folder", |h| {
         h.query_by_label("export").is_some()
     });
     harness.run();
@@ -502,7 +500,7 @@ fn a_photo_that_changes_gets_a_new_thumbnail_and_new_details() {
     wait_for_pixels(&mut harness, &[((grey.x, grey.y), [90; 3])], |_| true);
     put(tmp.path(), "a.jpg", &jpeg(60, 40, RED));
     wait_for_pixels(&mut harness, &[((grey.x, grey.y), RED)], |_| true);
-    until(&mut harness, "a photo with no ISO", |harness| {
+    waits::until(&mut harness, "a photo with no ISO", |harness| {
         harness.query_by_label(&details(100)).is_none()
     });
     put(tmp.path(), "a.jpg", &exposed_jpeg((1, 11), 20, 800));
@@ -944,31 +942,20 @@ const fn rgb(colour: egui::Color32) -> [u8; 3] {
     [r, g, b]
 }
 
-/// Draws frames until every point in `checks` is near its colour and `also` holds for the
-/// image. It gives up after 10 seconds, but only once 2 seconds have passed on the window's clock
-/// too, since a slow computer may draw only a few frames in 10 seconds.
+/// Draws frames until every point in `checks` is near its colour and `also` holds for the image.
+#[track_caller]
 fn wait_for_pixels(
     harness: &mut Harness<'_, App>,
     checks: &[((f32, f32), [u8; 3])],
     also: impl Fn(&dyn Fn((f32, f32), [u8; 3]) -> bool) -> bool,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut on_the_clock = 0.0;
-    loop {
-        harness.step();
-        on_the_clock += FRAME;
+    harness.step();
+    waits::until(harness, &format!("the pixels {checks:?}"), |harness| {
         let image = harness.render().unwrap();
         let near =
             |(x, y): (f32, f32), rgb| is_near(&image.get_pixel(x as u32, y as u32).0, rgb, 30);
-        if checks.iter().all(|&(at, rgb)| near(at, rgb)) && also(&near) {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline || on_the_clock < 2.0,
-            "the pixels never showed"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+        checks.iter().all(|&(at, rgb)| near(at, rgb)) && also(&near)
+    });
 }
 
 #[test]
@@ -1038,35 +1025,19 @@ fn thumbnails_and_the_picture_show_their_photos_fitted() {
 }
 
 /// Draws frames until a node with `label` shows.
+#[track_caller]
 fn wait_for_label(harness: &mut Harness<'_, App>, label: &str) {
-    until(harness, label, |harness| {
+    waits::until(harness, label, |harness| {
         harness.query_by_label(label).is_some()
     });
 }
 
 /// Draws frames until a node with `text` in its label shows.
+#[track_caller]
 fn wait_for_text(harness: &mut Harness<'_, App>, text: &str) {
-    until(harness, text, |harness| {
+    waits::until(harness, text, |harness| {
         harness.query_by_label_contains(text).is_some()
     });
-}
-
-/// Draws frames until `there` holds, which shows `what`.
-fn until<'a>(
-    harness: &mut Harness<'a, App>,
-    what: &str,
-    there: impl Fn(&Harness<'a, App>) -> bool,
-) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !there(harness) {
-        assert!(
-            Instant::now() < deadline,
-            "{what:?} never showed. The window shows: {:#?}",
-            harness.root()
-        );
-        harness.step();
-        std::thread::sleep(Duration::from_millis(5));
-    }
 }
 
 #[test]
@@ -1330,7 +1301,7 @@ fn a_photo_that_takes_the_name_of_one_that_went_out_of_view_is_filtered_by_its_o
     harness.run();
     assert_eq!(cells(&harness), ["b", "c", "d"]);
     put(&x, "a.jpg", b"");
-    until(&mut harness, "a", |harness| {
+    waits::until(&mut harness, "a", |harness| {
         cells(harness) == ["a", "b", "c", "d"]
     });
 }
@@ -1370,7 +1341,7 @@ fn undo_finds_a_photo_whose_jpeg_was_replaced_by_one_with_another_extension() {
     press(&mut harness, egui::Key::X);
     wait_for_mark(&sub.join("a.jpg"), Some(cerno_core::Mark::Delete));
     fs::rename(sub.join("a.jpg"), sub.join("a.jpeg")).unwrap();
-    until(&mut harness, "a.jpeg", |harness| {
+    waits::until(&mut harness, "a.jpeg", |harness| {
         harness.state().rows()[0].key == sub.join("a.jpeg")
     });
     wait_for_label(&mut harness, "a  ·  RAF+JPG  ·  sub  ·  marked for delete");
@@ -1398,12 +1369,12 @@ fn a_mark_goes_to_the_sidecar_that_another_app_put_first() {
     let deletes = |name| fs::read_to_string(root.join(name)).is_ok_and(|text| text.contains("-1"));
     let mut harness = open_to_mark(root, with_targets(&[]));
     press(&mut harness, egui::Key::X);
-    until(&mut harness, "the mark in a.xmp", |_| deletes("a.xmp"));
+    waits::until(&mut harness, "the mark in a.xmp", |_| deletes("a.xmp"));
     // The photo goes by a.XMP from now on, as its name comes first (D-72).
     put(root, "a.XMP", rated(3).as_bytes());
     wait_for_label(&mut harness, "a  ·  JPG only");
     press(&mut harness, egui::Key::X);
-    until(&mut harness, "the mark in a.XMP", |_| deletes("a.XMP"));
+    waits::until(&mut harness, "the mark in a.XMP", |_| deletes("a.XMP"));
 }
 
 /// As above.
@@ -1416,14 +1387,14 @@ fn undo_goes_to_the_sidecar_that_another_app_put_first() {
     let deletes = |name| fs::read_to_string(root.join(name)).is_ok_and(|text| text.contains("-1"));
     let mut harness = open_to_mark(root, with_targets(&[]));
     press(&mut harness, egui::Key::X);
-    until(&mut harness, "the mark in a.xmp", |_| deletes("a.xmp"));
+    waits::until(&mut harness, "the mark in a.xmp", |_| deletes("a.xmp"));
     put(root, "a.XMP", rated(-1).as_bytes());
     // The photo goes by a.XMP from now on, which shows nothing new.
-    until(&mut harness, "a.XMP as the photo's sidecar", |harness| {
+    waits::until(&mut harness, "a.XMP as the photo's sidecar", |harness| {
         harness.state().rows()[0].photo.sidecar() == Some(root.join("a.XMP").as_path())
     });
     press_undo(&mut harness);
-    until(&mut harness, "no mark in a.XMP", |_| !deletes("a.XMP"));
+    waits::until(&mut harness, "no mark in a.XMP", |_| !deletes("a.XMP"));
     assert!(deletes("a.xmp"));
 }
 
@@ -1541,12 +1512,9 @@ fn no_mark_key_is_lit_for_a_mark_that_cant_be_read() {
     let mut harness = open(tmp.path());
     press(&mut harness, egui::Key::D);
     // The marks are read in the background.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while lit_keys(&harness) != ["0 No mark"] {
-        assert!(Instant::now() < deadline, "the marks never came");
-        harness.step();
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    waits::until(&mut harness, "the marks", |harness| {
+        lit_keys(harness) == ["0 No mark"]
+    });
     press(&mut harness, egui::Key::A);
     assert_eq!(lit_keys(&harness), [""; 0]);
 }
@@ -1675,11 +1643,11 @@ fn the_status_bar_gives_the_current_photos_place_in_the_view() {
         .open(root.join("x/0.jpg"))
         .and_then(|file| file.set_modified(old))
         .unwrap();
-    until(&mut harness, "2 of 3", |h| {
+    waits::until(&mut harness, "2 of 3", |h| {
         place(h).as_deref() == Some("2 of 3")
     });
     fs::remove_file(root.join("x/d.jpg")).unwrap();
-    until(&mut harness, "2 of 2", |h| {
+    waits::until(&mut harness, "2 of 2", |h| {
         place(h).as_deref() == Some("2 of 2")
     });
 }
@@ -1803,7 +1771,7 @@ fn in_the_smallest_window_the_place_shows_with_nine_move_targets() {
         harness.set_size(egui::vec2(width, height));
         harness.run();
         // No key is lit until the photo's mark is read, and the narrowest bar shows only that one.
-        until(&mut harness, "a lit key", |harness| {
+        waits::until(&mut harness, "a lit key", |harness| {
             !lit_keys(harness).is_empty()
         });
         let at = |harness: &Harness<'_, App>, what: &str| {
@@ -2011,12 +1979,9 @@ fn a_cut_name_after_the_last_mark_key_shows_whole_under_the_mouse() {
     // One is the key's own.
     assert_eq!(harness.query_all_by_label(label).count(), 1);
     harness.hover_at(last.right_center() + egui::vec2(30.0, 0.0));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while harness.query_all_by_label(label).count() < 2 {
-        assert!(Instant::now() < deadline, "the whole name never showed");
-        harness.step();
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    waits::until(&mut harness, "the whole name", |harness| {
+        harness.query_all_by_label(label).count() >= 2
+    });
 }
 
 /// Settings with these folders as move targets, for the keys from 1 on.
@@ -2034,25 +1999,26 @@ fn open_to_mark(folder: &Path, settings: cerno_core::Settings) -> Harness<'stati
 }
 
 /// Waits until `read` gives `expected` for the photo whose file is `path`.
+#[track_caller]
 fn wait_for_sidecar<T: PartialEq + std::fmt::Debug>(
     path: &Path,
     read: impl Fn(&cerno_core::Photo) -> std::io::Result<T>,
     expected: T,
 ) {
     let photo = cerno_core::pair([path.to_path_buf()]).remove(0);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while read(&photo).unwrap() != expected {
-        assert!(Instant::now() < deadline, "{expected:?} was never written");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    waits::until_true(&format!("{expected:?} in the sidecar"), || {
+        read(&photo).unwrap() == expected
+    });
 }
 
 /// Waits until the sidecar of the photo whose file is `path` holds `mark`.
+#[track_caller]
 fn wait_for_mark(path: &Path, mark: Option<cerno_core::Mark>) {
     wait_for_sidecar(path, cerno_core::read_mark, mark);
 }
 
 /// Waits until the sidecar of the photo whose file is `path` holds this orientation.
+#[track_caller]
 fn wait_for_orientation(path: &Path, orientation: Option<u16>) {
     wait_for_sidecar(path, cerno_core::read_orientation, orientation);
 }
@@ -3624,14 +3590,12 @@ fn a_tag_has_the_targets_key_from_the_start_and_after_a_save() {
 }
 
 /// Clicks Save in the open Settings, and waits until it has closed.
+#[track_caller]
 fn save_settings(harness: &mut Harness<'_, App>) {
     harness.get_by_label("Save").click();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while harness.query_by_label("Save").is_some() {
-        assert!(Instant::now() < deadline, "the save never ended");
-        harness.step();
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    waits::until(harness, "the end of the save", |harness| {
+        harness.query_by_label("Save").is_none()
+    });
 }
 
 #[test]
@@ -4066,6 +4030,7 @@ fn enter_shows_the_photo_alone_and_esc_goes_back() {
     assert_eq!(pictured(&harness), "01-red");
 }
 
+#[track_caller]
 fn wait_for_split_photo_at_fit(harness: &mut Harness<'_, App>) {
     wait_for_pixels(
         harness,
@@ -4207,6 +4172,7 @@ fn scroll(source: egui::MouseWheelSource, delta: egui::Vec2) -> egui::Event {
 
 /// Waits for the split photo to stop at 4 times fit, zoomed about (400, 350). The seam 100 points
 /// from there at fit is then 400 points away.
+#[track_caller]
 fn wait_for_split_photo_at_4_times_fit(harness: &mut Harness<'_, App>) {
     // egui spreads a scroll over several frames, which could pass 4 times on the way to more.
     let_pass(harness, 1.0);
@@ -4339,7 +4305,7 @@ fn the_zoom_level_stays_while_stepping_and_a_drag_from_it_pans() {
     press(&mut harness, egui::Key::Z);
     let level = harness.get_by_label("Zoomed to 100%").rect();
     harness.key_press(egui::Key::D);
-    until(&mut harness, "Picture of b", |h| {
+    waits::until(&mut harness, "Picture of b", |h| {
         assert_eq!(zoom_level(h).as_deref(), Some("100%"));
         h.query_by_label("Picture of b").is_some()
     });
@@ -4636,16 +4602,10 @@ fn z_on_a_photo_that_cant_show_doesnt_zoom_the_next() {
     let mut harness = open(tmp.path());
     enter_full_view(&mut harness);
     // It's the picture's label, and the text shown in its place.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while harness
-        .query_all_by_label("Can't show 01-junk")
-        .next()
-        .is_none()
-    {
-        assert!(Instant::now() < deadline, "the failure never showed");
-        harness.step();
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    waits::until(&mut harness, "the failure", |harness| {
+        let mut shown = harness.query_all_by_label("Can't show 01-junk");
+        shown.next().is_some()
+    });
     harness.event(egui::Event::PointerMoved(egui::pos2(250.0, 350.0)));
     harness.key_press(egui::Key::Z);
     harness.run();
@@ -5040,17 +5000,12 @@ fn emptying_the_cache_starts_each_folder_at_its_first_photo() {
     harness.run();
     // The button is off while the cache is counted, and until it's empty.
     let ready = |harness: &mut Harness<'_, App>| {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            // Not `run`, since the spinner asks for frames until the cache is empty.
-            harness.step();
+        // Not `run`, since the spinner asks for frames until the cache is empty.
+        harness.step();
+        waits::until(harness, "the button to empty the cache", |harness| {
             let button = harness.get_by_label("Empty the cache");
-            if !button.accesskit_node().is_disabled() {
-                return;
-            }
-            assert!(Instant::now() < deadline, "the cache stayed busy");
-            std::thread::sleep(Duration::from_millis(1));
-        }
+            !button.accesskit_node().is_disabled()
+        });
     };
     ready(&mut harness);
     harness.get_by_label("Empty the cache").click();
@@ -5085,6 +5040,7 @@ fn blown_then_grey() -> tempfile::TempDir {
 
 /// Waits until the picture named `name` shows, with these colours a quarter of the way in from its
 /// left and its right.
+#[track_caller]
 fn wait_for_halves(harness: &mut Harness<'_, App>, name: &str, left: [u8; 3], right: [u8; 3]) {
     let label = format!("Picture of {name}");
     wait_for_label(harness, &label);
@@ -5171,6 +5127,7 @@ fn overlay_shows(harness: &Harness<'_, App>) -> bool {
     (harness.query_by_label_contains("Shot details: ")).is_some()
 }
 
+#[track_caller]
 fn wait_for_overlay(harness: &mut Harness<'_, App>, texts: &str) {
     wait_for_label(harness, &format!("Shot details: {texts}"));
 }
@@ -5261,7 +5218,7 @@ fn a_saved_recipes_name_shows_on_every_photo_with_its_settings_and_on_no_other()
         app.with_settings(Some(file), settings, None)
     });
     // A name that hasn't loaded yet would look like a photo that matches no recipe.
-    until(&mut harness, "the details", |h| h.state().has_all_details());
+    waits::until(&mut harness, "the details", |h| h.state().has_all_details());
     press(&mut harness, egui::Key::Comma);
     harness.get_by_label("Recipes").click();
     harness.run();
@@ -5337,7 +5294,7 @@ fn with_no_detail_picked_only_the_place_in_full_view_covers_the_picture() {
     let mut harness = open_with(tmp.path(), move |app| {
         app.with_settings(None, settings, None)
     });
-    until(&mut harness, "the details", |h| h.state().has_all_details());
+    waits::until(&mut harness, "the details", |h| h.state().has_all_details());
     assert!(!overlay_shows(&harness));
     // Full view has no status bar, so the place shows there.
     enter_full_view(&mut harness);
@@ -5661,7 +5618,7 @@ fn open_two_focused(
     let tmp = in_order(&[("a.jpg", photo.clone()), ("b.jpg", photo)]);
     let mut harness = open_with(tmp.path(), set_up);
     wait_for_label(&mut harness, "Picture of a");
-    until(&mut harness, "the shot details", |harness| {
+    waits::until(&mut harness, "the shot details", |harness| {
         harness.state().has_all_details()
     });
     (tmp, harness)
@@ -5788,10 +5745,11 @@ fn let_late_news_pass(harness: &mut Harness<'_, App>) {
 
 /// Draws frames until the photo has loaded since it last turned or changed. Shift+Z does nothing
 /// before that.
+#[track_caller]
 fn wait_until_up_to_date(harness: &mut Harness<'_, App>) {
     // Takes in the news since the last frame, which can be a while ago.
     harness.step();
-    until(harness, "the photo as it is now", |harness| {
+    waits::until(harness, "the photo as it is now", |harness| {
         !harness.state().is_outdated()
     });
 }
@@ -6000,6 +5958,7 @@ const RIGHT: Pressed = (egui::Key::CloseBracket, egui::Modifiers::NONE);
 
 /// Waits until full view shows `split_jpeg(RED, BLUE)` upright, with these colours at its top and
 /// bottom.
+#[track_caller]
 fn wait_for_upright(harness: &mut Harness<'_, App>, top: [u8; 3], bottom: [u8; 3]) {
     let film = rgb(look::VIEW);
     let checks = [
@@ -6012,6 +5971,7 @@ fn wait_for_upright(harness: &mut Harness<'_, App>, top: [u8; 3], bottom: [u8; 3
 
 /// Waits until the current photo, a `split_jpeg` of red and blue, shows turned right in the picture and
 /// in the thumbnail, whose cell has `label`.
+#[track_caller]
 fn wait_for_both_upright(harness: &mut Harness<'_, App>, label: &str) {
     let picture = the_picture(harness).rect();
     let checks = [picture, thumbnail(harness, label)].map(|space| {
@@ -6362,12 +6322,12 @@ fn a_folder_opened_again_shows_no_burst_from_before() {
         fs::copy(single_shots.path().join(name), tmp.path().join(name)).unwrap();
     }
     harness.state_mut().open(tmp.path().to_path_buf());
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !harness.state().has_all_details() || query_picture(&harness).is_none() {
-        assert!(Instant::now() < deadline, "the folder never opened again");
-        harness.step();
+    // The last frame before the folder opened again still shows the burst.
+    harness.step();
+    waits::until(&mut harness, "the folder opened again", |harness| {
         assert_eq!(harness.query_all_by_label_contains("Burst").count(), 0);
-    }
+        harness.state().has_all_details() && query_picture(harness).is_some()
+    });
 }
 
 #[test]

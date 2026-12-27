@@ -2,7 +2,7 @@
 
 use std::fs::{self, File};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cerno_app::app::{App, MIN_SIZE};
 use cerno_core::{Crop, Mark, Photo, SavedCrop, Turn};
@@ -11,6 +11,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
 mod one_device;
+mod waits;
 
 const SAVED: &str = "Crop saved. Export applies it.";
 const REMOVED: &str = "Crop removed.";
@@ -83,17 +84,9 @@ fn open_with(folder: &Path, set_up: impl FnOnce(App) -> App + 'static) -> Harnes
     harness
 }
 
+#[track_caller]
 fn until(harness: &mut Harness<'_, App>, what: &str, there: impl Fn(&Harness<'_, App>) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !there(harness) {
-        assert!(
-            Instant::now() < deadline,
-            "{what:?} never came. The window shows: {:#?}",
-            harness.root()
-        );
-        harness.step();
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    waits::until(harness, what, |harness| there(harness));
     harness.run();
 }
 
@@ -101,6 +94,7 @@ fn shows(harness: &Harness<'_, App>, text: &str) -> bool {
     harness.query_all_by_label_contains(text).next().is_some()
 }
 
+#[track_caller]
 fn wait_for(harness: &mut Harness<'_, App>, text: &str) {
     until(harness, text, |harness| shows(harness, text));
 }

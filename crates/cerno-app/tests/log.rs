@@ -4,7 +4,6 @@
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use cerno_app::app::App;
 use cerno_app::run::Places;
@@ -16,6 +15,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use log::LevelFilter;
 
 mod one_device;
+mod waits;
 
 fn jpeg() -> Vec<u8> {
     let pixels = [200, 120, 40].repeat(160 * 120);
@@ -39,30 +39,20 @@ fn photo(folder: &Path, path: &str, mark: Option<Mark>) {
     }
 }
 
-/// Draws frames until `done`.
-fn wait(harness: &mut Harness<'_, App>, what: &str, done: impl Fn(&Harness<'_, App>) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !done(harness) {
-        assert!(Instant::now() < deadline, "{what} never came");
-        harness.step();
-        std::thread::sleep(Duration::from_millis(2));
-    }
-}
-
 /// Waits until the button labelled `label` is on and has stayed in its place, then clicks it.
+#[track_caller]
 fn click_when_still(harness: &mut Harness<'_, App>, label: &str) {
-    let mut still = 0;
-    let mut place = egui::Rect::NOTHING;
-    while still < 20 {
-        wait(harness, label, |h| {
-            h.query_by_label(label)
-                .is_some_and(|b| !b.accesskit_node().is_disabled())
-        });
-        let now = harness.get_by_label(label).rect();
-        still = if now == place { still + 1 } else { 0 };
+    let (mut place, mut still) = (egui::Rect::NOTHING, 0);
+    waits::until(harness, &format!("{label} in one place"), |h| {
+        let now = h
+            .query_by_label(label)
+            .filter(|button| !button.accesskit_node().is_disabled())
+            .map_or(egui::Rect::NOTHING, |button| button.rect());
+        let same = now != egui::Rect::NOTHING && now == place;
+        still = if same { still + 1 } else { 0 };
         place = now;
-        harness.step();
-    }
+        still == 20
+    });
     harness.get_by_label(label).click();
 }
 
@@ -104,10 +94,10 @@ fn applying_marks_logs_each_photo_and_why_one_stayed_and_debug_adds_the_times() 
                 .with_settings(None, settings, None)
                 .with_places(places)
         });
-    wait(&mut harness, "the scan", |h| !h.state().is_scanning());
+    waits::until(&mut harness, "the scan", |h| !h.state().is_scanning());
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
     click_when_still(&mut harness, "Apply 3 marks");
-    wait(&mut harness, "the message", |h| {
+    waits::until(&mut harness, "the message", |h| {
         h.query_by_label_contains("Can't apply the mark of c:")
             .is_some()
     });

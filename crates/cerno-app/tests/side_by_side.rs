@@ -2,7 +2,7 @@
 
 use std::fs::{self, File};
 use std::path::Path;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use cerno_app::app::{App, MIN_SIZE};
 use cerno_core::{Mark, Settings};
@@ -12,6 +12,7 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, Node};
 
 mod one_device;
+mod waits;
 
 type Window = Harness<'static, App>;
 
@@ -47,29 +48,15 @@ fn open(folder: &Path, settings: Settings) -> Window {
             cerno_app::look::apply(&cc.egui_ctx);
             App::new(&cc.egui_ctx, Some(folder), None).with_settings(None, settings, None)
         });
-    until(&mut harness, "the first picture", |h| {
+    waits::until(&mut harness, "the first picture", |h| {
         !h.state().is_scanning() && h.query_by_label("Picture of a").is_some()
     });
     harness
 }
 
 #[track_caller]
-fn until(harness: &mut Window, what: &str, mut there: impl FnMut(&mut Window) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !there(harness) {
-        assert!(
-            Instant::now() < deadline,
-            "{what} never showed. Window: {:#?}",
-            harness.root()
-        );
-        harness.step();
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
-#[track_caller]
 fn wait_for(harness: &mut Window, text: &str) {
-    until(harness, text, |h| {
+    waits::until(harness, text, |h| {
         h.query_all_by_label_contains(text).next().is_some()
     });
 }
@@ -85,7 +72,7 @@ fn pair(harness: &mut Window, names: [&str; 2], active: usize) {
         let active = if i == active { ", active" } else { "" };
         format!("{}{active}: {}", SIDES[i], names[i])
     });
-    until(harness, &labels.join(" and "), |h| {
+    waits::until(harness, &labels.join(" and "), |h| {
         pictures
             .iter()
             .all(|label| h.query_by_role_and_label(Role::Image, label).is_some())
@@ -96,7 +83,7 @@ fn pair(harness: &mut Window, names: [&str; 2], active: usize) {
 #[track_caller]
 fn alone(harness: &mut Window, name: &str) {
     let label = format!("Picture of {name}");
-    until(harness, &format!("{label} alone"), |h| {
+    waits::until(harness, &format!("{label} alone"), |h| {
         h.query_by_role_and_label(Role::Image, &label).is_some()
             && SIDES.iter().all(|side| caption(h, side).is_none())
             && h.query_all_by_label_contains("Picture of ").count() == 1
@@ -154,7 +141,7 @@ fn select(h: &mut Window, names: &[&str]) {
 
 fn zoomed(harness: &mut Window, percent: &str) {
     let text = format!(", zoomed to {percent}");
-    until(harness, &format!("both captions say {percent}"), |h| {
+    waits::until(harness, &format!("both captions say {percent}"), |h| {
         h.query_all_by_label_contains(&text).count() == 2
     });
 }
@@ -206,7 +193,7 @@ fn marking_changes_only_the_active_photo_and_steps_as_settings_say() {
         press(&mut h, Key::X);
         let left = if go_to_next { "c" } else { "a" };
         pair(&mut h, [left, "b"], 0);
-        until(&mut h, "a's delete mark on disk", |_| {
+        waits::until(&mut h, "a's delete mark on disk", |_| {
             marks(tmp.path(), ["a"]) == [Some(Mark::Delete)]
         });
         assert_eq!(marks(tmp.path(), ["b", "c", "d"]), [None, None, None]);
@@ -216,7 +203,7 @@ fn marking_changes_only_the_active_photo_and_steps_as_settings_say() {
         press(&mut h, Key::Num1);
         pair(&mut h, [left, if go_to_next { "d" } else { "b" }], 1);
         let moved = Some(Mark::Move("./picks".to_owned()));
-        until(&mut h, "b's move mark on disk", |_| {
+        waits::until(&mut h, "b's move mark on disk", |_| {
             marks(tmp.path(), ["b"]) == [moved.clone()]
         });
         assert_eq!(
@@ -225,7 +212,7 @@ fn marking_changes_only_the_active_photo_and_steps_as_settings_say() {
         );
         if !go_to_next {
             press(&mut h, Key::Num0);
-            until(&mut h, "b alone loses its mark", |_| {
+            waits::until(&mut h, "b alone loses its mark", |_| {
                 marks(tmp.path(), ["a", "b"]) == [Some(Mark::Delete), None]
             });
         }
@@ -395,7 +382,7 @@ fn the_captions_name_differing_shot_details_and_leave_equal_ones_unmarked() {
     ]);
     let mut h = open(tmp.path(), Settings::default());
     press(&mut h, Key::S);
-    until(&mut h, "equal shot details", |h| {
+    waits::until(&mut h, "equal shot details", |h| {
         h.state().has_all_details()
             && h.query_by_label("Left side, active: a, 1/250 s, f/5.6, ISO 400")
                 .is_some()
@@ -404,7 +391,7 @@ fn the_captions_name_differing_shot_details_and_leave_equal_ones_unmarked() {
     });
     press(&mut h, Key::Tab);
     press(&mut h, Key::D);
-    until(&mut h, "shot details that differ", |h| {
+    waits::until(&mut h, "shot details that differ", |h| {
         h.query_by_label("Left side: a, 1/250 s (differs), f/5.6 (differs), ISO 400 (differs)")
             .is_some()
             && h.query_by_label("Right side, active: c").is_some()
@@ -457,7 +444,7 @@ fn a_key_with_a_click_on_a_filter_marks_the_active_photo_and_a_deleted_one_leave
     // It's the only one that the filter shows.
     alone(&mut h, "a");
     let marked = [Some(Mark::Delete), None, None, None];
-    until(&mut h, "the mark of a", |_| {
+    waits::until(&mut h, "the mark of a", |_| {
         marks(tmp.path(), ["a", "b", "c", "d"]) == marked
     });
     h.get_by_label("Show All, 4 photos").click();
@@ -499,7 +486,7 @@ fn a_broken_photo_warns_on_its_side_and_the_other_side_still_zooms() {
     assert!(good.right() < failed.left());
     press(&mut h, Key::Z);
     wait_for(&mut h, "Left side, active: a, zoomed to 100%");
-    until(&mut h, "the broken side stays unzoomed", |h| {
+    waits::until(&mut h, "the broken side stays unzoomed", |h| {
         h.query_by_label("Right side: b").is_some()
     });
 }
@@ -549,7 +536,7 @@ fn each_side_shows_the_outline_of_its_saved_crop() {
     let mut h = open(tmp.path(), Settings::default());
     press(&mut h, Key::S);
     pair(&mut h, ["a", "b"], 0);
-    until(&mut h, "both crops", |h| {
+    waits::until(&mut h, "both crops", |h| {
         h.query_all_by_label("Saved crop").count() == 2
     });
     for name in ["a", "b"] {
@@ -590,7 +577,7 @@ fn a_jpeg_of_another_size_beside_the_other_sides_raf_goes_back_to_fit() {
     press(&mut h, Key::Z);
     zoomed(&mut h, "100%");
     fs::write(tmp.path().join("b.jpg"), solid_jpeg(2400, 800, BLUE)).unwrap();
-    until(&mut h, "both at fit", |h| {
+    waits::until(&mut h, "both at fit", |h| {
         h.query_all_by_label_contains(", zoomed to ").count() == 0
     });
 }
