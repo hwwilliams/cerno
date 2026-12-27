@@ -2673,7 +2673,9 @@ fn a_long_target_name_leaves_the_count_and_the_status_in_view() {
     for (width, keys) in [(1200.0, 3), (700.0, 3), (400.0, 1), (330.0, 1)] {
         harness.set_size(egui::vec2(width, height));
         harness.run();
-        let count = harness.get_by_label("(1 photo)").rect();
+        // A narrow top bar shows the count without its word.
+        let count = if width > 1000.0 { "(1 photo)" } else { "(1)" };
+        let count = harness.get_by_label(count).rect();
         assert!(count.right() < width, "{count:?}");
         // In the status bar, the name gives way to the counts and the mark keys.
         let shown = harness.get_all_by_label_contains("Show: 1 The best");

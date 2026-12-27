@@ -12,9 +12,9 @@ use crate::{list, look, zoom_level};
 
 impl App {
     /// S: two photos side by side, or back to one.
-    pub(super) fn compare_key(&mut self, ctx: &egui::Context) {
+    pub(super) fn compare_key(&mut self) {
         if self.compare.is_some() {
-            return self.stop_comparing(ctx);
+            return self.stop_comparing();
         }
         if self.rows.is_empty() {
             return;
@@ -34,7 +34,7 @@ impl App {
     }
 
     /// Back to the current photo alone. In full view it stays zoomed as it was.
-    pub(super) fn stop_comparing(&mut self, ctx: &egui::Context) {
+    pub(super) fn stop_comparing(&mut self) {
         let Some(compare) = self.compare.take() else {
             return;
         };
@@ -43,10 +43,10 @@ impl App {
             return;
         }
         // In full view, the way out shows at first.
-        self.moved_at = ctx.input(|i| i.time);
+        self.moved_at = self.ctx.input(|i| i.time);
         match (compare.frame, self.picture_size()) {
             (Some(frame), Some(size)) if self.full_view => {
-                let (space, ppp) = (ctx.content_rect(), ctx.pixels_per_point());
+                let (space, ppp) = (self.ctx.content_rect(), self.ctx.pixels_per_point());
                 self.zoom = self.zoom.alone(frame, size, space, ppp);
             }
             _ => self.fit(),
@@ -63,6 +63,11 @@ impl App {
     /// Where the other side's photo sits in the rows, in side by side.
     pub(super) fn other(&self) -> Option<usize> {
         self.compare.as_ref()?.other()
+    }
+
+    /// `other`, while its photo is on screen. Crop mode and border mode show the current photo alone.
+    pub(super) fn beside(&self) -> Option<usize> {
+        self.other().filter(|_| !self.is_editing())
     }
 
     /// The photo at `index` becomes current. When the other side has it, that side becomes active.
@@ -82,8 +87,7 @@ impl App {
         // Not `Sense::click_and_drag()`, which takes keyboard focus too.
         let sense = egui::Sense::CLICK | egui::Sense::DRAG;
         let sides = Side::BOTH.map(|side| ui.make_persistent_id(side.name()));
-        let [left, right] = [0, 1].map(|i| ui.interact(panes[i].whole, sides[i], sense));
-        let responses = [left, right];
+        let responses = [0, 1].map(|i| ui.interact(panes[i].whole, sides[i], sense));
         self.zoom_sides(ui, &panes, &responses);
         let Some((active, indexes)) = self.sides() else {
             return;
@@ -134,7 +138,7 @@ impl App {
             .rect_stroke(active.whole, 0.0, stroke, egui::StrokeKind::Inside);
         self.flash.show(ui, active.space);
         if let Some(compare) = &mut self.compare {
-            compare.bar_at = self.full_view.then(|| active.caption.y_range());
+            compare.bar_at = Some(active.caption.y_range());
         }
     }
 
@@ -237,8 +241,10 @@ impl App {
         let row = &self.rows[indexes[side as usize]];
         let other = &self.rows[indexes[side.across() as usize]];
         let exposure = |key| {
-            let details = self.details.get(key).cloned().unwrap_or_default();
-            list::exposure(&details, settings.shutter_unit)
+            let details = self.details.get(key);
+            details.map_or_else(Default::default, |it| {
+                list::exposure(it, settings.shutter_unit)
+            })
         };
         // Until both are read, nothing is known to differ.
         let are_read = self.details.is_done(&row.key) && self.details.is_done(&other.key);
