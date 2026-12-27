@@ -157,23 +157,29 @@ pub fn home() -> Option<&'static Path> {
 /// They hold the key and name of the target with the mark's folder, such as "2 Family", and
 /// end with the key alone. When no target has it, they hold the folder as it was saved (D-121).
 pub fn tag_texts<'a>(mark: &'a Mark, targets: &'a [MoveTarget]) -> Option<TagTexts<'a>> {
-    let Mark::Move(folder) = mark else {
-        return None;
-    };
-    Some(match target_for(targets, folder) {
-        Some((key, target)) => target_texts(key, target),
-        None => folder_texts(folder),
-    })
+    move_texts(mark, targets, target_texts)
 }
 
 /// The texts for the tag under a thumbnail, as `tag_texts` gives them. A target shows only its key
 /// (D-111).
-pub fn short_tag_texts<'a>(mark: &'a Mark, targets: &[MoveTarget]) -> Option<TagTexts<'a>> {
+pub fn short_tag_texts<'a>(mark: &'a Mark, targets: &'a [MoveTarget]) -> Option<TagTexts<'a>> {
+    move_texts(mark, targets, |key, _| {
+        Box::new(std::iter::once(key.to_string()))
+    })
+}
+
+/// What `of_target` gives for the target with a move mark's folder, or the folder's own texts when no
+/// target has it.
+fn move_texts<'a>(
+    mark: &'a Mark,
+    targets: &'a [MoveTarget],
+    of_target: impl FnOnce(usize, &'a MoveTarget) -> TagTexts<'a>,
+) -> Option<TagTexts<'a>> {
     let Mark::Move(folder) = mark else {
         return None;
     };
     Some(match target_for(targets, folder) {
-        Some((key, _)) => Box::new(std::iter::once(key.to_string())),
+        Some((key, target)) => of_target(key, target),
         None => folder_texts(folder),
     })
 }

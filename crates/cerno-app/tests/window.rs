@@ -5405,17 +5405,21 @@ fn the_overlay_has_the_mark_only_in_full_view() {
 #[test]
 fn hovering_over_a_thumbnail_names_its_move_target() {
     let tmp = in_order(&[("a.jpg", jpeg(300, 200, RED))]);
-    mark(
-        &tmp.path().join("a.jpg"),
-        cerno_core::Mark::Move("./f".into()),
-    );
     let mut settings = with_targets(&["./f"]);
     settings.targets[0].name = "Family".into();
     let mut harness = open_to_mark(tmp.path(), settings);
-    wait_for_text(&mut harness, "  ·  marked");
     let photo = thumbnail(&harness, "a  ·");
     harness.hover_at(photo.center());
+    wait_for_label(&mut harness, "a");
+    let line = harness.get_by_label("a").rect().height();
+    // The name comes while the text shows, and still fits on one line.
+    press(&mut harness, egui::Key::Num1);
     wait_for_label(&mut harness, "a  ·  1 Family");
+    let text = harness.get_by_label("a  ·  1 Family").rect();
+    assert_eq!(text.height(), line, "the name wraps");
+    let photo = harness.get_by_label_contains("a  ·  JPG only");
+    let described = photo.accesskit_node().description();
+    assert_eq!(described.as_deref(), Some("a  ·  1 Family"));
 }
 
 #[test]
@@ -5433,17 +5437,20 @@ fn the_overlay_shows_what_fits_on_a_small_picture() {
     let all = "a, JPG only, 1/250 s, f/2.8, ISO 400, 23 mm, Delete";
     wait_for_overlay(&mut harness, all);
     // A picture too narrow for the word still has the mark's colour.
-    harness.set_size(egui::vec2(270.0, 700.0));
-    harness.run();
-    let block = harness.get_by_label_contains("Shot details: ").rect();
-    let red = count_pixels(&mut harness, block, rgb(look::DELETE));
-    assert!(red > 50, "{red} red pixels");
-    // Too low for every line.
-    harness.set_size(egui::vec2(270.0, 60.0));
+    harness.set_size(egui::vec2(95.0, 700.0));
     harness.run();
     let overlay = harness.get_by_label_contains("Shot details: a, JPG only");
-    let label = overlay.accesskit_node().label().unwrap_or_default();
-    assert!(!label.contains("Delete"), "{label}");
+    let text = overlay.accesskit_node().value().unwrap_or_default();
+    assert!(!text.contains("Delete"), "{text}");
+    let block = overlay.rect();
+    let red = count_pixels(&mut harness, block, rgb(look::DELETE));
+    assert!(red > 50, "{red} red pixels");
+    // Too low for the second line, which has the mark.
+    harness.set_size(egui::vec2(270.0, 30.0));
+    harness.run();
+    let overlay = harness.get_by_label_contains("Shot details: a, JPG only");
+    let text = overlay.accesskit_node().value().unwrap_or_default();
+    assert!(!text.is_empty() && !text.contains("Delete"), "{text}");
 }
 
 #[test]

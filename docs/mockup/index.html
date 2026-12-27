@@ -113,6 +113,8 @@ body.full:not(.awake) main{cursor:none}
 .bdtx .bar .r .l{justify-content:flex-start}
 /* Outside full view, the status bar's lit key shows the mark */
 body:not(.full) #ov .mc{display:none}
+/* With no detail picked, there's nothing to shade */
+body:not(.full) #ov:not(:has(span:not(.mc):not(.pos))){display:none}
 button.chip:disabled{opacity:.35;cursor:not-allowed}
 #bdC{width:40px;height:36px;padding:2px;min-height:0;background:none;border:1px solid var(--line);border-radius:6px;cursor:pointer}
 .bdtx b{font-weight:700}

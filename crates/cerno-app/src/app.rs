@@ -3906,10 +3906,18 @@ fn photo_cell(
         look::warning_sign(ui.painter(), sign);
     }
     // The line has only the target's key, so its name is here.
-    response.on_hover_ui(|ui| {
+    let about = || {
         let target = mark.and_then(|mark| list::tag_texts(mark, &settings.targets)?.next());
         let target = target.map_or(String::new(), |target| format!("  ·  {target}"));
-        ui.label(format!("{}{target}{}", row.name, cell.edits()));
+        format!("{}{target}{}", row.name, cell.edits())
+    };
+    // `on_hover_text` would make the text for every thumbnail on every frame.
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_description(about()));
+    response.on_hover_ui(|ui| {
+        // A mark made while it shows makes it longer.
+        ui.set_max_width(ui.spacing().tooltip_width);
+        ui.label(about());
     })
 }
 
