@@ -2,6 +2,7 @@
 
 pub mod apply;
 mod bmp;
+pub mod border;
 pub mod burst;
 pub mod cache;
 pub mod capture;
@@ -50,6 +51,7 @@ pub mod xmp;
 mod zone;
 
 pub use apply::{Moved, move_photo, target_folder, trash_photo};
+pub use border::{Border, BorderLayout, BorderShape, BorderText};
 pub use burst::{Run, bursts};
 pub use cache::{Cache, DEFAULT_LIMIT};
 pub use capture::{capture_time, sort_time};
@@ -67,8 +69,8 @@ pub use settings::{
     Preset, PresetProblem, Settings, ShutterUnit, TargetProblem, full_folder,
 };
 pub use sidecar::{
-    Before, put_back, read_crop, read_mark, read_orientation, read_sidecar, sidecar_path,
-    turn_photo, write_crop, write_mark, write_mark_keeping,
+    Before, put_back, read_border, read_crop, read_mark, read_orientation, read_sidecar,
+    sidecar_path, turn_photo, write_border, write_crop, write_mark, write_mark_keeping,
 };
 pub use stream::{Scan, Scanned};
 pub use thumb::{Rgb, THUMBNAIL_SIZE, Thumbnail, Turn, make_thumbnail, orient_point};
