@@ -35,6 +35,14 @@ pub struct Placed {
     scale: f64,
 }
 
+/// The text of a border, drawn on the border's colour.
+#[derive(Debug)]
+pub struct DrawnText {
+    /// Its left and top in the photo and its border together, in pixels.
+    pub at: [u32; 2],
+    pub picture: Rgb,
+}
+
 /// A border around a photo, measured in units of which the photo's long side has 1000. So one frame fits
 /// the photo at every size.
 #[derive(Debug, Clone, PartialEq)]
@@ -101,9 +109,18 @@ impl BorderFrame {
         self.around(fit(self.full.0, self.full.1, long_side(scale)), scale)
     }
 
-    /// Where a picture of the photo goes that already has this size, such as one made for the window.
-    pub fn placed_around(&self, picture: (u32, u32)) -> Placed {
-        self.around(picture, f64::from(picture.0.max(picture.1)) / LONG)
+    /// Where the photo and its border go when both together fill this width or height, as in the window.
+    /// That can leave a pixel free, since the long side comes in whole pixels, as an export's does. So an
+    /// export of that size is the same. A small photo grows, as it does when it's shown without a border.
+    pub fn placed_within(&self, within: [u32; 2]) -> Placed {
+        let [width, height] = within.map(|side| f64::from(side.max(1)));
+        let long = self.size[0].max(self.size[1]);
+        let most = long * (width / self.size[0]).min(height / self.size[1]);
+        // A hair more, as in `long_side`.
+        let scale = (most + 1e-6).floor().max(1.0) / long;
+        let whole = f64::from(long_side(scale)) / LONG;
+        let side = |side: f64| ((side * whole).round() as u32).max(1);
+        self.around((side(self.photo[2]), side(self.photo[3])), scale)
     }
 
     /// Where a photo of this size goes, with a border that's `scale` times as large as the frame's units.
@@ -127,44 +144,47 @@ impl BorderFrame {
     /// When it's another size than `placed` says, the border is made to fit it.
     pub fn draw(&self, picture: &Rgb, placed: &Placed) -> Rgb {
         let sides = (picture.width, picture.height);
-        let Placed { size, photo, scale } = match placed.photo {
+        let placed = match placed.photo {
             [_, _, width, height] if (width, height) == sides => *placed,
             // Its short side was rounded another way, so the border keeps its size.
             [_, _, width, height] if width.max(height) == sides.0.max(sides.1) => {
                 self.around(sides, placed.scale)
             }
-            _ => self.placed_around(sides),
+            _ => self.around(sides, f64::from(sides.0.max(sides.1)) / LONG),
         };
+        let (width, height) = placed.size;
         let mut whole = Rgb {
-            width: size.0,
-            height: size.1,
-            pixels: self.colour.repeat(size.0 as usize * size.1 as usize),
+            width,
+            height,
+            pixels: self.colour.repeat(width as usize * height as usize),
         };
-        let [left, top, width, height] = photo;
-        let row = size.0 as usize * 3;
-        let rows = picture.pixels.chunks_exact(width as usize * 3);
-        for (to, from) in whole.pixels[top as usize * row..]
-            .chunks_exact_mut(row)
-            .zip(rows)
-        {
-            to[left as usize * 3..][..from.len()].copy_from_slice(from);
-        }
-
-        if let Some(text) = &self.caption {
-            let below = top + height;
-            let end = ((text.top + text.height + PADDING) * scale).ceil() as u32;
-            let part = [left, below, width, end.min(size.1).saturating_sub(below)];
-            // The text goes by the photo's place in whole pixels.
-            let origin = [
-                f64::from(left) - self.photo[0] * scale,
-                f64::from(below) - (self.photo[1] + self.photo[3]) * scale,
-            ];
-            let colours = [self.ink(), self.colour];
-            draw(
-                &mut whole, &text.runs, text.rule, colours, part, origin, scale,
-            );
+        let [left, top, ..] = placed.photo;
+        put(&mut whole, picture, [left, top]);
+        if let Some(text) = self.text(&placed) {
+            put(&mut whole, &text.picture, text.at);
         }
         whole
+    }
+
+    /// The border's text, as `placed` has it. None when it has none, or no room for any.
+    pub fn text(&self, placed: &Placed) -> Option<DrawnText> {
+        let text = self.caption.as_ref()?;
+        let Placed { size, photo, scale } = *placed;
+        let [left, top, width, height] = photo;
+        let below = top + height;
+        let end = ((text.top + text.height + PADDING) * scale).ceil() as u32;
+        let part = [left, below, width, end.min(size.1).saturating_sub(below)];
+        // The text goes by the photo's place in whole pixels.
+        let origin = [
+            f64::from(left) - self.photo[0] * scale,
+            f64::from(below) - (self.photo[1] + self.photo[3]) * scale,
+        ];
+        let colours = [self.ink(), self.colour];
+        let picture = draw(&text.runs, text.rule, colours, part, origin, scale)?;
+        Some(DrawnText {
+            at: [left, below],
+            picture,
+        })
     }
 
     /// The text's colour, which shows on the border's.
@@ -174,6 +194,15 @@ impl BorderFrame {
         } else {
             LIGHT_INK
         }
+    }
+}
+
+/// Puts `part` into `whole` with its top left corner `at` there. It has to fit.
+fn put(whole: &mut Rgb, part: &Rgb, [left, top]: [u32; 2]) {
+    let row = whole.width as usize * 3;
+    let rows = whole.pixels[top as usize * row..].chunks_exact_mut(row);
+    for (to, from) in rows.zip(part.pixels.chunks_exact(part.width as usize * 3)) {
+        to[left as usize * 3..][..from.len()].copy_from_slice(from);
     }
 }
 
@@ -496,6 +525,61 @@ pub(crate) mod tests {
                 assert!((large - small).abs() < 0.004, "{layout:?} {parts:?}");
             }
         }
+    }
+
+    #[test]
+    fn it_fills_the_window_and_is_drawn_there_as_an_export_of_that_size() {
+        for layout in BorderLayout::ALL {
+            for photo in [LANDSCAPE, PORTRAIT, CROP, (30, 20), (6000, 90)] {
+                let border = border(0.04, BorderShape::Even, layout);
+                let frame = BorderFrame::new(&border, &mockup_words(), photo);
+                for within in [[900, 500], [300, 700], [1, 1]] {
+                    let placed = frame.placed_within(within);
+                    let (width, height) = placed.size;
+                    let case = format!("{layout:?} {photo:?} {within:?}: {placed:?}");
+                    assert!(width <= within[0] && height <= within[1], "{case}");
+                    assert!(width + 1 >= within[0] || height + 1 >= within[1], "{case}");
+                    let [left, top, wide, high] = placed.photo;
+                    assert!(left + wide <= width && top + high <= height, "{case}");
+                }
+            }
+            // Also when the short side is the one that's full, and with no border at all.
+            for (photo, width) in [((6000, 4000), 0.04), ((3750, 4000), 0.0), (CROP, 0.0)] {
+                let border = border(width, BorderShape::Even, layout);
+                for words in [mockup_words(), BorderWords::default()] {
+                    let frame = BorderFrame::new(&border, &words, photo);
+                    for within in [[900, 501], [674, 741], [501, 900], [333, 1001]] {
+                        let here = frame.placed_within(within);
+                        let (width, height) = here.size;
+                        let case = format!("{layout:?} {photo:?} {within:?}: {here:?}");
+                        assert_eq!(here, frame.placed(Some(width.max(height))), "{case}");
+                        assert!(width <= within[0] && height <= within[1], "{case}");
+                        assert!(width + 1 >= within[0] || height + 1 >= within[1], "{case}");
+                    }
+                }
+            }
+            // An export that isn't bigger than the photo is the same, pixel for pixel.
+            let border = border(0.04, BorderShape::Square, layout);
+            let frame = BorderFrame::new(&border, &mockup_words(), LANDSCAPE);
+            let here = frame.placed_within([600, 900]);
+            let export = frame.placed(Some(600));
+            assert_eq!(here.size, export.size);
+            assert_eq!(here.photo, export.photo);
+            let [_, _, width, height] = here.photo;
+            let drawn = frame.draw(&red(width, height), &export);
+            let text = frame.text(&here).unwrap();
+            for y in 0..text.picture.height {
+                let from = |picture: &Rgb, x: u32, y: u32| {
+                    let at = (y as usize * picture.width as usize + x as usize) * 3;
+                    picture.pixels[at..][..width as usize * 3].to_vec()
+                };
+                let row = from(&drawn, text.at[0], text.at[1] + y);
+                assert!(row == from(&text.picture, 0, y), "{layout:?}, row {y}");
+            }
+        }
+        let bare = border(0.04, BorderShape::Even, BorderLayout::Tiers);
+        let bare = BorderFrame::new(&bare, &BorderWords::default(), LANDSCAPE);
+        assert!(bare.text(&bare.placed_within([900, 500])).is_none());
     }
 
     #[test]
