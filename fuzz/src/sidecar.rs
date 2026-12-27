@@ -1,6 +1,6 @@
-//! What the sidecar fuzz test checks: Cerno reads a mark, a turn and a crop from any text, and writes
-//! them into it so they read back the same. Every byte outside Cerno's own fields stays as it was
-//! (D-85), and a sidecar that was valid XML still is.
+//! What the sidecar fuzz test checks: Cerno reads a mark, turn, crop and border from any text, and
+//! writes them into it so they read back the same. Every byte outside Cerno's own fields stays as
+//! it was (D-85), and a sidecar that was valid XML still is.
 //!
 //! roxmltree checks the last two. It is strict about XML, so those two checks cover only text that
 //! it reads. Cerno reads only such text too, since roxmltree checks each sidecar before quick-xml
@@ -9,8 +9,8 @@
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use cerno_core::xmp::{CERNO_NS, fields, with_crop, with_mark, with_orientation};
-use cerno_core::{Crop, Fields, Mark, SavedCrop};
+use cerno_core::xmp::{CERNO_NS, fields, with_border, with_crop, with_mark, with_orientation};
+use cerno_core::{Border, BorderLayout, BorderShape, BorderText, Crop, Fields, Mark, SavedCrop};
 use roxmltree::{Document, ExpandedName, Node, ParsingOptions};
 
 const XMP_NS: &str = "http://ns.adobe.com/xap/1.0/";
@@ -37,6 +37,14 @@ const CROP_FIELDS: [&str; 6] = [
     "CropAngle",
 ];
 
+const BORDER_FIELDS: [&str; 5] = [
+    "BorderColour",
+    "BorderWidth",
+    "BorderShape",
+    "BorderLayout",
+    "BorderText",
+];
+
 /// Crops to write: one at the photo's edges, one with every decimal, and the smallest.
 const CROPS: [[f64; 4]; 3] = [
     [0.0, 0.0, 1.0, 0.5],
@@ -45,10 +53,15 @@ const CROPS: [[f64; 4]; 3] = [
 ];
 
 /// Checks Cerno's reading and editing of the sidecar text in `data`. Its first byte picks the
-/// mark, the turn and the crop to write, and the rest is the text.
+/// mark, turn and crop to write. An optional second byte picks the border to write. It occupies
+/// the UTF-8 continuation byte range, so it can't be the start of a sidecar in an older seed.
 pub fn check(data: &[u8]) {
     let Some((&pick, text)) = data.split_first() else {
         return;
+    };
+    let (border, text) = match text.split_first() {
+        Some((&pick @ 0x80..=0xbf, text)) => (picked_border(pick - 0x80), text),
+        _ => (None, text),
     };
     // Cerno refuses a sidecar that isn't UTF-8 before it reads one.
     let Ok(text) = std::str::from_utf8(text) else {
@@ -57,14 +70,45 @@ pub fn check(data: &[u8]) {
     let (mark, turn, crop) = picked(pick);
     let Ok(before) = fields(text) else {
         assert!(
-            with_mark(Some(text), mark.as_ref()).is_err() && with_crop(Some(text), crop).is_err(),
+            with_mark(Some(text), mark.as_ref()).is_err()
+                && with_crop(Some(text), crop).is_err()
+                && with_border(Some(text), border).is_err(),
             "a sidecar Cerno can't read is left alone"
         );
         return;
     };
+    if let Some(bordered) = edited(text, with_border(Some(text), border)) {
+        assert_eq!(
+            read_back(text, bordered.as_deref(), border.is_none()),
+            Fields {
+                border,
+                ..before.clone()
+            },
+            "the new border reads back, and the mark, turn and crop stay"
+        );
+        if let Some(bordered) = bordered.as_deref() {
+            assert_eq!(
+                crop_fields(bordered),
+                crop_fields(text),
+                "a border leaves the crop"
+            );
+            if border.is_none() {
+                assert!(
+                    border_fields(Some(bordered)).is_empty(),
+                    "a clear removes all border fields"
+                );
+            }
+        }
+    }
+    let border_before = border_fields(Some(text));
     let Some(marked) = edited(text, with_mark(Some(text), mark.as_ref())) else {
         return;
     };
+    assert_eq!(
+        border_fields(marked.as_deref()),
+        border_before,
+        "a mark leaves the border"
+    );
     let mut expected = Fields {
         mark: mark.clone(),
         ..before
@@ -72,7 +116,7 @@ pub fn check(data: &[u8]) {
     assert_eq!(
         read_back(text, marked.as_deref(), mark.is_none()),
         expected,
-        "the new mark reads back, and the turn and the crop stay"
+        "the new mark reads back, and the turn, crop and border stay"
     );
 
     let Some(marked) = marked else { return };
@@ -81,11 +125,16 @@ pub fn check(data: &[u8]) {
     let Some(turned) = edited(&marked, with_orientation(Some(&marked), turn)) else {
         return;
     };
+    assert_eq!(
+        border_fields(turned.as_deref()),
+        border_before,
+        "a turn leaves the border"
+    );
     expected.orientation = turn;
     assert_eq!(
         read_back(&marked, turned.as_deref(), turn.is_none()),
         expected,
-        "the new turn reads back, and the mark and the crop stay"
+        "the new turn reads back, and the mark, crop and border stay"
     );
 
     let Some(turned) = turned else { return };
@@ -98,11 +147,16 @@ pub fn check(data: &[u8]) {
     let Some(cropped) = edited(&turned, result) else {
         return;
     };
+    assert_eq!(
+        border_fields(cropped.as_deref()),
+        border_before,
+        "a crop leaves the border"
+    );
     expected.crop = crop.map(SavedCrop::Straight);
     assert_eq!(
         read_back(&turned, cropped.as_deref(), crop.is_none()),
         expected,
-        "the new crop reads back, and the mark and the turn stay"
+        "the new crop reads back, and the mark, turn and border stay"
     );
 }
 
@@ -111,6 +165,29 @@ pub fn check(data: &[u8]) {
 fn crop_fields(xml: &str) -> Option<[Option<String>; 6]> {
     let seen = Seen::read(xml)?;
     Some(CROP_FIELDS.map(|field| seen.first(CRS_NS, field)))
+}
+
+/// The bytes of each border field, including duplicates and damaged fields.
+fn border_fields(xml: Option<&str>) -> Vec<&str> {
+    let Some(seen) = xml.and_then(Seen::read) else {
+        return Vec::new();
+    };
+    let mut fields = Vec::new();
+    for description in seen.descriptions() {
+        for attr in description.attributes() {
+            if attr.namespace() == Some(CERNO_NS) && BORDER_FIELDS.contains(&attr.name()) {
+                fields.push(&seen.body[attr.range()]);
+            }
+        }
+        for child in description.children().filter(Node::is_element) {
+            let name = child.tag_name();
+            let border = name.namespace() == Some(CERNO_NS) && BORDER_FIELDS.contains(&name.name());
+            if border && holds_text(&child) {
+                fields.push(&seen.body[child.range()]);
+            }
+        }
+    }
+    fields
 }
 
 /// The result of an edit of the sidecar `text` that Cerno reads, or None when Cerno refuses it. The
@@ -148,9 +225,44 @@ fn picked(pick: u8) -> (Option<Mark>, Option<u16>, Option<Crop>) {
     (mark, turn, crop)
 }
 
+/// The border that the second byte picks, with zero clearing it.
+fn picked_border(pick: u8) -> Option<Border> {
+    let shapes = [
+        BorderShape::Even,
+        BorderShape::Square,
+        BorderShape::FourByFive,
+        BorderShape::ThreeByFour,
+    ];
+    let layouts = [
+        BorderLayout::Tiers,
+        BorderLayout::TwoColumns,
+        BorderLayout::RecipeCard,
+        BorderLayout::BottomBar,
+    ];
+    let bit = |i: u32| pick & (1 << i) != 0;
+    (pick != 0).then(|| {
+        Border::new(
+            [pick, 0, 255 - pick],
+            [0.0, 0.12, 0.04, 0.073_021][usize::from(pick / 16)],
+            shapes[usize::from(pick % 4)],
+            layouts[usize::from(pick / 4 % 4)],
+            BorderText {
+                camera: bit(0),
+                exposure: bit(1),
+                recipe_name: bit(2),
+                film: bit(3),
+                recipe_settings: bit(4),
+                date: bit(5),
+                file_name: bit(0) && bit(5),
+            },
+        )
+        .expect("the borders can be written")
+    })
+}
+
 /// What the edited sidecar reads as, after checking it against the text `before` the edit. None
 /// as the edit's result means Cerno deletes the sidecar. `clears` says the edit took a mark, a
-/// turn or a crop away.
+/// turn, crop or border away.
 fn read_back(before: &str, after: Option<&str>, clears: bool) -> Fields {
     let old = Seen::read(before);
     let Some(after) = after else {
@@ -165,7 +277,13 @@ fn read_back(before: &str, after: Option<&str>, clears: bool) -> Fields {
     let read = fields(after).expect("Cerno reads the sidecar it wrote");
     if let Some(old) = old {
         let new = Seen::read(after).expect("a sidecar that was valid XML still is");
-        let left_empty = read == Fields::default() && new.made_and_empty(&[CERNO_NS]);
+        let has_border_fields = !border_fields(Some(after)).is_empty();
+        assert!(
+            !has_border_fields || !old.flag("Created") || new.flag("Created"),
+            "Cerno keeps Created while any border field stays"
+        );
+        let left_empty =
+            read == Fields::default() && !has_border_fields && new.made_and_empty(&[CERNO_NS]);
         assert!(
             !(clears && old.flag("Created") && left_empty),
             "Cerno deletes a sidecar it made once nothing else is in it (D-88)"
@@ -200,17 +318,25 @@ fn is_cernos(ns: &str, local: &str) -> bool {
         XMP_NS => local == "Rating",
         TIFF_NS => local == "Orientation",
         CRS_NS => CROP_FIELDS.contains(&local),
-        CERNO_NS => [
-            "MoveTarget",
-            "RatingBefore",
-            "Created",
-            "AddedXmp",
-            "AddedTiff",
-            "AddedCrs",
-        ]
-        .contains(&local),
+        CERNO_NS => {
+            [
+                "MoveTarget",
+                "RatingBefore",
+                "Created",
+                "AddedXmp",
+                "AddedTiff",
+                "AddedCrs",
+            ]
+            .contains(&local)
+                || BORDER_FIELDS.contains(&local)
+        }
         _ => false,
     }
+}
+
+/// Whether a field holds nothing but text. Cerno takes no field that holds elements for its own.
+fn holds_text(field: &Node) -> bool {
+    !field.children().any(|child| child.is_element())
 }
 
 fn is_description(node: &Node) -> bool {
@@ -326,7 +452,8 @@ impl<'a> Seen<'a> {
             }
             for child in description.children().filter(Node::is_element) {
                 let name = child.tag_name();
-                if is_cernos(name.namespace().unwrap_or_default(), name.name()) {
+                let cernos = is_cernos(name.namespace().unwrap_or_default(), name.name());
+                if cernos && holds_text(&child) {
                     cuts.push(child.range());
                 }
             }
@@ -538,19 +665,32 @@ mod tests {
     }
 
     #[test]
-    fn every_mark_turn_and_crop_passes_on_each_seed() {
+    fn every_mark_turn_and_crop_passes_on_each_seed_with_or_without_a_border() {
         let straight = LIGHTROOM.replace("CropAngle=\"1.25\"", "CropAngle=\"0\"");
         assert_ne!(straight, LIGHTROOM);
-        for xml in SEEDS
-            .map(|(_, _, xml)| xml)
-            .into_iter()
-            .chain([straight.as_str()])
-        {
+        let bordered = with_border(Some(CERNOS), Some(Border::default()))
+            .unwrap()
+            .unwrap();
+        let damaged = bordered.replace("BorderLayout=\"tiers\"", "BorderLayout=\"unknown\"");
+        assert_ne!(damaged, bordered);
+        let odd = damaged.replace(
+            "/>",
+            "><cerno:BorderText><rdf:Bag/></cerno:BorderText></rdf:Description>",
+        );
+        assert_ne!(odd, damaged);
+        for xml in SEEDS.map(|(_, _, xml)| xml).into_iter().chain([
+            straight.as_str(),
+            bordered.as_str(),
+            damaged.as_str(),
+            odd.as_str(),
+        ]) {
             // Both readers take it, so every check runs.
             fields(xml).unwrap();
             without_cernos_fields(xml).unwrap();
             for pick in 0..=u8::MAX {
                 check(&[[pick].as_slice(), xml.as_bytes()].concat());
+                let picks = [pick, 0x80 | (pick / 4)];
+                check(&[picks.as_slice(), xml.as_bytes()].concat());
             }
         }
     }
