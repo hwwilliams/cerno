@@ -1,11 +1,10 @@
-//! Property test of marking, turning and undo (#231). Each case opens a folder of a few photos,
-//! some with sidecars already, and takes steps in the window: marks, undo, turns, filters, clicks,
-//! and Clear all through the Clear marks dialog. After each step, the marks, the photos shown and
-//! the current photo are those of a small model written from the docs (D-18, D-28, D-30, D-127,
-//! D-132, docs/ui.md, "Marking" and "Show"). When undo takes back a Clear all, each sidecar it
-//! changed is as it was, byte for byte (D-132). The docs don't say what a turn since does to those
-//! bytes, so the test leaves out a photo turned since. At the end, each sidecar holds the photo's
-//! mark, its turn and another app's rating (docs/xmp.md).
+//! Property test of marking, selection, turning and undo (#231). Each case opens a folder of a
+//! few photos, some with sidecars already. It tries marks, undo, turns, filters, clicks, full view
+//! and Clear all. After each step, a model from the docs gives the marks and the current, shown
+//! and selected photos (docs/ui.md, "Marking", "Show" and "Selecting photos"). Undo of a group
+//! mark or Clear all puts each sidecar back byte for byte (D-132, D-190). The byte check leaves out
+//! photos turned since. At the end, each sidecar holds its mark, its turn and another app's rating
+//! (docs/xmp.md).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -98,6 +97,9 @@ enum Step {
     ClearAndUndo,
     /// A click on the photo at this place among those shown.
     Click(usize),
+    /// Ctrl or Cmd and a click at this place among those shown.
+    Select(usize),
+    FullView,
 }
 
 #[derive(Debug, Clone)]
@@ -137,6 +139,8 @@ fn case() -> impl Strategy<Value = Case> {
         1 => Just(Step::ClearAll),
         1 => Just(Step::ClearAndUndo),
         2 => (0..NAMES.len()).prop_map(Step::Click),
+        4 => (0..NAMES.len()).prop_map(Step::Select),
+        1 => Just(Step::FullView),
     ];
     (
         prop::collection::vec(start, 1..=NAMES.len()),
@@ -157,6 +161,18 @@ enum Undo {
     Mark(usize, Option<M>),
     /// The marks that a clearing took off.
     Clearing(Vec<(usize, M)>),
+    /// The selected photos whose marks a key changed, and the marks they had before.
+    Selected(Vec<(usize, Option<M>)>),
+}
+
+impl Undo {
+    fn batch_photos(&self) -> Option<Vec<usize>> {
+        match self {
+            Self::Mark(..) => None,
+            Self::Clearing(photos) => Some(photos.iter().map(|&(p, _)| p).collect()),
+            Self::Selected(photos) => Some(photos.iter().map(|&(p, _)| p).collect()),
+        }
+    }
 }
 
 /// What the docs say the window shows, by the photos' places in `NAMES`.
@@ -171,6 +187,8 @@ struct Model {
     /// photo it goes back to (D-127).
     settled: Vec<bool>,
     current: Option<usize>,
+    selected: BTreeSet<usize>,
+    full_view: bool,
     /// The last photo that was current, which a filter that shows no photo leaves out of view.
     last: Option<usize>,
     undo: Vec<Undo>,
@@ -185,6 +203,8 @@ impl Model {
             filter: F::All,
             settled: vec![true; case.starts.len()],
             current: Some(0),
+            selected: BTreeSet::new(),
+            full_view: false,
             last: Some(0),
             undo: Vec::new(),
             go_to_next: case.go_to_next,
@@ -238,6 +258,7 @@ impl Model {
                 if filter != self.filter {
                     self.filter = filter;
                     self.settled = self.fits();
+                    self.selected.clear();
                 }
             }
             Step::ClearAll => self.clear_all(),
@@ -247,12 +268,25 @@ impl Model {
                 self.take_back();
             }
             Step::Click(i) => {
-                let shown = self.shown();
-                if !shown.is_empty() {
-                    self.current = Some(shown[i % shown.len()]);
+                if let Some(p) = self.clicked(i) {
+                    self.current = Some(p);
+                    self.selected.clear();
                 }
             }
+            Step::Select(i) => {
+                if let Some(p) = self.clicked(i)
+                    && !self.selected.remove(&p)
+                {
+                    self.selected.insert(p);
+                }
+            }
+            Step::FullView => self.full_view = !self.full_view,
         }
+    }
+
+    fn clicked(&self, i: usize) -> Option<usize> {
+        let shown = self.shown();
+        (!self.full_view && !shown.is_empty()).then(|| shown[i % shown.len()])
     }
 
     /// X marks the current photo for delete, and 1 or 2 for a move target. The key for the mark it
@@ -268,6 +302,9 @@ impl Model {
             MarkKey::Delete => Some(M::Delete),
             MarkKey::Target(i) => Some(M::Move(i)),
         };
+        if self.marks_the_selection() {
+            return self.mark_selected(new);
+        }
         let new = new.filter(|&new| self.marks[p] != Some(new));
         if new == self.marks[p] {
             return;
@@ -275,10 +312,36 @@ impl Model {
         self.undo.push(Undo::Mark(p, self.marks[p]));
         self.marks[p] = new;
         if new.is_some() && self.go_to_next {
-            let shown = self.shown();
-            let at = shown.iter().position(|&s| s == p).unwrap();
-            self.current = shown.get(at + 1).or(shown.get(at)).copied();
+            self.go_after(p);
         }
+    }
+
+    fn marks_the_selection(&self) -> bool {
+        !self.full_view && !self.selected.is_empty()
+    }
+
+    /// The key clears the mark when all the selected photos have it. Otherwise it gives the mark
+    /// to all of them. Only giving a mark can step on and drop the selection (D-190, D-191).
+    fn mark_selected(&mut self, mark: Option<M>) {
+        let group: Vec<_> = self.selected.iter().map(|&p| (p, self.marks[p])).collect();
+        let new = mark.filter(|&mark| group.iter().any(|&(_, old)| old != Some(mark)));
+        // Undo takes back only what the key changed.
+        let changed: Vec<_> = group.into_iter().filter(|&(_, old)| old != new).collect();
+        if changed.is_empty() {
+            return;
+        }
+        for &(p, _) in &changed {
+            self.marks[p] = new;
+        }
+        if new.is_some() && self.go_to_next {
+            self.go_after(*self.selected.last().unwrap());
+            self.selected.clear();
+        }
+        self.undo.push(Undo::Selected(changed));
+    }
+
+    fn go_after(&mut self, p: usize) {
+        self.current = self.shown().into_iter().find(|&next| next > p).or(Some(p));
     }
 
     /// While the filter shows no photo, each photo shows when its mark fits the filter now, so a photo
@@ -289,8 +352,8 @@ impl Model {
         }
     }
 
-    /// Takes back the last mark and goes to its photo, which stays in view (D-127). After Clear all,
-    /// it puts back every mark it took off, and the view stays on the photo it shows (D-132).
+    /// Undo shows the photos it changes. It keeps the current photo when it's one of them.
+    /// Otherwise it goes to the last one. After Clear all, the view stays put (D-132, D-190).
     fn take_back(&mut self) {
         match self.undo.pop() {
             None => {}
@@ -302,6 +365,15 @@ impl Model {
             Some(Undo::Clearing(cleared)) => {
                 for (p, m) in cleared {
                     self.marks[p] = Some(m);
+                }
+            }
+            Some(Undo::Selected(group)) => {
+                if !group.iter().any(|&(p, _)| self.current == Some(p)) {
+                    self.current = group.last().map(|&(p, _)| p);
+                }
+                for (p, before) in group {
+                    self.marks[p] = before;
+                    self.settled[p] = true;
                 }
             }
         }
@@ -426,12 +498,18 @@ fn press(app: &mut App, step: Step) -> Result<(), TestCaseError> {
         }
         // As `click_photo` does without Ctrl or Cmd.
         Step::Click(i) => {
-            if !app.rows.is_empty() {
+            if !app.full_view && !app.rows.is_empty() {
                 app.selection.clear();
                 app.current.pick(&app.rows, i % app.rows.len());
                 app.in_view = true;
             }
         }
+        Step::Select(i) => {
+            if !app.full_view && !app.rows.is_empty() {
+                app.selection.toggle(&app.rows[i % app.rows.len()].key);
+            }
+        }
+        Step::FullView => app.full_view = !app.full_view,
     }
     frame(app);
     Ok(())
@@ -443,7 +521,18 @@ fn same(app: &App, model: &Model, root: &Path) -> Result<(), TestCaseError> {
         let key = root.join(format!("{name}.jpg"));
         let want = model.marks[p].map(M::mark);
         prop_assert_eq!(app.marks.get(&key), want.as_ref(), "the mark of {}", name);
+        prop_assert_eq!(
+            app.selection.contains(&key),
+            model.selected.contains(&p),
+            "whether {} is selected",
+            name
+        );
     }
+    prop_assert_eq!(
+        app.selection.len(),
+        model.selected.len(),
+        "the selection count"
+    );
     prop_assert_eq!(
         tests::shown(app),
         model.shown_text(),
@@ -452,12 +541,12 @@ fn same(app: &App, model: &Model, root: &Path) -> Result<(), TestCaseError> {
     Ok(())
 }
 
-/// A Clear all that undo may still take back.
-struct Clearing {
+/// A batch that undo may still take back.
+struct BatchBefore {
     /// The sidecars before it, by their paths.
     was: BTreeMap<PathBuf, Vec<u8>>,
-    /// The photos it cleared.
-    cleared: Vec<usize>,
+    /// The photos it gave a mark to or cleared.
+    photos: Vec<usize>,
     /// The photos turned since.
     turned: BTreeSet<usize>,
 }
@@ -470,43 +559,48 @@ fn marks_hold(case: &Case) -> Result<(), TestCaseError> {
     let mut model = Model::new(case);
     same(&app, &model, &root)?;
     let sidecar = |p: usize| root.join(format!("{}.xmp", NAMES[p]));
-    let mut clearings: Vec<Clearing> = Vec::new();
+    let mut batches: Vec<BatchBefore> = Vec::new();
     for &step in &case.steps {
         if let (Step::Turn(_), Some(p)) = (step, model.current) {
-            for clearing in &mut clearings {
-                clearing.turned.insert(p);
+            for batch in &mut batches {
+                batch.turned.insert(p);
             }
         }
-        let was = matches!(step, Step::ClearAll).then(|| {
+        let can_batch = matches!(step, Step::ClearAll)
+            || matches!(step, Step::Key(_)) && model.marks_the_selection();
+        let was = can_batch.then(|| {
             written(&mut app);
             sidecars(&[&root])
         });
         let depth = model.undo.len();
-        let clearing_on_top = matches!(model.undo.last(), Some(Undo::Clearing(_)));
+        let batch_on_top = matches!(
+            model.undo.last(),
+            Some(Undo::Clearing(_) | Undo::Selected(_))
+        );
         press(&mut app, step)?;
         model.step(step);
         same(&app, &model, &root)
             .map_err(|e| TestCaseError::fail(format!("after {step:?}: {e}")))?;
-        if let (Some(was), Some(Undo::Clearing(cleared))) = (was, model.undo.last())
-            && model.undo.len() > depth
+        if model.undo.len() > depth
+            && let Some(was) = was
+            && let Some(photos) = model.undo.last().and_then(Undo::batch_photos)
         {
-            clearings.push(Clearing {
+            batches.push(BatchBefore {
                 was,
-                cleared: cleared.iter().map(|&(p, _)| p).collect(),
+                photos,
                 turned: BTreeSet::new(),
             });
         }
-        // Undo puts back each sidecar that a Clear all changed, byte for byte (D-132). The docs don't
-        // say what a turn since does to those bytes, so a photo turned since is left out.
-        if clearing_on_top && model.undo.len() < depth {
-            let Clearing {
+        // Undo puts back the sidecars of the batch, byte for byte, apart from photos turned since.
+        if batch_on_top && model.undo.len() < depth {
+            let BatchBefore {
                 was,
-                cleared,
+                photos,
                 turned,
-            } = clearings.pop().expect("a Clear all to take back");
+            } = batches.pop().expect("a batch to take back");
             written(&mut app);
             let now = sidecars(&[&root]);
-            for p in cleared.into_iter().filter(|p| !turned.contains(p)) {
+            for p in photos.into_iter().filter(|p| !turned.contains(p)) {
                 let path = sidecar(p);
                 prop_assert_eq!(
                     now.get(&path),
