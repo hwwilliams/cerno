@@ -87,7 +87,7 @@ pub fn typed_with_option(key: egui::Key, modifiers: egui::Modifiers) -> bool {
 pub struct HeldKeys(HashSet<(egui::Key, egui::Key)>);
 
 impl HeldKeys {
-    /// Lets go of the keys released this frame. Call it once a frame.
+    /// Takes in the keys pressed and released this frame. Call it once a frame, before any event is taken out.
     pub fn update(&mut self, input: &mut egui::InputState) {
         for event in &input.events {
             let (key, physical, pressed) = match event {
