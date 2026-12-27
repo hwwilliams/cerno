@@ -163,8 +163,9 @@ fn changed(folder: &Path) -> [String; 3] {
 
 #[track_caller]
 fn wait_changed(h: &mut Window, folder: &Path, expected: [&str; 3], case: &str) {
-    waits::until(h, &format!("{case}: {expected:?}"), |_| {
-        changed(folder) == expected
+    waits::until_equal(case, &expected, || {
+        h.step();
+        changed(folder)
     });
     // Nothing else is still on its way to a sidecar.
     #[expect(clippy::disallowed_methods, reason = "nothing may happen meanwhile")]
