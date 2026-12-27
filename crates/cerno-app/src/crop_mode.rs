@@ -346,12 +346,7 @@ impl CropMode {
             for (i, (name, _)) in KINDS.iter().enumerate() {
                 let is_lit = self.kind == Kind(i);
                 let button = egui::Button::selectable(is_lit, *name);
-                let button = if is_lit {
-                    button.fill(look::LIT)
-                } else {
-                    button
-                };
-                if ui.add(button).clicked() {
+                if ui.add(look::lit(button, is_lit)).clicked() {
                     *pressed = Some(BarButton::Kind(Kind(i)));
                 }
             }
@@ -446,13 +441,10 @@ impl Lines {
         } else {
             wrapped(&kinds) + wrapped(&actions)
         };
-        let button = ui.spacing().interact_size.y.max(
-            ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y,
-        );
         Lines {
             hint,
             one_row,
-            height: hint + rows as f32 * (LINE_GAP + button),
+            height: hint + rows as f32 * (LINE_GAP + look::button_height(ui)),
         }
     }
 }
