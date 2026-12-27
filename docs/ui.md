@@ -127,7 +127,7 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 │    shoot-a  │                                         │
 │    shoot-b  ├─────────────────────────────────────────┤
 │ Show        │ [ ][ ][■][ ][✕][ ][ ][ ]  thumbnails    │
-│ [Apply]     │ 31 32 33 34 35 36 2 Family              │
+│ [Apply]     │ 31 32 33 34 35 36 2                     │
 ├─────────────┴─────────────────────────────────────────┤
 │                    [X] Delete [1] Picks [0]  31 of 48 │
 └───────────────────────────────────────────────────────┘
@@ -140,7 +140,7 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 │ ▸ 2026      │ [ ] [ ] [ ] [■] [ ] [ ]                 │
 │  ▾ 12-14    │ 31  32  33  34  35  36                  │
 │ Show        │ [✕] [ ] [ ] [ ] [ ] [ ]                 │
-│ [Apply]     │ 37  38  39  40  2 Family                │
+│ [Apply]     │ 37  38  39  40  2                       │
 ├─────────────┤ [ ] [ ] [✕] [ ] [ ] [ ]                 │
 │   preview   │ 43  44  45  46  47  48                  │
 │  (selected) │                                         │
@@ -149,7 +149,7 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 └───────────────────────────────────────────────────────┘
 ```
 
-A line under each thumbnail holds the last four characters of the file name (D-111). It also holds a badge for a view-only file (D-180), such as "PNG", and for a photo with only a RAF or only a JPEG, and one each for a crop and a border. A photo with stars shows how many there, such as "★3" (D-187). A photo marked for a move shows the target's key and name there, such as "2 Family". When no target in Settings has the mark's folder, it shows that folder instead (D-121). A target's name too long for the line is cut at its end, after the key. A folder too long for the line shows only its end, such as "…/picks".
+A line under each thumbnail holds the last four characters of the file name (D-111). It also holds a badge for a view-only file (D-180), such as "PNG", and for a photo with only a RAF or only a JPEG, and one each for a crop and a border. A photo with stars shows how many there, such as "★3" (D-187). A photo marked for a move shows the target's key there, such as "2". Hovering over the thumbnail shows the target's name too. When no target in Settings has the mark's folder, the line shows that folder instead (D-121). A folder too long for the line shows only its end, such as "…/picks".
 
 A photo marked for delete shows dimmed, with a red dot in its corner that holds a ✕. The dot has a thin white ring. Settings can show a red cross over the whole photo instead (D-111). The cross has a thin dark edge, so it shows on a white photo too.
 
@@ -282,9 +282,10 @@ The shot details are the one place that shows the current photo's file name and 
 - The recipe name shows when the photo's settings match a film recipe saved in Settings (D-58).
 - All of the details, the file name included, have the same font, size and color (#377).
 - The shutter speed shows with its unit, such as "1/250 s" or "2.5 s". Settings can write it in two other ways (D-178).
-- The photo's mark sits at the right end of the last line, with its stars before it (D-187).
+- In full view, the photo's mark sits at the right end of the last line, such as "2 Family" or "Delete". In the browser view, the status bar's lit key shows the mark instead (D-200).
+- The photo's stars sit at the right end too, before the mark (D-187).
 - In full view, the photo's place in the view comes after the mark, such as "31 of 48" (#339). Its text is dimmer than the details, as in the status bar. Full view has no status bar, so the overlay shows the place there. It counts the photos as [the status bar does](#browser-view-grid-layout-faststone-style). It stays where it is while stepping, whether the photo has a mark or not. It gets a line of its own when it has no room beside the details.
-- The mark and the place show even when Settings has no detail picked.
+- In full view, the mark and the place show even when Settings has no detail picked.
 - The text is smaller on a narrow picture, such as the preview in the grid layout. Lines that don't fit in the picture's height are left out.
 - Clicks and drags go through it to the picture.
 

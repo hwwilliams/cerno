@@ -1667,8 +1667,9 @@ impl App {
         })
     }
 
-    /// The current photo's shot details and mark, over the bottom of its picture in `space`, unless I
-    /// has turned them off. Full view has no status bar, so its place in the view is there too.
+    /// The current photo's shot details, over the bottom of its picture in `space`, unless I has turned
+    /// them off. Full view has no status bar, so the photo's mark and its place in the view are there
+    /// too.
     fn overlay(&self, ui: &mut egui::Ui, space: egui::Rect) {
         let Some(row) = self.current_row().filter(|_| self.show_details) else {
             return;
@@ -1676,21 +1677,19 @@ impl App {
         let settings = &self.settings.in_use;
         let details = self.details.get(&row.key);
         let texts = list::overlay(row, details, settings);
-        let tag =
-            self.marks
-                .get(&row.key)
-                .map(|mark| match list::tag_texts(mark, &settings.targets) {
-                    Some(texts) => Tag {
-                        texts,
-                        fill: look::MOVE,
-                        ink: look::ON_MOVE,
-                    },
-                    None => Tag {
-                        texts: Box::new(std::iter::once("Delete".to_owned())),
-                        fill: look::DELETE,
-                        ink: look::ON_DELETE,
-                    },
-                });
+        let mark = (self.marks.get(&row.key)).filter(|_| self.full_view);
+        let tag = mark.map(|mark| match list::tag_texts(mark, &settings.targets) {
+            Some(texts) => Tag {
+                texts,
+                fill: look::MOVE,
+                ink: look::ON_MOVE,
+            },
+            None => Tag {
+                texts: Box::new(std::iter::once("Delete".to_owned())),
+                fill: look::DELETE,
+                ink: look::ON_DELETE,
+            },
+        });
         let place = (self.full_view.then(|| self.place()).flatten()).map(|text| overlay::Place {
             text,
             longest: self.longest_place(),
@@ -3842,7 +3841,7 @@ fn photo_cell(
     let line = inside.with_max_y(rect.bottom() - LINE_BELOW);
     let line = line.with_min_y(line.bottom() - ui.text_style_height(&egui::TextStyle::Small));
     let frame = inside.with_max_y(line.top() - LINE_ABOVE);
-    let tag = mark.and_then(|mark| list::tag_texts(mark, &settings.targets));
+    let tag = mark.and_then(|mark| list::short_tag_texts(mark, &settings.targets));
     photo_line(ui, line, cell, tag);
     if let Some((_, shared)) = burst {
         burst_line(ui, rect, shared);
@@ -3906,7 +3905,12 @@ fn photo_cell(
     if let Some(sign) = failed_sign {
         look::warning_sign(ui.painter(), sign);
     }
-    response.on_hover_text(format!("{}{}", row.name, cell.edits()))
+    // The line has only the target's key, so its name is here.
+    response.on_hover_ui(|ui| {
+        let target = mark.and_then(|mark| list::tag_texts(mark, &settings.targets)?.next());
+        let target = target.map_or(String::new(), |target| format!("  ·  {target}"));
+        ui.label(format!("{}{target}{}", row.name, cell.edits()));
+    })
 }
 
 /// The line under a thumbnail (D-111): the end of the photo's name, the badges of its kind, crop and border,
