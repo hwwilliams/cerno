@@ -38,3 +38,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - Cerno looks for a newer version when it starts, at most once a day. It lists what changed since yours, and installs the new version when you ask. A switch in Settings turns the check off. After an update, What's new shows the changes once more.
 - A log and crash reports, which stay on your computer.
 - Packages for Debian, Ubuntu, Fedora, openSUSE and Arch, and an AppImage for any other Linux (all x86_64). A disk image for Macs with Apple Silicon.
+
+### Fixed
+
+- Crop mode says when the crop saved in a photo's sidecar can't be read, and Remove crop deletes it.
