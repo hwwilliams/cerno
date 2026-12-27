@@ -99,9 +99,9 @@ pub fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     for (name, choices, file) in export::seeds() {
         seeds.push(("export", name, [&choices.bytes()[..], &file].concat()));
     }
-    // Each sidecar starts with the byte that picks the mark and the turn to write.
-    for (name, pick, xml) in sidecar::SEEDS {
-        seeds.push(("sidecar", name, [&[pick], xml.as_bytes()].concat()));
+    // Each sidecar starts with the bytes that pick what to write.
+    for (name, picks, xml) in sidecar::SEEDS {
+        seeds.push(("sidecar", name, [picks, xml.as_bytes()].concat()));
     }
     for (name, data) in sidecar::FOUND {
         seeds.push(("sidecar", name, data.to_vec()));

@@ -1,6 +1,6 @@
-//! Reads and edits the mark (D-16), the turn (D-105) and the crop (D-04) in an XMP sidecar's text. An
-//! edit changes only Cerno's own fields, `xmp:Rating`, `tiff:Orientation` and the crop's `crs:`
-//! fields, and leaves every other byte as it was (D-85).
+//! Reads and edits the mark (D-16), turn (D-105), crop (D-04) and border (D-56) in an XMP sidecar's
+//! text. An edit changes only Cerno's own fields, `xmp:Rating`, `tiff:Orientation` and the crop's
+//! `crs:` fields, and leaves every other byte as it was (D-85).
 
 use std::io;
 use std::ops::Range;
@@ -10,6 +10,7 @@ use quick_xml::escape::{escape, unescape};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 
+use crate::border::{Border, BorderLayout, BorderShape, BorderText};
 use crate::crop::{Crop, SavedCrop};
 
 /// The `cerno:` namespace (D-83).
@@ -39,6 +40,7 @@ pub struct Fields {
     /// The photo's EXIF orientation, from 1 to 8 (D-105).
     pub orientation: Option<u16>,
     pub crop: Option<SavedCrop>,
+    pub border: Option<Border>,
 }
 
 /// The fields Cerno reads and writes, by namespace and local name.
@@ -58,10 +60,15 @@ enum Field {
     CropRight,
     CropBottom,
     CropAngle,
+    BorderColour,
+    BorderWidth,
+    BorderShape,
+    BorderLayout,
+    BorderText,
 }
 
 impl Field {
-    const ALL: [Field; 14] = [
+    const ALL: [Field; 19] = [
         Field::Rating,
         Field::MoveTarget,
         Field::RatingBefore,
@@ -76,6 +83,11 @@ impl Field {
         Field::CropRight,
         Field::CropBottom,
         Field::CropAngle,
+        Field::BorderColour,
+        Field::BorderWidth,
+        Field::BorderShape,
+        Field::BorderLayout,
+        Field::BorderText,
     ];
 
     /// The crop's edges, in the order `Crop::edges` gives them.
@@ -84,6 +96,15 @@ impl Field {
         Field::CropTop,
         Field::CropRight,
         Field::CropBottom,
+    ];
+
+    /// The border's fields, in the order they are written.
+    const BORDER: [Field; 5] = [
+        Field::BorderColour,
+        Field::BorderWidth,
+        Field::BorderShape,
+        Field::BorderLayout,
+        Field::BorderText,
     ];
 
     fn ns(self) -> &'static str {
@@ -101,7 +122,12 @@ impl Field {
             | Field::Created
             | Field::AddedXmp
             | Field::AddedTiff
-            | Field::AddedCrs => CERNO_NS,
+            | Field::AddedCrs
+            | Field::BorderColour
+            | Field::BorderWidth
+            | Field::BorderShape
+            | Field::BorderLayout
+            | Field::BorderText => CERNO_NS,
         }
     }
 
@@ -121,6 +147,11 @@ impl Field {
             Field::CropRight => "CropRight",
             Field::CropBottom => "CropBottom",
             Field::CropAngle => "CropAngle",
+            Field::BorderColour => "BorderColour",
+            Field::BorderWidth => "BorderWidth",
+            Field::BorderShape => "BorderShape",
+            Field::BorderLayout => "BorderLayout",
+            Field::BorderText => "BorderText",
         }
     }
 
@@ -222,11 +253,28 @@ impl Doc {
         Crop::new(edges).map(SavedCrop::Straight)
     }
 
+    fn border(&self) -> Option<Border> {
+        let get = |field| self.get(field).map(str::trim);
+        let hex = get(Field::BorderColour)?.strip_prefix('#')?;
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let [_, red, green, blue] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+        Border::new(
+            [red, green, blue],
+            get(Field::BorderWidth)?.parse().ok()?,
+            BorderShape::from_name(get(Field::BorderShape)?)?,
+            BorderLayout::from_name(get(Field::BorderLayout)?)?,
+            BorderText::from_words(get(Field::BorderText)?)?,
+        )
+    }
+
     fn fields(&self) -> Fields {
         Fields {
             mark: self.mark(),
             orientation: self.orientation(),
             crop: self.crop(),
+            border: self.border(),
         }
     }
 
@@ -353,7 +401,14 @@ fn parse(xml: &str) -> io::Result<Doc> {
                 depth += 1;
                 if description.is_some_and(|d| depth == d + 1) {
                     // A property written as a child element.
-                    if let Some(field) = Field::find(&ns, local) {
+                    let field = Field::find(&ns, local).filter(|field| {
+                        // A border field that holds elements isn't one that Cerno wrote. It stays as
+                        // it is, and the rest of the sidecar is read.
+                        empty
+                            || !Field::BORDER.contains(field)
+                            || text_until_end(&mut reader.clone(), xml).is_ok()
+                    });
+                    if let Some(field) = field {
                         let (value, value_at, end) = if empty {
                             (String::new(), None, after)
                         } else {
@@ -641,19 +696,29 @@ pub fn with_crop(xml: Option<&str>, crop: Option<Crop>) -> io::Result<Option<Str
     with_change(xml, Change::Crop(crop))
 }
 
-/// What an edit changes. The mark, the turn and the crop each leave the others as they are.
+/// A sidecar's text with `border` in place of its old one, or without one, as `with_mark` does
+/// for a mark. Writing or clearing a border also replaces or removes damaged border fields.
+pub fn with_border(xml: Option<&str>, border: Option<Border>) -> io::Result<Option<String>> {
+    with_change(xml, Change::Border(border))
+}
+
+/// What an edit changes. The mark, turn, crop and border each leave the others as they are.
 #[derive(Clone, Copy)]
 enum Change<'a> {
     Mark(Option<&'a Mark>),
     Orientation(Option<u16>),
     Crop(Option<Crop>),
+    Border(Option<Border>),
 }
 
 impl Change<'_> {
     fn clears(self) -> bool {
         matches!(
             self,
-            Change::Mark(None) | Change::Orientation(None) | Change::Crop(None)
+            Change::Mark(None)
+                | Change::Orientation(None)
+                | Change::Crop(None)
+                | Change::Border(None)
         )
     }
 }
@@ -786,6 +851,25 @@ fn crop_values(doc: &Doc, crop: Option<Crop>) -> Vec<(Field, Option<String>)> {
     values
 }
 
+/// The fields a border changes, and what each holds after. None takes the field out.
+fn border_values(border: Option<Border>) -> Vec<(Field, Option<String>)> {
+    let values = match border {
+        Some(border) => {
+            let [r, g, b] = border.colour;
+            [
+                format!("#{r:02x}{g:02x}{b:02x}"),
+                border.width().to_string(),
+                border.shape.name().to_owned(),
+                border.layout.name().to_owned(),
+                border.text.to_words(),
+            ]
+            .map(Some)
+        }
+        None => Default::default(),
+    };
+    Field::BORDER.into_iter().zip(values).collect()
+}
+
 /// A flag's value: a flag that's off isn't written.
 fn flag(on: bool) -> Option<String> {
     on.then(|| "True".to_owned())
@@ -807,9 +891,15 @@ fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> String {
             after.crop = crop.map(SavedCrop::Straight);
             crop_values(doc, crop)
         }
+        Change::Border(border) => {
+            after.border = border;
+            border_values(border)
+        }
     };
-    // Cerno's own fields stay while the photo has a mark, a turn or a crop.
-    let stays = after != Fields::default();
+    // Cerno's own fields stay while the photo has a mark, a turn, a crop or a border. They also stay
+    // while it has a border that can't be read, so clearing that one can delete the sidecar.
+    let border = Field::BORDER.into_iter().any(|f| doc.get(f).is_some());
+    let stays = after != Fields::default() || border && !matches!(change, Change::Border(_));
     values.insert(0, (Field::Created, flag(created && stays)));
     if !stays {
         // Another app may have removed the mark, the turn or the crop that these were for.
@@ -1631,6 +1721,7 @@ mod tests {
             Change::Mark(_) => Change::Mark(None),
             Change::Orientation(_) => Change::Orientation(None),
             Change::Crop(_) => Change::Crop(None),
+            Change::Border(_) => Change::Border(None),
         }
     }
 
@@ -1827,11 +1918,175 @@ mod tests {
     }
 
     #[test]
-    fn a_mark_a_turn_and_a_crop_are_each_cleared_without_changing_the_others() {
+    fn a_border_reads_back_and_the_new_sidecar_goes_once_it_is_cleared() {
+        assert_eq!(with_border(None, None).unwrap(), None);
+        let default = with_border(None, Some(Border::default())).unwrap().unwrap();
+        for field in [
+            r#"cerno:Created="True""#,
+            r##"cerno:BorderColour="#ffffff""##,
+            r#"cerno:BorderWidth="0.04""#,
+            r#"cerno:BorderShape="even""#,
+            r#"cerno:BorderLayout="tiers""#,
+            r#"cerno:BorderText="camera exposure recipe film""#,
+        ] {
+            assert!(default.contains(field), "{field} in {default}");
+        }
+        let words = [
+            "camera", "exposure", "recipe", "film", "settings", "date", "file",
+        ];
+        for bits in 0u8..128 {
+            let on = |i: u32| bits & (1 << i) != 0;
+            let text = BorderText {
+                camera: on(0),
+                exposure: on(1),
+                recipe_name: on(2),
+                film: on(3),
+                recipe_settings: on(4),
+                date: on(5),
+                file_name: on(6),
+            };
+            let border = Border::new(
+                [bits, 171, 255 - bits],
+                [0.0, 0.12, 0.04, 0.059_876][usize::from(bits / 4 % 4)],
+                BorderShape::ALL[usize::from(bits % 4)],
+                BorderLayout::ALL[usize::from(bits / 4 % 4)],
+                text,
+            )
+            .unwrap();
+            let xml = with_border(Some(&default), Some(border)).unwrap().unwrap();
+            assert_eq!(fields(&xml).unwrap().border, Some(border));
+            let words = words
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, word)| on(i as u32).then_some(word))
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(
+                xml.contains(&format!("cerno:BorderText=\"{words}\"")),
+                "{xml}"
+            );
+            assert_eq!(with_border(Some(&xml), None).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn a_border_can_be_written_as_attributes_or_elements_with_white_space() {
+        let xml = wrap(
+            r##"cerno:BorderColour=" #aBCdE0 " cerno:BorderLayout=" card ""##,
+            "<cerno:BorderWidth> 2 </cerno:BorderWidth><cerno:BorderShape> 4:5 </cerno:BorderShape>\
+             <cerno:BorderText> date\tfilm\r\nfile film </cerno:BorderText>",
+        );
+        let expected = Border::new(
+            [0xab, 0xcd, 0xe0],
+            0.12,
+            BorderShape::FourByFive,
+            BorderLayout::RecipeCard,
+            BorderText {
+                date: true,
+                film: true,
+                file_name: true,
+                ..BorderText::default()
+            },
+        );
+        assert_eq!(fields(&xml).unwrap().border, expected);
+        let xml = xml.replace("> 2 <", "> -1 <");
+        assert_eq!(fields(&xml).unwrap().border.unwrap().width(), 0.0);
+    }
+
+    #[test]
+    fn a_damaged_border_stays_until_it_is_written_or_cleared() {
+        let border = Border::default();
+        let original = with_border(None, Some(border)).unwrap().unwrap();
+        let changes = [
+            Change::Mark(Some(&Mark::Delete)),
+            Change::Orientation(Some(6)),
+            Change::Crop(Some(crop([0.1, 0.2, 0.8, 0.95]))),
+        ];
+        let mut cases = [
+            ("BorderColour", "#+fffff"),
+            ("BorderColour", "#fffffg"),
+            ("BorderColour", "ffffff"),
+            ("BorderColour", "#fffffff"),
+            ("BorderWidth", "wide"),
+            ("BorderWidth", "NaN"),
+            ("BorderWidth", "inf"),
+            ("BorderShape", "round"),
+            ("BorderLayout", "top"),
+            ("BorderText", "camera lens"),
+        ]
+        .map(|(name, value)| {
+            let start = original.find(&format!("cerno:{name}=\"")).unwrap();
+            let value_at = start + "cerno:=\"".len() + name.len();
+            let end = value_at + original[value_at..].find('"').unwrap();
+            let mut xml = original.clone();
+            xml.replace_range(value_at..end, value);
+            xml
+        })
+        .to_vec();
+        for field in Field::BORDER {
+            let start = original
+                .find(&format!("\n   cerno:{}=", field.local()))
+                .unwrap();
+            let end = start + 1 + original[start + 1..].find(['\n', '/']).unwrap();
+            let mut xml = original.clone();
+            xml.replace_range(start..end, "");
+            cases.push(xml);
+        }
+        for damaged in cases {
+            assert_ne!(damaged, original);
+            assert_eq!(fields(&damaged).unwrap(), Fields::default(), "{damaged}");
+            assert_eq!(with_border(Some(&damaged), None).unwrap(), None);
+            let mut also = Some(damaged.clone());
+            let mut plain = None;
+            for change in changes {
+                also = with_change(also.as_deref(), change).unwrap();
+                plain = with_change(plain.as_deref(), change).unwrap();
+            }
+            let all = also.as_deref().unwrap();
+            let expected = fields(plain.as_deref().unwrap()).unwrap();
+            assert_eq!(fields(all).unwrap(), expected, "{all}");
+            let repaired = with_border(Some(all), Some(border)).unwrap().unwrap();
+            assert_eq!(
+                fields(&repaired).unwrap(),
+                Fields {
+                    border: Some(border),
+                    ..expected
+                }
+            );
+            for change in changes {
+                also = with_change(also.as_deref(), clear(change)).unwrap();
+            }
+            assert_eq!(also.as_deref(), Some(damaged.as_str()));
+        }
+    }
+
+    #[test]
+    fn bordering_and_clearing_gives_back_another_apps_bytes() {
+        // The last has a field with a border's name that holds elements, which can't be Cerno's.
+        let odd = wrap(
+            "",
+            "<cerno:BorderText><rdf:Bag><rdf:li>film</rdf:li></rdf:Bag></cerno:BorderText>",
+        );
+        for original in [BRIDGE, NO_XMP, &digikam("2"), &lightroom("1.25"), &odd] {
+            assert_eq!(fields(original).unwrap().border, None);
+            let border = Border::default();
+            let once = with_border(Some(original), Some(border)).unwrap().unwrap();
+            assert_eq!(fields(&once).unwrap().border, Some(border));
+            assert!(!once.contains("cerno:Created"), "{once}");
+            assert_eq!(
+                with_border(Some(&once), None).unwrap().as_deref(),
+                Some(original)
+            );
+        }
+    }
+
+    #[test]
+    fn a_mark_a_turn_a_crop_and_a_border_are_each_cleared_without_changing_the_others() {
         let changes = [
             Change::Mark(Some(&Mark::Delete)),
             Change::Orientation(Some(6)),
             Change::Crop(Some(crop([0.1, 0.05, 0.8, 0.95]))),
+            Change::Border(Some(Border::default())),
         ];
         let make = |original: Option<&str>, changes: &[Change]| {
             changes
@@ -1840,15 +2095,11 @@ mod tests {
                     with_change(xml.as_deref(), *change).unwrap()
                 })
         };
+        let orders = (0..256)
+            .map(|n| [n % 4, n / 4 % 4, n / 16 % 4, n / 64])
+            .filter(|order| (0..4).all(|i| order.contains(&i)));
         for original in [None, Some(BRIDGE), Some(NO_XMP), Some(&digikam("2"))] {
-            for order in [
-                [0, 1, 2],
-                [0, 2, 1],
-                [1, 0, 2],
-                [1, 2, 0],
-                [2, 0, 1],
-                [2, 1, 0],
-            ] {
+            for order in orders.clone() {
                 let mut xml = make(original, &changes);
                 for (gone, i) in (1..).zip(order) {
                     let before = fields(xml.as_deref().unwrap()).unwrap();
@@ -1862,8 +2113,12 @@ mod tests {
                             orientation: None,
                             ..before
                         },
-                        _ => Fields {
+                        2 => Fields {
                             crop: None,
+                            ..before
+                        },
+                        _ => Fields {
+                            border: None,
                             ..before
                         },
                     };
