@@ -40,6 +40,7 @@ Update this page in the same pull request as a change to one of these states or 
 | Any | The folder is opened again | Next number, and the trust in the cache stays as it was |
 
 - While the cache isn't trusted, a thumbnail or shot details are made from the photo's file. The cache can't tell by itself when a changed file kept its size and time.
+- What the cache kept of a changed photo is deleted before the photo is read, also when its file is missing. It can't come back after a restart then (`what_was_kept_of_a_photo_goes_even_when_its_file_is_missing`).
 - Only a read that worked makes the cache trusted again (`a_changed_photo_that_failed_once_still_goes_past_the_cache`, in both `thumbs.rs` and `details.rs`).
 
 ## Reading the folder

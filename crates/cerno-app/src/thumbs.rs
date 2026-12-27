@@ -641,6 +641,8 @@ pub(crate) mod tests {
             assert!(Instant::now() < deadline, "it never failed");
             load(&mut thumbs, &[&p]);
         }
+        let unmade = lock(&thumbs.shared).generations.is_unmade(key(&p));
+        assert!(unmade, "nothing was made from the new file");
         std::fs::write(key(&p), tall).unwrap();
         let file = std::fs::File::options().write(true).open(key(&p)).unwrap();
         file.set_modified(saved).unwrap();
