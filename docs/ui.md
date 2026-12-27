@@ -368,9 +368,11 @@ The border bar takes the same place as the crop bar. It holds (D-57):
   - **Recipe card:** like Tiers, but the recipe settings sit in a grid of label and value, two pairs to a row, with white balance on a row of its own.
   - **Bottom bar:** one bar of two lines under the photo, in the style of the Leica frames on Xiaomi phones. On the left, the camera name sits over the date and file name. On the right, after a thin line, the exposure sits over the recipe name and film. The bar never grows. The recipe settings don't fit, so their button is turned off in this layout. On a narrow photo the text shrinks until both sides fit on one line.
   - The recipe settings grid has a fixed slot for each setting. Its columns fit the longest value each slot can hold, so the grid keeps the same shape on every photo.
-- **Save** (Enter), **Cancel** (Esc) and **Remove border** (Backspace) work as they do in crop mode. With photos selected, Save gives every selected photo the same border. Settings can have Cerno go to the next photo after Save (D-191).
+- **Save** (Enter), **Cancel** (Esc) and **Remove border** (Backspace) work as they do in crop mode. With photos selected, Save gives every selected photo the same border.
 
 A new border starts from the last one saved. A photo with a border has a small square badge under its thumbnail.
+
+Settings can have Cerno go to the next photo after a border is saved (D-191).
 
 ### After a crash
 
