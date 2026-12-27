@@ -481,6 +481,11 @@ impl Picture {
         loaded.texture.is_some().then_some(loaded.full)
     }
 
+    /// The long side of the preview in the photo's RAF, by its key, when a bigger picture comes from the raw.
+    pub fn preview(&self, key: &Path) -> Option<u32> {
+        self.loaded.get(key)?.preview
+    }
+
     /// The photo's width and height at 100% and the orientation it shows in, by its key, once a picture
     /// of it has loaded. A place on the photo stays the same while these do.
     pub fn shape(&self, key: &Path) -> Option<Shape> {
