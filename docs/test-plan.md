@@ -353,9 +353,9 @@ The measured decode times behind these targets are under [Findings](product.md#f
 tools/speed.py scroll_speed export_speed
 ```
 
-It builds the speed tests from the commit where the branch left `origin/main`, and then from the checkout with its uncommitted edits. Then it runs the two in turn, five times each, and prints both medians with the lowest and highest run. Without a name it runs every test in the table. `--base` compares with another commit.
+It builds the speed tests from the commit where the branch left `origin/main`, and then from the checkout with its uncommitted edits. Then it runs the two in turn, up to five times each, and prints both medians with the lowest and highest run. A test stops early once more runs can't change its result. Without a name it runs every test in the table. `--base` compares with another commit.
 
-| Test | Time for five runs of each side |
+| Test | Time for all five runs of each side |
 |---|---|
 | `scroll_speed` | 2 minutes |
 | `thumb_speed` | 3 minutes |
