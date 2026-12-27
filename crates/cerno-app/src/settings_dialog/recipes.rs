@@ -349,7 +349,7 @@ mod tests {
         type_in(&mut harness, "Recipe 1 name", " City ");
         click(&mut harness, "Remove recipe 2");
         click_save(&mut harness);
-        assert_eq!(saved(&file), pairs(&[("City", "Acros")]));
+        assert_eq!(saved(&file), pairs(&[("City", "Acros · Toning WC0 MG0")]));
         let text = fs::read_to_string(&file).unwrap();
         assert!(text.contains("name = \"City\" # Ana's"), "{text}");
     }
@@ -381,6 +381,24 @@ mod tests {
         let (_tmp, _file, harness) = open_at(Section::Recipes, text);
         harness.get_by_label("Color +2");
         harness.get_by_label_contains("no film simulation, so it matches no photo.");
+    }
+
+    #[test]
+    fn a_photo_toned_another_way_is_saved_as_another_recipe() {
+        let text = "[[recipes]]\nname = \"Warm\"\nfilm_simulation = \"Acros\"\ntoning_warm = 3\n";
+        let (_tmp, file, mut harness) = open_at(Section::Recipes, text);
+        harness.get_by_label("Acros · Toning WC+3 MG0");
+        show_photo(&mut harness, PhotoRecipe::Read(settings(0).into()));
+        harness.get_by_label("DSCF0001: Acros · Toning WC0 MG0.");
+        type_in(&mut harness, NEW_NAME, "Plain");
+        click(&mut harness, SAVE);
+        harness.get_by_label_contains("This matches Plain.");
+        click_save(&mut harness);
+        let both = [
+            ("Warm", "Acros · Toning WC+3 MG0"),
+            ("Plain", "Acros · Toning WC0 MG0"),
+        ];
+        assert_eq!(saved(&file), pairs(&both));
     }
 
     #[test]

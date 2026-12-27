@@ -147,6 +147,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_border_leaves_the_toning_out() {
+        let toned = [
+            (0x1003, 3, &[0x500][..]),
+            (0x1049, 1, &[3]),
+            (0x104b, 1, &[238]),
+        ];
+        let toned = ShotDetails {
+            recipe: RecipeSettings::from_notes(&notes(&toned, &[])),
+            ..details()
+        };
+        assert!(
+            toned
+                .recipe
+                .as_ref()
+                .unwrap()
+                .to_string()
+                .contains("Toning")
+        );
+        let labels = |details| {
+            let settings = words(BorderText::ALL, details).settings;
+            settings
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(&toned), labels(&details()));
+    }
+
+    #[test]
     fn what_a_photo_lacks_is_left_out() {
         let bare = BorderWords::new(
             BorderText::ALL,
