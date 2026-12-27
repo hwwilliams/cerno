@@ -109,12 +109,15 @@ impl BorderFrame {
         self.around(fit(self.full.0, self.full.1, long_side(scale)), scale)
     }
 
-    /// Where the photo and its border go when both together fill this width or height, as in the window. A
-    /// small photo grows, as it does when it's shown without a border.
+    /// Where the photo and its border go when both together fill this width or height, as in the window.
+    /// That can leave a pixel free, since the long side comes in whole pixels, as an export's does. So an
+    /// export of that size is the same. A small photo grows, as it does when it's shown without a border.
     pub fn placed_within(&self, within: [u32; 2]) -> Placed {
         let [width, height] = within.map(|side| f64::from(side.max(1)));
-        let scale = (width / self.size[0]).min(height / self.size[1]);
-        // In whole pixels as `fit` has them, so an export of this size is the same.
+        let long = self.size[0].max(self.size[1]);
+        let most = long * (width / self.size[0]).min(height / self.size[1]);
+        // A hair more, as in `long_side`.
+        let scale = (most + 1e-6).floor().max(1.0) / long;
         let whole = f64::from(long_side(scale)) / LONG;
         let side = |side: f64| ((side * whole).round() as u32).max(1);
         self.around((side(self.photo[2]), side(self.photo[3])), scale)
@@ -535,9 +538,24 @@ pub(crate) mod tests {
                     let (width, height) = placed.size;
                     let case = format!("{layout:?} {photo:?} {within:?}: {placed:?}");
                     assert!(width <= within[0] && height <= within[1], "{case}");
-                    assert!(width == within[0] || height == within[1], "{case}");
+                    assert!(width + 1 >= within[0] || height + 1 >= within[1], "{case}");
                     let [left, top, wide, high] = placed.photo;
                     assert!(left + wide <= width && top + high <= height, "{case}");
+                }
+            }
+            // Also when the short side is the one that's full, and with no border at all.
+            for (photo, width) in [((6000, 4000), 0.04), ((3750, 4000), 0.0), (CROP, 0.0)] {
+                let border = border(width, BorderShape::Even, layout);
+                for words in [mockup_words(), BorderWords::default()] {
+                    let frame = BorderFrame::new(&border, &words, photo);
+                    for within in [[900, 501], [674, 741], [501, 900], [333, 1001]] {
+                        let here = frame.placed_within(within);
+                        let (width, height) = here.size;
+                        let case = format!("{layout:?} {photo:?} {within:?}: {here:?}");
+                        assert_eq!(here, frame.placed(Some(width.max(height))), "{case}");
+                        assert!(width <= within[0] && height <= within[1], "{case}");
+                        assert!(width + 1 >= within[0] || height + 1 >= within[1], "{case}");
+                    }
                 }
             }
             // An export that isn't bigger than the photo is the same, pixel for pixel.
@@ -546,7 +564,7 @@ pub(crate) mod tests {
             let here = frame.placed_within([600, 900]);
             let export = frame.placed(Some(600));
             assert_eq!(here.size, export.size);
-            assert_eq!(here.photo[..3], export.photo[..3]);
+            assert_eq!(here.photo, export.photo);
             let [_, _, width, height] = here.photo;
             let drawn = frame.draw(&red(width, height), &export);
             let text = frame.text(&here).unwrap();
