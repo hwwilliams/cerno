@@ -49,42 +49,30 @@ fn shoot() -> tempfile::TempDir {
     folder
 }
 
+/// How many of the cells in view have their thumbnail, and how many cells are in view.
 fn thumbnail_coverage(harness: &Harness<'_, App>) -> (usize, usize) {
-    let shapes = &harness.output().shapes;
-    // The photo names use the grid's clip rectangle. AccessKit includes a row past it.
-    let viewport = shapes
+    let cells = harness.get_all_by_label_contains("  ·  JPG only");
+    let cells: Vec<_> = cells.map(|cell| cell.rect()).collect();
+    let thumbnails = harness.output().shapes.iter().filter_map(|paint| {
+        let egui::Shape::Mesh(mesh) = &paint.shape else {
+            return None;
+        };
+        let bounds = mesh.calc_bounds();
+        let is_picture = mesh.texture_id != egui::TextureId::default();
+        let is_in_a_cell = cells.iter().any(|cell| cell.contains_rect(bounds));
+        (is_picture && is_in_a_cell).then_some((bounds, paint.clip_rect))
+    });
+    let thumbnails: Vec<_> = thumbnails.collect();
+    // A thumbnail is cut off at the grid's edge. AccessKit includes a row past it.
+    let (_, grid) = thumbnails.first().expect("the last frame shows thumbnails");
+    let visible: Vec<_> = cells
         .iter()
-        .find(|paint| {
-            let egui::Shape::Text(text) = &paint.shape else {
-                return false;
-            };
-            let name = text.galley.text();
-            name.starts_with("frame-") && name.len() == "frame-0000".len()
-        })
-        .expect("the last frame shows grid photo names")
-        .clip_rect;
-    let thumbnails: Vec<_> = shapes
-        .iter()
-        .filter_map(|paint| match &paint.shape {
-            egui::Shape::Mesh(mesh)
-                if paint.clip_rect == viewport && mesh.texture_id != egui::TextureId::default() =>
-            {
-                Some(mesh.calc_bounds())
-            }
-            _ => None,
-        })
+        .filter(|cell| cell.intersect(*grid).is_positive())
         .collect();
-    let mut visible = 0;
-    let mut loaded = 0;
-    for cell in harness.get_all_by_label_contains("  ·  JPG only") {
-        let rect = cell.rect();
-        if rect.intersect(viewport).is_positive() {
-            visible += 1;
-            loaded += usize::from(thumbnails.iter().any(|thumb| rect.contains_rect(*thumb)));
-        }
-    }
-    assert!(visible > 0, "the last frame has no visible grid cells");
-    (loaded, visible)
+    let has_thumbnail =
+        |cell: &&&egui::Rect| thumbnails.iter().any(|(b, _)| cell.contains_rect(*b));
+    let loaded = visible.iter().filter(has_thumbnail).count();
+    (loaded, visible.len())
 }
 
 #[test]
