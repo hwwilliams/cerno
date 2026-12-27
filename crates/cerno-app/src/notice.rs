@@ -76,6 +76,13 @@ impl Notice {
         self.add(text, true);
     }
 
+    /// Warns of `text` in place of `last`, an earlier warning about the same thing, and keeps it there.
+    pub fn warn_again(&mut self, last: &mut String, text: String) {
+        self.withdraw(last);
+        self.warn(&text);
+        *last = text;
+    }
+
     /// The messages shown now, oldest first.
     #[cfg(test)]
     pub(crate) fn texts(&self) -> impl Iterator<Item = &str> {
@@ -269,6 +276,17 @@ mod tests {
         wait(&mut harness, 2.0);
         assert!(harness.query_by_label("First").is_none());
         harness.get_by_label("Second");
+    }
+
+    #[test]
+    fn a_warning_about_the_same_thing_takes_the_place_of_its_last_one() {
+        let mut notice = Notice::default();
+        let mut last = String::new();
+        notice.warn_again(&mut last, "Tries again".to_owned());
+        notice.warn("Another");
+        notice.warn_again(&mut last, "Stopped".to_owned());
+        assert_eq!(notice.texts().collect::<Vec<_>>(), ["Another", "Stopped"]);
+        assert_eq!(last, "Stopped");
     }
 
     #[test]
