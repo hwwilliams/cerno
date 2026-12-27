@@ -68,6 +68,17 @@ pub enum Shown<'a> {
     Failed,
 }
 
+impl Shown<'_> {
+    /// What a screen reader says for the picture of the photo called `name`.
+    pub fn label(&self, name: &str) -> String {
+        match self {
+            Shown::Ready(_) => format!("Picture of {name}"),
+            Shown::Loading => format!("Loading the picture of {name}"),
+            Shown::Failed => format!("Can't show {name}"),
+        }
+    }
+}
+
 struct Shared {
     slot: Mutex<Slot>,
     wake: Condvar,

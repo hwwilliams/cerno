@@ -21,6 +21,7 @@ use crate::border_preview;
 use crate::browse::{self, Current, Layout, Move};
 use crate::bursts::{Bursts, Line, Place};
 use crate::clear_dialog::ClearDialog;
+use crate::compare::Compare;
 use crate::copy_image::CopyImage;
 use crate::crash_warning::CrashWarning;
 use crate::crop;
@@ -141,6 +142,10 @@ const FILTER_MAX: f32 = 200.0;
 /// The least width of a text that gives way to others in a bar, which shows that it's cut short.
 const CUT_MIN: f32 = 16.0;
 
+/// Where the top bar has less room than this for the path and the filter, the number of photos shows without
+/// its word.
+const COUNT_WORD_MIN: f32 = 200.0;
+
 /// How high the button in the middle of a window with no folder is, and the space at each end of its
 /// name.
 const START_HEIGHT: f32 = 40.0;
@@ -168,6 +173,9 @@ const AROUND_KEYS: f32 = 8.0;
 /// How long full view's "Exit full view" button and the pointer stay after the mouse last moved
 /// (D-62).
 const HIDE_AFTER: f64 = 2.0;
+
+/// About how long the dashes are in the outline of the other side's photo, in side by side.
+const DASH: f32 = 6.0;
 
 /// Shown in place of the photos of a folder that was there before.
 const FOLDER_GONE: &str = "This folder isn't there any more.";
@@ -201,6 +209,10 @@ enum Act {
     Deselect,
     /// H: the clipped highlights in red, or as they are.
     Clipped,
+    /// S: two photos side by side, or back to one.
+    Compare,
+    /// Tab, in side by side: the other side becomes active.
+    Side,
     /// I: the shot details over the picture, or none.
     Details,
     /// F: the square on the focus point, or none.
@@ -275,8 +287,11 @@ pub struct App {
     /// How full view's picture is zoomed. It stays as photos change, so they compare at the
     /// same zoom.
     zoom: Zoom,
-    /// The current photo's key, and its shape when its picture last loaded.
-    seen_shape: Option<(PathBuf, picture::Shape)>,
+    /// The keys of the photos on screen, and the shape of each when its picture last loaded.
+    seen_shapes: Vec<(PathBuf, picture::Shape)>,
+    /// Side by side, while it's on (D-26). It stays under crop mode and border mode, which show the active
+    /// side's photo alone.
+    compare: Option<Compare>,
     /// Z was pressed at fit, for full view to zoom about the mouse once it's laid out.
     zoom_key: bool,
     /// Crop mode is on, for the current photo (D-25). The picture zooms as in full view, also in the
@@ -459,7 +474,8 @@ impl App {
             in_view: true,
             full_view: false,
             zoom: Zoom::default(),
-            seen_shape: None,
+            seen_shapes: Vec::new(),
+            compare: None,
             zoom_key: false,
             crop_mode: None,
             border_mode: None,
@@ -861,6 +877,8 @@ impl App {
             let old = self.current.key().map(Path::to_path_buf);
             let same = self.current.rebuilt(&self.rows, &rows);
             self.selection.rebuilt(&self.rows, &rows);
+            let compare = self.compare.as_mut();
+            let has_other = compare.map(|compare| compare.rebuilt(&self.rows, &rows));
             self.rows = rows;
             // A photo that got or lost its JPEG has another key. It's still zoomed as it was, and is
             // still the one last viewed.
@@ -868,15 +886,24 @@ impl App {
                 && same
                 && old != key
             {
-                if let Some((seen, _)) = &mut self.seen_shape
-                    && *seen == old
-                {
-                    *seen = key.to_path_buf();
+                for (seen, _) in &mut self.seen_shapes {
+                    if *seen == old {
+                        *seen = key.to_path_buf();
+                    }
                 }
                 if let Some(folder) = &self.selected
                     && self.last_photos.get(folder) == Some(&old)
                 {
                     self.last_photos.set(folder, key);
+                }
+            }
+            // When one side's photo has gone, the other one shows alone.
+            if let Some(has_other) = has_other {
+                if let Some(other) = self.other().filter(|_| has_other && !same) {
+                    self.current.pick(&self.rows, other);
+                }
+                if !has_other || !same || self.other() == self.current.index() {
+                    self.stop_comparing(&self.ctx.clone());
                 }
             }
             // The photo may have come into the rows only now, or moved as the scan sorts them. The
@@ -905,6 +932,8 @@ impl App {
         if *self.show.filter() == filter {
             return;
         }
+        // Ended at once, so a key pressed in this frame doesn't mark the photo that takes a side.
+        self.stop_comparing(&self.ctx.clone());
         self.show.pick(filter);
         self.selection.clear();
         self.current.start_over();
@@ -940,6 +969,7 @@ impl App {
     /// Shows `folder` from the photo last viewed in it (D-104), once its rows are built. No photo
     /// stays selected.
     fn show_folder(&mut self, folder: PathBuf) {
+        self.stop_comparing(&self.ctx.clone());
         // Gone at once, so a key pressed in this frame doesn't pick one of the last folder's photos.
         self.rows.clear();
         self.selection.clear();
@@ -1061,8 +1091,13 @@ impl App {
                 ui.set_min_width(room);
                 self.path(ui);
             });
-            let editing = self.editing();
-            clicked = tools::show(ui, spacing, self.layout, self.scan.is_some(), editing);
+            let state = tools::State {
+                layout: self.layout,
+                has_folder: self.scan.is_some(),
+                editing: self.editing(),
+                comparing: self.compare.is_some(),
+            };
+            clicked = tools::show(ui, spacing, state);
         });
         if clicked.is_some() {
             // Enter pressed the button, so it isn't for the view too.
@@ -1075,6 +1110,7 @@ impl App {
                 self.opened_at = ui.input(|i| i.time);
                 Act::FullView
             }
+            Some(Tool::Compare) => Act::Compare,
             Some(Tool::Crop) => Act::Crop,
             Some(Tool::Border) => Act::Border,
             Some(Tool::Export) => Act::Open(Dialog::Export),
@@ -1111,7 +1147,10 @@ impl App {
         // The filter's name keeps its width, and the folder's text gets the rest. In a very narrow
         // window, the name is cut short too, and the count always shows.
         let gap = ui.spacing().item_spacing.x;
-        let count = format!("({})", list::photos(self.rows.len()));
+        let count = match ui.available_width() < COUNT_WORD_MIN {
+            true => format!("({})", self.rows.len()),
+            false => format!("({})", list::photos(self.rows.len())),
+        };
         let count = one_line(ui, count, f32::INFINITY);
         let room = ui.available_width() - count.size().x - CUT_MIN - 2.0 * gap;
         let name = self.filter_name(ui, room);
@@ -1346,7 +1385,7 @@ impl App {
             // To the panel's edges, past its margin.
             let around = ui.clip_rect().with_min_y(above.bottom());
             ui.painter().rect_filled(around, 0.0, look::VIEW);
-            self.picture(ui, preview);
+            self.pictures(ui, preview);
         }
     }
 
@@ -1513,7 +1552,7 @@ impl App {
         let strip = space.with_min_y((space.bottom() - strip_height).max(space.top()));
         let picture =
             space.with_max_y((strip.top() - ui.spacing().item_spacing.y).max(space.top()));
-        self.picture(ui, picture);
+        self.pictures(ui, picture);
         // To the panel's edges, past its margin.
         let film = ui.clip_rect().with_min_y(picture.bottom());
         ui.painter().rect_filled(film, 0.0, look::FILM);
@@ -1542,6 +1581,15 @@ impl App {
         }
     }
 
+    /// The browser view's picture in `rect`, or both in side by side.
+    fn pictures(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        if self.compare.is_some() {
+            self.compare_view(ui, rect);
+        } else {
+            self.picture(ui, rect);
+        }
+    }
+
     /// The current photo's picture, fit to `rect`. The thumbnail stands in while it loads. It never
     /// shows clipped highlights: it's shrunk and compressed again, so it clips in other places.
     fn picture(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
@@ -1551,16 +1599,13 @@ impl App {
             return;
         }
         self.want_near(rect, ui.ctx().pixels_per_point());
-        let Some(row) = self.current.index().and_then(|i| self.rows.get(i)) else {
+        let Some((index, row)) = (self.current.index()).and_then(|i| Some((i, self.rows.get(i)?)))
+        else {
             return;
         };
         let shown = picture_of(&self.picture, self.changing(), &row.key, &row.photo);
         self.drawn = (!matches!(shown, Shown::Loading)).then(|| row.key.clone());
-        let label = match shown {
-            Shown::Ready(_) => format!("Picture of {}", row.name),
-            Shown::Loading => format!("Loading the picture of {}", row.name),
-            Shown::Failed => format!("Can't show {}", row.name),
-        };
+        let label = shown.label(&row.name);
         // Not `Sense::click()`, which takes keyboard focus too.
         let response = ui.allocate_rect(rect, egui::Sense::CLICK);
         self.menu.open_on(&response, &row.photo);
@@ -1571,7 +1616,7 @@ impl App {
                 let fitted = Zoom::default().rect(texture.resolution_vec2(), rect, ppp);
                 texture.paint(ui.painter(), fitted, self.show_clipped);
                 self.crop_outline(ui, rect, fitted);
-                self.focus_square(ui, rect, fitted);
+                self.focus_square(ui, index, rect, fitted);
             }
             Shown::Loading => {
                 if let Thumb::Ready(texture) = self.thumbs.get(&row.key) {
@@ -1584,10 +1629,10 @@ impl App {
         self.flash.show(ui, rect);
     }
 
-    /// Where the camera focused on the current photo, as parts of the width and height of its picture.
+    /// Where the camera focused on the photo at `index`, as parts of the width and height of its picture.
     /// None until both its details and its picture have loaded, and when there's no focus point.
-    fn focus_point(&self) -> Option<egui::Vec2> {
-        let key = &self.current_row()?.key;
+    fn focus_point(&self, index: usize) -> Option<egui::Vec2> {
+        let key = &self.rows.get(index)?.key;
         let stored = self.details.get(key)?.focus?;
         let upright = orient_point(stored, self.picture.orientation(key)?);
         Some(upright.map(|part| part as f32).into())
@@ -1615,7 +1660,11 @@ impl App {
     /// The size of the current photo at 100%, or until that's known, of its loaded picture. None when
     /// there's no picture to zoom.
     fn picture_size(&self) -> Option<egui::Vec2> {
-        let key = &self.current_row()?.key;
+        self.size_of(&self.current_row()?.key)
+    }
+
+    /// The same, for the photo with this `key`.
+    fn size_of(&self, key: &Path) -> Option<egui::Vec2> {
         if let Some((w, h)) = self.picture.full(key) {
             return Some(egui::vec2(w as f32, h as f32));
         }
@@ -1625,10 +1674,16 @@ impl App {
         }
     }
 
-    /// Whether full view or crop mode is zoomed, or will be once it's laid out. A photo with no size
-    /// stays as it is.
+    /// Whether the picture is zoomed, or will be once it's laid out. A photo with no size stays as it is.
     fn zoomed(&self) -> bool {
-        !self.zoom.is_fit() || self.zoom_key && self.picture_size().is_some()
+        !self.zoom.is_fit() || self.zoom_key && self.can_zoom()
+    }
+
+    /// Whether there's a picture to zoom, on either side in side by side.
+    fn can_zoom(&self) -> bool {
+        let other = self.other().and_then(|i| self.rows.get(i));
+        let other = other.filter(|_| !self.is_editing());
+        self.picture_size().is_some() || other.is_some_and(|row| self.size_of(&row.key).is_some())
     }
 
     /// Back to fit.
@@ -1637,10 +1692,16 @@ impl App {
         self.zoom_key = false;
     }
 
-    /// A small square where the camera focused, on the current photo's picture, unless it's turned off
-    /// (D-98). The picture is drawn in `picture`, and shows in `space`.
-    fn focus_square(&self, ui: &mut egui::Ui, space: egui::Rect, picture: egui::Rect) {
-        if let Some(at) = self.focus_point().filter(|_| self.show_focus) {
+    /// A small square where the camera focused, on the picture of the photo at `index`, unless it's turned
+    /// off (D-98). The picture is drawn in `picture`, and shows in `space`.
+    fn focus_square(
+        &self,
+        ui: &mut egui::Ui,
+        index: usize,
+        space: egui::Rect,
+        picture: egui::Rect,
+    ) {
+        if let Some(at) = self.focus_point(index).filter(|_| self.show_focus) {
             focus::show(ui, space, picture.lerp_inside(at));
         }
     }
@@ -1722,7 +1783,15 @@ impl App {
             return;
         }
         let space = ui.max_rect();
-        let Some(row) = self.current_row() else {
+        if self.compare.is_some() {
+            self.compare_view(ui, space);
+            // No button to leave with, since it would cover a photo (D-113).
+            self.exit_hovered = false;
+            self.fade_with_pointer(ui, space);
+            return;
+        }
+        let Some((index, row)) = (self.current.index()).and_then(|i| Some((i, self.rows.get(i)?)))
+        else {
             let text = if self.is_folder_gone() {
                 FOLDER_GONE.to_owned()
             } else {
@@ -1754,8 +1823,8 @@ impl App {
         let across = response
             .interact_pointer_pos()
             .map(|at| (at.x - space.left()) / space.width());
-        let double_click = ui.options(|o| o.input_options.max_double_click_delay);
-        let clickable = self.zoom.is_fit() && ui.input(|i| i.time) - self.opened_at >= double_click;
+        let since = ui.input(|i| i.time) - self.opened_at;
+        let clickable = self.zoom.is_fit() && since >= double_click_delay(ui);
         if response.clicked() && clickable {
             let step = match across {
                 Some(x) if x < 0.25 => Some(Move::Previous),
@@ -1763,7 +1832,7 @@ impl App {
                 _ => None,
             };
             if let Some(step) = step {
-                self.current.go(&self.rows, step, 1, None);
+                self.current.go(&self.rows, step, 1, self.other());
                 ui.ctx().request_discard("a click stepped to another photo");
                 return;
             }
@@ -1783,11 +1852,7 @@ impl App {
         }
         let shown = picture_of(&self.picture, self.changing(), &key, &photo);
         self.drawn = (!room || !matches!(shown, Shown::Loading)).then(|| key.clone());
-        let label = match shown {
-            Shown::Ready(_) => format!("Picture of {name}"),
-            Shown::Loading => format!("Loading the picture of {name}"),
-            Shown::Failed => format!("Can't show {name}"),
-        };
+        let label = shown.label(&name);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
         // While the picture loads, the thumbnail shows at fit.
         let zoomed_to = (self.zoom.scale()).filter(|_| matches!(shown, Shown::Ready(_)));
@@ -1796,7 +1861,7 @@ impl App {
             Shown::Ready(texture) => {
                 texture.paint(&painter, rect, self.show_clipped);
                 self.crop_outline(ui, space, rect);
-                self.focus_square(ui, space, rect);
+                self.focus_square(ui, index, space, rect);
             }
             Shown::Loading => {
                 self.stand_in(ui, &key, &photo, rect);
@@ -1842,26 +1907,10 @@ impl App {
         if zoom_key {
             self.zoom.toggle(size, space, ppp, pointer);
         }
-        if response.hovered() {
-            // A pinch gives its own factor, as does scrolling with Ctrl or Cmd held (D-122).
-            let (scroll, mut factor, source) =
-                ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.scroll_source()));
-            if let Some(egui::MouseWheelSource::Trackpad | egui::MouseWheelSource::Momentum) =
-                source
-            {
-                // Two fingers moved across a Mac's trackpad, and the glide after them, move
-                // the photo. A Magic Mouse gives the same. Only macOS tells them from a wheel.
-                self.zoom.pan(scroll, size, space, ppp);
-            } else {
-                // A notch of a wheel, about 50 points, zooms by about a fifth.
-                factor *= 2f32.powf(scroll.y / 200.0);
-            }
-            if factor != 1.0 {
-                self.zoom.scroll(factor, size, space, ppp, pointer);
-            }
-        }
-        if buttons.iter().any(|&button| response.dragged_by(button)) && !self.zoom.is_fit() {
-            self.zoom.pan(response.drag_delta(), size, space, ppp);
+        let hand = hand_on(ui, response, buttons);
+        self.zoom.pan(hand.pan, size, space, ppp);
+        if hand.zoom != 1.0 {
+            self.zoom.scroll(hand.zoom, size, space, ppp, pointer);
         }
         Some(size)
     }
@@ -2259,8 +2308,8 @@ impl App {
     }
 
     /// Asks for the picture of the current photo, shown in `space`, and of those that may show
-    /// next. In full view, the one on each side loads at the same zoom as the current photo. The
-    /// others load at fit (D-107).
+    /// next. When it's zoomed, the one on each side loads at the same zoom. The others load at fit (D-107).
+    /// In side by side, the other side's photo comes right after the current one.
     fn want_near(&mut self, space: egui::Rect, ppp: f32) {
         self.want_near_with(space, ppp, None);
     }
@@ -2277,21 +2326,39 @@ impl App {
             within: [u32::MAX; 2],
             scale: scale.min(1.0),
         };
-        let zoomed = self.zoom.scale().map_or(fit, at_scale);
-        let current = scale.map_or(zoomed, at_scale);
-        let near = self.current.near(self.rows.len(), None).map(|(i, steps)| {
-            let Row { key, photo, .. } = &self.rows[i];
-            let size = match steps {
-                // The current photo loads at fit first, since that shows soonest.
-                0 if self.picture.full(key).is_none() => fit,
-                0 => current,
-                1 => zoomed,
+        let other = self.other();
+        // Crop mode and border mode show only the current photo. The other one stays loaded for afterwards.
+        let beside = other.filter(|_| !self.is_editing());
+        let zoomed = |key| {
+            // Side by side, a photo that fits larger than the zoom shows at fit.
+            let size = beside.and_then(|_| self.size_of(key));
+            let scale = size.map_or(self.zoom.scale(), |size| {
+                self.zoom.scale_in(size, space, ppp)
+            });
+            scale.map_or(fit, at_scale)
+        };
+        let near = self.current.near(self.rows.len(), other);
+        let mut near: Vec<_> = near
+            .map(|(i, steps)| {
+                let Row { key, photo, .. } = &self.rows[i];
+                let size = match steps {
+                    // The current photo loads at fit first, since that shows soonest.
+                    0 if self.picture.full(key).is_none() => fit,
+                    0 => scale.map_or_else(|| zoomed(key), at_scale),
+                    1 => zoomed(key),
+                    _ => fit,
+                };
+                Wanted { key, photo, size }
+            })
+            .collect();
+        if let Some(Row { key, photo, .. }) = other.and_then(|i| self.rows.get(i)) {
+            let size = match beside {
+                Some(_) if self.picture.full(key).is_some() => zoomed(key),
                 _ => fit,
             };
-            Wanted { key, photo, size }
-        });
-        let near: Vec<_> = near.collect();
-        self.picture.want(&near, 1);
+            near.insert(near.len().min(1), Wanted { key, photo, size });
+        }
+        self.picture.want(&near, 1 + usize::from(beside.is_some()));
     }
 
     /// Back to the browser view, which scrolls to the photo full view was on.
@@ -2306,6 +2373,26 @@ impl App {
     /// pointer two seconds after the mouse last moved, and stays while the pointer is on it
     /// (D-62). Gives whether it was clicked.
     fn exit_button(&mut self, ui: &mut egui::Ui, space: egui::Rect) -> bool {
+        let opacity = self.fade_with_pointer(ui, space);
+        self.exit_hovered = false;
+        if opacity <= 0.0 {
+            return false;
+        }
+        let corner =
+            egui::Rect::from_min_size(space.min, egui::vec2(space.width(), 40.0)).shrink(8.0);
+        let button = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(corner), |ui| {
+                ui.set_opacity(opacity);
+                ui.button("Exit full view")
+            })
+            .inner;
+        self.exit_hovered = button.hovered();
+        button.clicked()
+    }
+
+    /// Hides the pointer over full view's `space` two seconds after the mouse last moved (D-62). Gives how
+    /// much of the button that goes with it shows, from 0 to 1.
+    fn fade_with_pointer(&mut self, ui: &egui::Ui, space: egui::Rect) -> f32 {
         let now = ui.input(|i| i.time);
         // A move counts by its event: the pointer's delta stays zero for the first move after
         // the pointer comes into the window, since there is no earlier position.
@@ -2321,7 +2408,6 @@ impl App {
         if moved || self.exit_hovered {
             self.moved_at = now;
         }
-        self.exit_hovered = false;
         let shown = now - self.moved_at < HIDE_AFTER;
         let opacity =
             ui.ctx()
@@ -2334,23 +2420,12 @@ impl App {
             if !self.dialog_open() && !under {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::None);
             }
-            return false;
-        }
-        let corner =
-            egui::Rect::from_min_size(space.min, egui::vec2(space.width(), 40.0)).shrink(8.0);
-        let button = ui
-            .scope_builder(egui::UiBuilder::new().max_rect(corner), |ui| {
-                ui.set_opacity(opacity);
-                ui.button("Exit full view")
-            })
-            .inner;
-        self.exit_hovered = button.hovered();
-        if !self.exit_hovered && shown {
+        } else if !self.exit_hovered && shown {
             // Wakes to hide them, if nothing else does first.
             ui.ctx()
                 .request_repaint_after_secs((HIDE_AFTER - (now - self.moved_at)) as f32);
         }
-        button.clicked()
+        opacity
     }
 
     /// The strip of thumbnails, one for each photo in view. Only those on screen are drawn and
@@ -2363,6 +2438,7 @@ impl App {
         let reveal = std::mem::take(&mut self.reveal);
         let jump = std::mem::take(&mut self.jump);
         let mut picked = None;
+        let (current, other) = (self.current.index(), self.other());
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
         let changing = Changing {
             scan: self.scan.as_ref(),
@@ -2370,7 +2446,6 @@ impl App {
         };
         let bursts = &self.bursts;
         let settings = &self.settings.in_use;
-        let current = self.current.index();
         let selection = &self.selection;
         let in_view = &mut self.in_view;
         // The mouse wheel scrolls the strip sideways, without Shift.
@@ -2413,6 +2488,7 @@ impl App {
                     bordered: marks.border(&row.key).is_some(),
                     burst: bursts.shown(rows, i),
                     on: current == Some(i),
+                    beside: other == Some(i),
                     selected: selection.contains(&row.key),
                 };
                 let thumb = thumb_of(thumbs, changing, row);
@@ -2445,6 +2521,7 @@ impl App {
         let reveal = std::mem::take(&mut self.reveal);
         let jump = std::mem::take(&mut self.jump);
         let mut picked = None;
+        let (current, other) = (self.current.index(), self.other());
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
         let changing = Changing {
             scan: self.scan.as_ref(),
@@ -2452,7 +2529,6 @@ impl App {
         };
         let bursts = &self.bursts;
         let settings = &self.settings.in_use;
-        let current = self.current.index();
         let selection = &self.selection;
         let in_view = &mut self.in_view;
         let lines = rows.len().div_ceil(columns);
@@ -2496,6 +2572,7 @@ impl App {
                     bordered: marks.border(&row.key).is_some(),
                     burst: bursts.shown(rows, i),
                     on: current == Some(i),
+                    beside: other == Some(i),
                     selected: selection.contains(&row.key),
                 };
                 let thumb = thumb_of(thumbs, changing, row);
@@ -2513,13 +2590,13 @@ impl App {
 
     /// A click on photo `i` in the strip or the grid makes it current and selects no photo. With
     /// Ctrl or Cmd, it selects the photo, or takes it out of the selection, and the current photo
-    /// stays where it is.
+    /// stays where it is. In side by side, a click on the other side's photo makes that side active.
     fn click_photo(&mut self, ui: &egui::Ui, i: usize) {
         if ui.input(click_modifiers).command {
             self.selection.toggle(&self.rows[i].key);
         } else {
             self.selection.clear();
-            self.current.pick(&self.rows, i);
+            self.go_to(i);
             self.in_view = true;
         }
     }
@@ -2557,7 +2634,7 @@ impl App {
     /// each repeat. In the strip and in full view, a repeat steps only once the current photo's
     /// picture has been on screen, so a held key goes as fast as the pictures load (D-107). Only
     /// keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay free for other commands.
-    /// The exceptions are ? and U, which count with Shift too, [ and ], which count with Option on
+    /// Tab counts only in side by side (D-26). The exceptions are ? and U, which count with Shift too, [ and ], which count with Option on
     /// a Mac, Shift+Z, and Z and Enter, which count with Ctrl or Cmd. None acts while a dialog is
     /// open. In crop mode and border mode, only the keys in `edit_key` act. With no folder open, Enter is for the
     /// control with the focus. Gives whether any key acted.
@@ -2636,7 +2713,11 @@ impl App {
             }
             let (full_view, layout) = (self.full_view, self.layout);
             // Full view's keys, held down, are still full view's, though they act once.
-            let held = full_view && matches!(key, egui::Key::Z | egui::Key::Escape);
+            let comparing = self.compare.is_some();
+            let can_zoom = full_view || comparing;
+            let held = can_zoom && matches!(key, egui::Key::Z | egui::Key::Escape);
+            let is_side = comparing && *key == egui::Key::Tab;
+            arrows |= is_side;
             let mark = MarkKey::for_key(*key, *physical_key);
             let act = match key {
                 _ if undo => once(Act::Undo),
@@ -2660,10 +2741,13 @@ impl App {
                 // Not `once`. With Shift let go first, the key comes up as a /, so egui takes
                 // the next ? for a repeat.
                 egui::Key::Questionmark => Some(Act::Open(Dialog::KeyList)),
-                egui::Key::Z if full_view && modifiers.shift => once(Act::ZoomToFocus),
-                egui::Key::Z if full_view => once(Act::Zoom),
-                // Esc leaves zoom, then the selection, then full view.
+                egui::Key::S => once(Act::Compare),
+                egui::Key::Tab if comparing => once(Act::Side),
+                egui::Key::Z if can_zoom && modifiers.shift => once(Act::ZoomToFocus),
+                egui::Key::Z if can_zoom => once(Act::Zoom),
+                // Esc leaves zoom, then side by side, then the selection, then full view.
                 egui::Key::Escape if self.zoomed() => once(Act::Fit),
+                egui::Key::Escape if comparing => once(Act::Compare),
                 egui::Key::Escape if !self.selection.is_empty() => once(Act::Deselect),
                 egui::Key::Escape if full_view => once(Act::FullView),
                 // ↑ and ↓ have no rows to move through in full view.
@@ -2680,10 +2764,12 @@ impl App {
             }
             let consumed = act.is_some()
                 || held
+                || is_side
                 || mark.is_some()
                 || matches!(
                     key,
                     egui::Key::G
+                        | egui::Key::S
                         | egui::Key::Enter
                         | egui::Key::H
                         | egui::Key::I
@@ -2796,9 +2882,15 @@ impl App {
             }
             Act::ZoomToFocus
                 if !self.is_outdated()
-                    && let Some(at) = self.focus_point() =>
+                    && let Some(at) = self.current.index().and_then(|i| self.focus_point(i)) =>
             {
                 self.zoom.centre_on(at.to_pos2());
+                let frame = self.compare.as_ref().and_then(|compare| compare.frame);
+                if let Some(frame) = frame.filter(|_| !self.is_editing())
+                    && let Some(size) = self.picture_size()
+                {
+                    self.zoom.reframe(size, frame);
+                }
                 self.zoom_key = false;
             }
             // Its details or its picture, or those since it turned or changed, are still to come, so
@@ -2814,9 +2906,11 @@ impl App {
             Act::Undo => self.undo(),
             Act::Turn(turn) => self.turn(turn),
             Act::Zoom | Act::ZoomToFocus if self.zoomed() => self.fit(),
-            Act::Zoom | Act::ZoomToFocus => self.zoom_key = self.picture_size().is_some(),
+            Act::Zoom | Act::ZoomToFocus => self.zoom_key = self.can_zoom(),
             Act::Fit => self.fit(),
             Act::Deselect => self.selection.clear(),
+            Act::Compare => self.compare_key(ctx),
+            Act::Side => self.switch_sides(),
             Act::Clipped => self.show_clipped = !self.show_clipped,
             Act::Details => self.show_details = !self.show_details,
             Act::FocusPoint => self.show_focus = !self.show_focus,
@@ -2834,7 +2928,7 @@ impl App {
                 } else {
                     1
                 };
-                self.current.go(&self.rows, step, columns, None);
+                self.current.go(&self.rows, step, columns, self.other());
             }
         }
     }
@@ -2848,8 +2942,11 @@ impl App {
         if self.rows.is_empty() {
             return;
         }
+        let other = self.other().map(|i| &self.rows[i].key);
+        let has_other = other.is_some();
         let unmarked = |row: &Row| {
             row.can_be_marked()
+                && other != Some(&row.key)
                 && self.marks.read_now(row).is_none()
                 && self.marks.is_known(&row.key)
         };
@@ -2860,10 +2957,11 @@ impl App {
         let way = if back { "before" } else { "after" };
         // The Unmarked filter shows a photo only once its mark has been read.
         let waiting = *self.show.filter() == Filter::Unmarked && self.show.is_reading();
+        let no = if has_other { "No other" } else { "No" };
         let text = if waiting || self.is_scanning() {
-            format!("No unmarked photo {way} this one yet. Cerno is still reading the folder.")
+            format!("{no} unmarked photo {way} this one yet. Cerno is still reading the folder.")
         } else {
-            format!("No unmarked photo {way} this one.")
+            format!("{no} unmarked photo {way} this one.")
         };
         self.notice.say(text);
         self.held_u.ended = true;
@@ -2918,7 +3016,7 @@ impl App {
         let marked = mark.is_some();
         self.marks.set(row, mark);
         if marked && settings.go_to_next {
-            self.current.go(&self.rows, Move::Next, 1, None);
+            self.current.go(&self.rows, Move::Next, 1, self.other());
         } else {
             // It stays current, even as a scan brings in photos before it.
             self.current.pick(&self.rows, index);
@@ -3000,7 +3098,7 @@ impl App {
             self.show.keep(&now.key);
             self.update_rows();
             if let Some(i) = self.rows.iter().position(|r| r.key == now.key) {
-                self.current.pick(&self.rows, i);
+                self.go_to(i);
             }
         }
         self.marks
@@ -3040,24 +3138,25 @@ impl App {
         }
     }
 
-    /// Takes in the pictures loaded. When the current photo comes back turned or in another size, zoomed,
+    /// Takes in the pictures loaded. When a photo on screen comes back turned or in another size, zoomed,
     /// it would show another part of it, so it fits again.
     fn poll_picture(&mut self) {
         self.picture.poll();
-        let Some(key) = self.current.key() else {
-            return;
-        };
-        // One from before may be another photo's, which had this name.
-        if self.picture.is_outdated(key) {
-            return;
+        let other = self.other().and_then(|i| self.rows.get(i));
+        let on_screen = [self.current.key(), other.map(|row| row.key.as_path())];
+        let mut shapes = Vec::with_capacity(2);
+        for key in on_screen.into_iter().flatten() {
+            let seen = self.seen_shapes.iter().find(|(seen, _)| seen == key);
+            let before = seen.map(|&(_, shape)| shape);
+            // One from before may be another photo's, which had this name.
+            let now = self.picture.shape(key);
+            let now = now.filter(|_| !self.picture.is_outdated(key));
+            if before.is_some() && now.is_some() && before != now {
+                self.zoom.fit();
+            }
+            shapes.extend(now.or(before).map(|shape| (key.to_path_buf(), shape)));
         }
-        let Some(shape) = self.picture.shape(key) else {
-            return;
-        };
-        let seen = self.seen_shape.replace((key.to_path_buf(), shape));
-        if seen.is_some_and(|(seen, before)| seen == key && before != shape) {
-            self.zoom.fit();
-        }
+        self.seen_shapes = shapes;
     }
 
     /// Copies Cerno's version and the system's details once Settings › About asks (D-162). The
@@ -3157,7 +3256,10 @@ impl App {
         // (D-113). A short message shows over the bar.
         let crop_bar = self.crop_mode.as_ref().map(|mode| mode.bar_at);
         let border_bar = self.border_mode.as_ref().map(|mode| mode.bar_at);
-        if let Some(bar_at) = crop_bar.or(border_bar) {
+        // In side by side, it shows over the captions in full view, which has no other room off the photos.
+        let captions = self.compare.as_ref().filter(|_| self.full_view);
+        let captions = captions.map(|compare| compare.bar_at);
+        if let Some(bar_at) = crop_bar.or(border_bar).or(captions) {
             return self.notice.show(ctx, 0.0, bar_at);
         }
         let (report, mut room) = self.crash_warning.show(ctx);
@@ -3579,8 +3681,9 @@ impl eframe::App for App {
         self.update_bursts();
         let check = self.settings.in_use.check_for_updates;
         self.updates.update(ui.ctx(), check);
-        let near = self.current.near(self.rows.len(), None);
-        let near = near.map(|(i, _)| (self.rows[i].key.as_path(), &self.rows[i].photo));
+        let near = self.current.near(self.rows.len(), self.other());
+        let near = near.map(|(i, _)| i).chain(self.other());
+        let near = near.map(|i| (self.rows[i].key.as_path(), &self.rows[i].photo));
         self.details.want(near);
         if let Some(storage) = frame.storage_mut() {
             self.update_last_folder(storage);
@@ -3792,6 +3895,8 @@ struct Cell<'a> {
     burst: Option<(Place, Line)>,
     /// It's the current photo.
     on: bool,
+    /// It's the other side's photo, in side by side.
+    beside: bool,
     /// It's one of the photos selected.
     selected: bool,
 }
@@ -3822,6 +3927,7 @@ fn photo_cell(
         mark,
         burst,
         on,
+        beside,
         selected,
         ..
     } = cell;
@@ -3879,6 +3985,8 @@ fn photo_cell(
     let rings: &[(f32, egui::Color32)] = match (on, selected) {
         (true, true) => &[(2.0, look::HERE), (1.0, look::SELECTED)],
         (true, false) => &[(3.0, look::HERE)],
+        (false, true) if beside => &[(2.0, look::HERE), (1.0, look::SELECTED)],
+        (false, false) if beside => &[(3.0, look::HERE)],
         (false, true) => &[(2.0, look::SELECTED)],
         (false, false) if response.hovered() => &[(1.0, look::EDGE)],
         (false, false) => &[],
@@ -3887,8 +3995,13 @@ fn photo_cell(
         let mut edge = photo.expand(OUTLINE_GAP);
         for &(width, colour) in rings {
             let stroke = egui::Stroke::new(width, colour);
-            ui.painter()
-                .rect_stroke(edge, 0.0, stroke, egui::StrokeKind::Outside);
+            // The other side's photo has a dashed one.
+            if beside && colour == look::HERE {
+                dashed_outline(ui, edge.expand(width / 2.0), stroke);
+            } else {
+                ui.painter()
+                    .rect_stroke(edge, 0.0, stroke, egui::StrokeKind::Outside);
+            }
             edge = edge.expand(width);
         }
     }
@@ -4037,6 +4150,7 @@ fn label(cell: Cell<'_>) -> String {
         row,
         mark,
         burst,
+        beside,
         selected,
         ..
     } = cell;
@@ -4051,6 +4165,9 @@ fn label(cell: Cell<'_>) -> String {
         text.push_str(&format!("  ·  {}", list::mark_label(mark)));
     }
     text.push_str(cell.edits());
+    if beside {
+        text.push_str("  ·  On the other side");
+    }
     if selected {
         text.push_str("  ·  Selected");
     }
@@ -4108,6 +4225,69 @@ fn picture_of<'a>(
     match picture.get(key) {
         Shown::Failed if changing.has(key, photo) => Shown::Loading,
         shown => shown,
+    }
+}
+
+/// What the mouse or the trackpad does to a picture in one frame.
+struct Hand {
+    /// How far to move it.
+    pan: egui::Vec2,
+    /// What to multiply its zoom by.
+    zoom: f32,
+}
+
+/// What the wheel, a pinch and a drag with one of these `buttons` do on `response`.
+fn hand_on(ui: &egui::Ui, response: &egui::Response, buttons: &[egui::PointerButton]) -> Hand {
+    let mut hand = Hand {
+        pan: egui::Vec2::ZERO,
+        zoom: 1.0,
+    };
+    if response.hovered() {
+        // A pinch gives its own factor, as does scrolling with Ctrl or Cmd held (D-122).
+        let (scroll, zoom, source) =
+            ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.scroll_source()));
+        hand.zoom = zoom;
+        if let Some(egui::MouseWheelSource::Trackpad | egui::MouseWheelSource::Momentum) = source {
+            // Two fingers moved across a Mac's trackpad, and the glide after them, move
+            // the photo. A Magic Mouse gives the same. Only macOS tells them from a wheel.
+            hand.pan = scroll;
+        } else {
+            // A notch of a wheel, about 50 points, zooms by about a fifth.
+            hand.zoom *= 2f32.powf(scroll.y / 200.0);
+        }
+    }
+    if buttons.iter().any(|&button| response.dragged_by(button)) {
+        hand.pan += response.drag_delta();
+    }
+    hand
+}
+
+/// The longest time between the two clicks of a double-click, in seconds.
+fn double_click_delay(ui: &egui::Ui) -> f64 {
+    ui.options(|options| options.input_options.max_double_click_delay)
+}
+
+/// A dashed outline along `edge`, with a corner of the line at each corner.
+fn dashed_outline(ui: &egui::Ui, edge: egui::Rect, stroke: egui::Stroke) {
+    let half = stroke.width / 2.0;
+    let sides = [
+        (edge.left_top(), edge.right_top(), egui::vec2(half, 0.0)),
+        (edge.right_top(), edge.right_bottom(), egui::vec2(0.0, half)),
+        (
+            edge.right_bottom(),
+            edge.left_bottom(),
+            egui::vec2(-half, 0.0),
+        ),
+        (edge.left_bottom(), edge.left_top(), egui::vec2(0.0, -half)),
+    ];
+    for (from, to, past) in sides {
+        let (from, to) = (from - past, to + past);
+        // An odd number of dashes and gaps as long, so each side starts and ends with a dash.
+        let length = (to - from).length();
+        let parts = 2.0 * (length / (2.0 * DASH)).round().max(1.0) + 1.0;
+        let dash = length / parts;
+        let line = egui::Shape::dashed_line(&[from, to], stroke, dash, dash);
+        ui.painter().extend(line);
     }
 }
 
@@ -4364,6 +4544,7 @@ pub(crate) fn display_name(path: &Path) -> String {
 
 #[cfg(test)]
 mod props;
+mod side_by_side;
 
 #[cfg(test)]
 mod tests {
