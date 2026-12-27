@@ -273,31 +273,47 @@ mod tests {
     }
 
     #[test]
-    fn nothing_around_the_crop_shows_at_its_edges() {
-        // Red, with a green part that the crop keeps.
+    fn a_crop_shows_nothing_around_it_and_the_rest_in_its_place() {
+        // Red, with a part that the crop keeps, in green and blue.
         let size = [40_usize, 20];
         let pixels = (0..size[1]).flat_map(|y| {
-            (0..size[0]).flat_map(move |x| {
-                let is_kept = (10..30).contains(&x) && (5..15).contains(&y);
-                if is_kept { [0, 200, 0] } else { [255, 0, 0] }
-            })
+            (0..size[0]).flat_map(
+                move |x| match ((10..30).contains(&x), (5..15).contains(&y)) {
+                    (true, true) if (x + y) % 7 < 3 => [0, 0, 200],
+                    (true, true) => [0, 200, 0],
+                    _ => [255, 0, 0],
+                },
+            )
         });
         let image = see_through(size, &pixels.collect::<Vec<u8>>());
         let part = egui::Rect::from_min_max(egui::pos2(0.25, 0.25), egui::pos2(0.75, 0.75));
-        let mut texture = None;
-        let mut harness = crate::one_device::builder()
-            .with_size(WINDOW.map(|side| side as f32))
-            .build_ui(move |ui| {
-                let texture = texture.get_or_insert_with(|| {
-                    let options = egui::TextureOptions::LINEAR;
-                    (ui.ctx()).load_texture("photo", image.clone(), options)
+        let shown = |is_cut: bool| {
+            let (image, mut texture) = (image.clone(), None);
+            let mut harness = crate::one_device::builder()
+                .with_size(WINDOW.map(|side| side as f32))
+                .build_ui(move |ui| {
+                    let texture = texture.get_or_insert_with(|| {
+                        let options = egui::TextureOptions::LINEAR;
+                        (ui.ctx()).load_texture("photo", image.clone(), options)
+                    });
+                    let rect = ui.ctx().content_rect();
+                    if is_cut {
+                        SeeThrough(texture).paint_part(ui.painter(), rect, part);
+                    } else {
+                        (ui.painter()).image(texture.id(), rect, part, egui::Color32::WHITE);
+                    }
                 });
-                let rect = ui.ctx().content_rect();
-                SeeThrough(texture).paint_part(ui.painter(), rect, part);
-            });
-        let window = harness.render().unwrap();
-        for (x, y, pixel) in window.enumerate_pixels() {
+            harness.render().unwrap()
+        };
+        let (cut, whole) = (shown(true), shown(false));
+        // Each of the picture's pixels is 20 wide and 30 high in the window.
+        for (x, y, pixel) in cut.enumerate_pixels() {
             assert!(pixel.0[0] <= 2, "{:?} at {x}, {y}", pixel.0);
+            if (10..390).contains(&x) && (15..285).contains(&y) {
+                let there = whole.get_pixel(x, y).0;
+                let is_same = pixel.0.iter().zip(there).all(|(a, b)| a.abs_diff(b) <= 2);
+                assert!(is_same, "{:?} for {there:?} at {x}, {y}", pixel.0);
+            }
         }
     }
 
