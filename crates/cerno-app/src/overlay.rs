@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use cerno_core::{Mark, MoveTarget};
 use eframe::egui::{self, Color32};
 
 use crate::list::{self, TagTexts};
@@ -58,6 +59,24 @@ pub struct Tag<'a> {
     pub texts: TagTexts<'a>,
     pub fill: Color32,
     pub ink: Color32,
+}
+
+impl<'a> Tag<'a> {
+    /// The tag of a photo with `mark`, given the move targets.
+    pub fn new(mark: &'a Mark, targets: &'a [MoveTarget]) -> Tag<'a> {
+        match list::tag_texts(mark, targets) {
+            Some(texts) => Tag {
+                texts,
+                fill: look::MOVE,
+                ink: look::ON_MOVE,
+            },
+            None => Tag {
+                texts: Box::new(std::iter::once("Delete".to_owned())),
+                fill: look::DELETE,
+                ink: look::ON_DELETE,
+            },
+        }
+    }
 }
 
 /// The photo's place in the view, at the right end of the last line. The block's last line is always

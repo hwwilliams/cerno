@@ -6,6 +6,7 @@ pub mod border_mode;
 pub mod border_preview;
 pub mod browse;
 pub mod bursts;
+pub mod caption;
 mod changes;
 pub mod clear_dialog;
 pub mod clipboard;
