@@ -50,7 +50,7 @@ impl Sizes {
 }
 
 /// The space around the text on a mark's tag.
-const TAG_PADDING: egui::Vec2 = egui::vec2(6.0, 1.0);
+pub const TAG_PADDING: egui::Vec2 = egui::vec2(6.0, 1.0);
 
 /// The photo's mark, on a tag of colour `fill` with its text in `ink`. The text is the first of
 /// `texts` that fits a line. The tag sits at the right end of its line, or before the photo's place,
@@ -76,6 +76,18 @@ impl<'a> Tag<'a> {
                 ink: look::ON_DELETE,
             },
         }
+    }
+
+    /// Its text laid out for a tag `room` wide, its padding included. With no room for any of the texts,
+    /// the tag has none, and its colour still shows the mark. None when there's no room for the padding.
+    pub fn text(
+        self,
+        ui: &egui::Ui,
+        room: f32,
+        style: &egui::TextStyle,
+    ) -> Option<Arc<egui::Galley>> {
+        let texts = self.texts.chain(std::iter::once(String::new()));
+        look::first_that_fits(ui, texts, room - 2.0 * TAG_PADDING.x, style)
     }
 }
 
@@ -204,11 +216,9 @@ fn lay_out(
         (galley, slots::fit(ui, &longest, &font))
     });
     let right = (place.as_ref()).map_or(width, |(_, slot)| width - slot - gap.x);
-    let tag = tag.and_then(|Tag { texts, fill, ink }| {
-        // With no room for any of them, the tag has no text. Its colour still shows the mark.
-        let texts = texts.chain(std::iter::once(String::new()));
-        let room = right - 2.0 * TAG_PADDING.x;
-        look::first_that_fits(ui, texts, room, &sizes.style).map(|galley| (galley, fill, ink))
+    let tag = tag.and_then(|tag| {
+        let (fill, ink) = (tag.fill, tag.ink);
+        Some((tag.text(ui, right, &sizes.style)?, fill, ink))
     });
     let room = match (&tag, &place) {
         (Some((tag, ..)), _) => tag.size().x + 2.0 * TAG_PADDING.x + width - right,
