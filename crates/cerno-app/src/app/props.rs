@@ -440,7 +440,7 @@ fn frame(app: &mut App) {
 /// Takes in what has been written, as frames would.
 fn written(app: &mut App) {
     (app.marks.when_written())
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(crate::waits::PATIENCE)
         .expect("the marks were never written");
     frame(app);
 }

@@ -346,7 +346,6 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Queue> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::time::Duration;
 
     use super::*;
 
@@ -616,7 +615,7 @@ pub(crate) mod tests {
         let (send, done) = mpsc::channel();
         let (shared, ctx) = (thumbs.shared.clone(), thumbs.ctx.clone());
         let worker = thread::spawn(move || work(&shared, None, &send, &ctx));
-        let made = done.recv_timeout(Duration::from_secs(10)).unwrap();
+        let made = done.recv_timeout(crate::waits::PATIENCE).unwrap();
         assert_eq!(made.key, key(&b));
         let mut queue = lock(&thumbs.shared);
         assert!(

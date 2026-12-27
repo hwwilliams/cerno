@@ -1573,7 +1573,7 @@ pub(crate) mod tests {
             marks.set(row, Some(Mark::Delete));
         }
         let written = marks.when_written();
-        written.recv_timeout(Duration::from_secs(10)).unwrap();
+        written.recv_timeout(crate::waits::PATIENCE).unwrap();
         for row in &rows {
             assert_eq!(
                 cerno_core::read_mark(&row.photo).unwrap(),
@@ -1584,7 +1584,7 @@ pub(crate) mod tests {
         marks.set(&rows[0], None);
         let written = marks.when_written();
         drop(marks);
-        let _ = written.recv_timeout(Duration::from_secs(10));
+        let _ = written.recv_timeout(crate::waits::PATIENCE);
         assert_eq!(cerno_core::read_mark(&rows[0].photo).unwrap(), None);
     }
 
@@ -1597,7 +1597,7 @@ pub(crate) mod tests {
         marks.set(&rows[0], Some(Mark::Delete));
         marks.set(&rows[1], Some(Mark::Delete));
         let written = marks.when_written();
-        written.recv_timeout(Duration::from_secs(10)).unwrap();
+        written.recv_timeout(crate::waits::PATIENCE).unwrap();
         let sidecar = rows[1].key.with_extension("xmp");
         for file in [&rows[1].key, &sidecar] {
             std::fs::remove_file(file).unwrap();
@@ -1607,7 +1607,7 @@ pub(crate) mod tests {
         assert_eq!(undo(&mut marks).unwrap().key, rows[0].key);
         assert!(undo(&mut marks).is_none());
         let written = marks.when_written();
-        written.recv_timeout(Duration::from_secs(10)).unwrap();
+        written.recv_timeout(crate::waits::PATIENCE).unwrap();
         assert!(marks.poll().is_empty());
         assert!(!sidecar.exists());
 
@@ -1789,7 +1789,7 @@ pub(crate) mod tests {
         // Undo takes back the mark alone.
         undo(&mut marks);
         let written = marks.when_written();
-        written.recv_timeout(Duration::from_secs(10)).unwrap();
+        written.recv_timeout(crate::waits::PATIENCE).unwrap();
         let fields = read_sidecar(&row.photo).unwrap();
         assert_eq!(fields.mark, None);
         assert_eq!(fields.crop, crops[1].map(SavedCrop::Straight));
@@ -1869,7 +1869,7 @@ pub(crate) mod tests {
     fn written(marks: &mut Marks) -> (Vec<Finished>, Vec<String>) {
         marks
             .when_written()
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(crate::waits::PATIENCE)
             .unwrap();
         let failed = marks.poll().iter().map(Failed::to_string).collect();
         (marks.take_finished(), failed)
@@ -2218,7 +2218,7 @@ pub(crate) mod tests {
         marks.set(&row, None);
         marks
             .when_written()
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(crate::waits::PATIENCE)
             .unwrap();
         assert!(holds(&row, None));
         // Writing the mark back by itself would put the rating in another place.
@@ -2636,7 +2636,7 @@ pub(crate) mod tests {
         assert_eq!(marks.to_undo(), Some(ToUndo::Clearing));
         marks
             .when_written()
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(crate::waits::PATIENCE)
             .unwrap();
         assert!(marks.poll().is_empty());
         assert!(all.iter().all(|row| holds(row, None)));
@@ -2689,7 +2689,7 @@ pub(crate) mod tests {
         let written = |marks: &mut Marks| {
             marks
                 .when_written()
-                .recv_timeout(Duration::from_secs(10))
+                .recv_timeout(crate::waits::PATIENCE)
                 .unwrap();
             let failures = marks.poll();
             failures.iter().map(ToString::to_string).collect::<Vec<_>>()
@@ -3122,7 +3122,7 @@ pub(crate) mod tests {
         let mut marks = Marks::new(&ctx);
         marks.set(&rows[0], Some(Mark::Delete));
         // Once it's written. The frames then leave egui ready to ask for another.
-        wakes.recv_timeout(Duration::from_secs(10)).unwrap();
+        wakes.recv_timeout(crate::waits::PATIENCE).unwrap();
         for _ in 0..3 {
             ctx.run_ui(Default::default(), |_| {})
                 .textures_delta
@@ -3134,7 +3134,7 @@ pub(crate) mod tests {
         write_mark(&rows[0].photo, None).unwrap();
         marks.clear();
         marks.want(&rows);
-        wakes.recv_timeout(Duration::from_secs(10)).unwrap();
+        wakes.recv_timeout(crate::waits::PATIENCE).unwrap();
         marks.poll();
         assert_eq!(marks.get(&rows[0].key), None);
     }
