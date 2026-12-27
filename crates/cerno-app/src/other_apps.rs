@@ -273,8 +273,9 @@ mod tests {
         });
         let mut apps = OtherApps::with_run(|_, _| Err(io::Error::other("why")));
         apps.start(&ctx, Action::Open, "/shoots/a.jpg".into());
-        let deadline = Duration::from_secs(10);
-        woken.recv_timeout(deadline).expect("the window wakes");
+        woken
+            .recv_timeout(crate::waits::PATIENCE)
+            .expect("the window wakes");
         let failures: Vec<_> = apps.poll().collect();
         assert_eq!(failures, ["Can't open a.jpg: why"]);
     }

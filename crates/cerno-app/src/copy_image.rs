@@ -126,7 +126,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    const DEADLINE: Duration = Duration::from_secs(10);
+    const DEADLINE: Duration = crate::waits::PATIENCE;
 
     /// A photo with one JPEG that's `width` px wide, and its file.
     fn photo(folder: &Path, width: usize) -> (Photo, PathBuf) {

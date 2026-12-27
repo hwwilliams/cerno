@@ -339,7 +339,7 @@ mod tests {
         });
         let mut installing = Installing::default();
         installing.start(&egui::Context::default(), &installer, &release());
-        wait.recv_timeout(Duration::from_secs(10)).unwrap();
+        wait.recv_timeout(crate::waits::PATIENCE).unwrap();
         let state = installing.state();
         let stopping = |stopping| State::Running {
             arrived: 10,
