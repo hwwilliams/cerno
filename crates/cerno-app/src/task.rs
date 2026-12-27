@@ -111,6 +111,7 @@ mod tests {
         let task = {
             let ended = ended.clone();
             Task::start(&egui::Context::default(), "test", move || {
+                #[expect(clippy::disallowed_methods, reason = "it stands in for slow work")]
                 thread::sleep(Duration::from_millis(50));
                 ended.store(true, Ordering::Relaxed);
             })

@@ -189,6 +189,10 @@ fn tap(harness: &mut Harness<'_, App>, k: egui::Key) {
 
 /// Draws one frame, at about the pace of a real window.
 fn frame(harness: &mut Harness<'_, App>) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "it draws at the pace of a real window"
+    )]
     thread::sleep(Duration::from_secs_f64(1.0 / f64::from(FPS)));
     harness.step();
 }

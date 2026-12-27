@@ -6272,6 +6272,10 @@ mod tests {
             harness.step();
             assert!(sent(harness, &egui::ViewportCommand::Focus));
             (0..60).any(|_| {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "the window asks only after a while, and one with the focus never does"
+                )]
                 std::thread::sleep(Duration::from_millis(10));
                 harness.step();
                 sent(harness, &attention)
@@ -10013,6 +10017,10 @@ mod tests {
                 let stderr = fs::read_to_string(&err).unwrap_or_default();
                 panic!("{name} never ended:\n{stderr}");
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a child that never ends has to be stopped, which the shared wait can't do"
+            )]
             std::thread::sleep(Duration::from_millis(20));
         };
         let stdout = fs::read_to_string(&out).unwrap();

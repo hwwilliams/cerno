@@ -16,6 +16,10 @@ fn closing_cerno_doesnt_wait_for_a_slow_svg() {
     fs::write(&path, cerno_test_files::svg(200, 100, &slow)).unwrap();
     let photo = pair([path]).remove(0);
     let drawing = thread::spawn(move || load_picture(&photo, Size::long_side(4096)));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the drawing has to be under way, which nothing tells"
+    )]
     thread::sleep(Duration::from_millis(300));
     assert!(!drawing.is_finished());
     let closed = Instant::now();

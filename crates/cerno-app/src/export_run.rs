@@ -542,6 +542,7 @@ mod tests {
         let (tell, written) = mpsc::channel();
         order.written = written;
         let mut run = ExportRun::start(&egui::Context::default(), order);
+        #[expect(clippy::disallowed_methods, reason = "nothing may happen meanwhile")]
         thread::sleep(std::time::Duration::from_millis(100));
         assert!(run.poll().is_none());
         assert!(!shoot.join("export").exists());

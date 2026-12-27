@@ -34,6 +34,7 @@ pub fn until<'a, State>(
         );
         harness.step();
         frames += 1;
+        #[expect(clippy::disallowed_methods, reason = "this is the shared wait")]
         thread::sleep(Duration::from_millis(5));
     }
 }
@@ -45,6 +46,7 @@ pub fn until_true(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + PATIENCE;
     while !done() {
         assert!(Instant::now() < deadline, "{what:?} never came");
+        #[expect(clippy::disallowed_methods, reason = "this is the shared wait")]
         thread::sleep(Duration::from_millis(1));
     }
 }
