@@ -3,7 +3,9 @@
 
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::apply::{make_folder, missing_folder};
 use crate::border::{BorderFrame, BorderWords, WordChoices};
@@ -393,6 +395,45 @@ pub enum IfTaken {
     Keep,
     /// Put the export in its place. A photo's own files are never replaced (D-45).
     Replace,
+    /// Put the export in its place, as long as it's still this file, unchanged. Otherwise the export is an
+    /// error of the kind `AlreadyExists`.
+    ReplaceThis(Found),
+}
+
+/// What tells a file from any that takes its name later, and from itself once it changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Found {
+    bytes: u64,
+    modified: (i64, i64),
+    /// When anything about it last changed, its name too. An app can't set this time back. Some disks,
+    /// such as exFAT ones, don't keep it.
+    touched: (i64, i64),
+}
+
+impl Found {
+    /// The file with this `meta`, which is a link's own when the file is one.
+    pub fn new(meta: &fs::Metadata) -> Found {
+        Found {
+            bytes: meta.len(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            touched: (meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+
+    /// The file at `path` now. None when there's none.
+    pub fn at(path: &Path) -> io::Result<Option<Found>> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) => Ok(Some(Found::new(&meta))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Whether it changed, or got its name, after `time`.
+    pub fn is_since(&self, time: SystemTime) -> bool {
+        let time = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+        self.touched > (time.as_secs() as i64, i64::from(time.subsec_nanos()))
+    }
 }
 
 /// What an export saved.
@@ -471,13 +512,22 @@ fn save(photo: &Photo, file: &[u8], to: &Path, if_taken: IfTaken) -> io::Result<
     }
     match if_taken {
         IfTaken::Keep => place_new(to, file),
-        IfTaken::Replace => {
+        IfTaken::Replace | IfTaken::ReplaceThis(_) => {
             // The new file keeps the old one's permissions, as a sidecar does.
             let permissions = fs::metadata(to).ok().map(|meta| meta.permissions());
-            let still_wanted = || Ok(!is_own_file(photo, to)?);
+            let mut why = own_file();
+            let still_wanted = || {
+                if let IfTaken::ReplaceThis(found) = if_taken
+                    && Found::at(to)? != Some(found)
+                {
+                    why = io::Error::new(why.kind(), "the file with that name has changed");
+                    return Ok(false);
+                }
+                Ok(!is_own_file(photo, to)?)
+            };
             match replace(to, permissions.as_ref(), file, still_wanted)? {
                 true => Ok(()),
-                false => Err(own_file()),
+                false => Err(why),
             }
         }
     }
@@ -1468,6 +1518,32 @@ mod tests {
         export_to(&p, &sized(None, false), &to, IfTaken::Replace).unwrap();
         assert_eq!(decoded_size(&fs::read(&to).unwrap()), (60, 40));
         assert_eq!(names(out.path()), ["taken.jpg"]);
+    }
+
+    #[test]
+    fn a_file_that_changed_since_it_was_found_is_never_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, RED))]);
+        let to = tmp.path().join("out.jpg");
+        fs::write(&to, "old").unwrap();
+        let found = Found::at(&to).unwrap().unwrap();
+        let export = || export_to(&p, &sized(None, false), &to, IfTaken::ReplaceThis(found));
+        // Another file takes the name, with the same size and time saved.
+        let other = tmp.path().join("new.jpg");
+        fs::write(&other, "new").unwrap();
+        let saved = fs::metadata(&to).unwrap().modified().unwrap();
+        let file = fs::File::options().write(true).open(&other).unwrap();
+        file.set_modified(saved).unwrap();
+        // The system's clock for the time a file was touched can stand still for up to 10 ms.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        fs::rename(&other, &to).unwrap();
+        assert_eq!(export().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&to).unwrap(), b"new");
+        let found = Found::at(&to).unwrap().unwrap();
+        assert!(!found.is_since(SystemTime::now()));
+        assert!(found.is_since(UNIX_EPOCH));
+        export_to(&p, &sized(None, false), &to, IfTaken::ReplaceThis(found)).unwrap();
+        assert_eq!(decoded_size(&fs::read(&to).unwrap()), (60, 40));
     }
 
     #[test]
