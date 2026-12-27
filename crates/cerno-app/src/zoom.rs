@@ -1,6 +1,12 @@
 //! Zoom and pan of the full view's picture: fit to the window, or zoomed about a point, with
 //! panning that stops at the photo's edges (D-35).
 //!
+//! Side by side zooms two photos together. Both sit in the middle of one frame, which is as wide as
+//! the wider photo and as high as the higher one, and `Zoom` zooms and pans the frame as it would one
+//! photo. So a photo pixel is as big on both sides, and a drag moves both by as much. Where a photo
+//! ends before the frame does, it stops at its own edge while the other goes on. It moves again once
+//! the other is back, so the two never get out of step.
+//!
 //! Sizes are in points, as egui lays out. A photo's size is in its own pixels, the full size
 //! the camera wrote, whatever size of picture is loaded at the moment.
 
@@ -49,6 +55,36 @@ impl Zoom {
         let size = photo * scale / ppp;
         let centre = clamp(centre, size, space);
         Rect::from_min_size(space.center() - centre.to_vec2() * size, size)
+    }
+
+    /// Where a photo `photo` pixels in size draws in `space` when it sits in the middle of `frame`, whose
+    /// size is in the same pixels. A photo that's bigger than the zoom at fit stays at fit.
+    pub fn rect_in(&self, frame: Vec2, photo: Vec2, space: Rect, ppp: f32) -> Rect {
+        let mut own = *self;
+        match self.scale_in(photo, space, ppp) {
+            Some(_) => own.reframe(frame, photo),
+            None => own.fit(),
+        }
+        own.rect(photo, space, ppp)
+    }
+
+    /// `scale` for a photo that sits in a frame. None when it's at fit, as one is that fit shows bigger
+    /// than the zoom does. At 100% and over, even a small photo is zoomed, as it is by itself.
+    pub fn scale_in(&self, photo: Vec2, space: Rect, ppp: f32) -> Option<f32> {
+        let fit = fit_scale(photo, space) * ppp;
+        self.scale().filter(|&scale| scale >= fit.min(1.0))
+    }
+
+    /// Goes on in a photo or a frame `to` pixels in size, after one of `from`. What's in the middle of
+    /// the space is then as many pixels from the middle of the new one as it was from that of the old.
+    pub fn reframe(&mut self, from: Vec2, to: Vec2) {
+        if let Some(zoomed) = &mut self.zoomed
+            && usable(to.x)
+            && usable(to.y)
+        {
+            let middle = Vec2::splat(0.5);
+            zoomed.centre = ((zoomed.centre.to_vec2() - middle) * from / to + middle).to_pos2();
+        }
     }
 
     /// Z: from fit to 100%, keeping the point of the photo under `at` there, or from any zoom
@@ -362,6 +398,118 @@ mod tests {
         zoom.toggle(PHOTO, space(), 0.0, space().center());
         zoom.scroll(2.0, PHOTO, space(), f32::NAN, space().center());
         assert!(zoom.is_fit());
+    }
+
+    /// The camera's full size, held upright.
+    const UPRIGHT: Vec2 = vec2(5152.0, 7728.0);
+
+    /// The frame that both sit in.
+    const FRAME: Vec2 = vec2(7728.0, 7728.0);
+
+    /// Where each photo draws in side by side.
+    fn both(zoom: Zoom, space: Rect, ppp: f32) -> [Rect; 2] {
+        [PHOTO, UPRIGHT].map(|photo| zoom.rect_in(FRAME, photo, space, ppp))
+    }
+
+    #[test]
+    fn a_landscape_and_a_portrait_photo_zoom_and_pan_by_the_same_amount() {
+        let space = Rect::from_min_size(pos2(100.0, 50.0), vec2(600.0, 500.0));
+        let ppp = 2.0;
+        let mut zoom = Zoom::default();
+        let fits = [PHOTO, UPRIGHT].map(|photo| Zoom::default().rect(photo, space, ppp));
+        assert_eq!(both(zoom, space, ppp), fits, "each fits its own space");
+        zoom.toggle(FRAME, space, ppp, space.center());
+        let sizes = both(zoom, space, ppp).map(|rect| rect.size());
+        assert_eq!(sizes, [PHOTO / ppp, UPRIGHT / ppp], "both at 100%");
+        for delta in [vec2(-120.0, 80.0), vec2(300.0, -200.0), vec2(5.0, 0.0)] {
+            let before = both(zoom, space, ppp);
+            zoom.pan(delta, FRAME, space, ppp);
+            for (now, was) in both(zoom, space, ppp).into_iter().zip(before) {
+                assert!((now.min - was.min - delta).length() < 0.05, "{delta:?}");
+            }
+        }
+        let before = both(zoom, space, ppp);
+        zoom.scroll(1.5, FRAME, space, ppp, space.lerp_inside(vec2(0.2, 0.7)));
+        for (now, was) in both(zoom, space, ppp).into_iter().zip(before) {
+            assert!((now.width() / was.width() - 1.5).abs() < 1e-3);
+            assert!((now.height() / was.height() - 1.5).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_photo_stops_at_its_edge_while_the_other_goes_on_and_comes_back_in_step() {
+        let mut zoom = Zoom::default();
+        zoom.toggle(FRAME, space(), 1.0, space().center());
+        let start = both(zoom, space(), 1.0);
+        // The portrait photo has 2076 points to go to the right, and the landscape one 3364.
+        zoom.pan(vec2(-3000.0, 0.0), FRAME, space(), 1.0);
+        let [landscape, portrait] = both(zoom, space(), 1.0);
+        assert!((landscape.left() - start[0].left() + 3000.0).abs() < 0.01);
+        assert!((portrait.right() - space().right()).abs() < 0.01);
+        zoom.pan(vec2(3000.0, 0.0), FRAME, space(), 1.0);
+        for (now, was) in both(zoom, space(), 1.0).into_iter().zip(start) {
+            assert!((now.min - was.min).length() < 0.05, "{now:?} for {was:?}");
+        }
+        // Past both edges, the way back starts at once.
+        zoom.pan(vec2(-1e6, 1e6), FRAME, space(), 1.0);
+        let [landscape, portrait] = both(zoom, space(), 1.0);
+        assert!((landscape.right() - space().right()).abs() < 0.01);
+        assert!((portrait.top() - space().top()).abs() < 0.01);
+        for rect in [landscape, portrait] {
+            assert!(rect.contains_rect(space()), "{rect:?} showed past an edge");
+        }
+        zoom.pan(vec2(10.0, -10.0), FRAME, space(), 1.0);
+        let [now, _] = both(zoom, space(), 1.0);
+        assert!((now.right() - landscape.right() - 10.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_photo_bigger_at_fit_waits_there_until_the_zoom_reaches_it() {
+        // Fit shows the landscape photo at 12.9%, and the portrait one at 10.4%.
+        let mut zoom = Zoom::default();
+        let fits = both(zoom, space(), 1.0);
+        let mut before = fits;
+        for _ in 0..40 {
+            zoom.scroll(1.1, FRAME, space(), 1.0, space().center());
+            let now = both(zoom, space(), 1.0);
+            for (now, was) in now.into_iter().zip(before) {
+                assert!(now.width() >= was.width() - 0.01, "zooming in shrank it");
+            }
+            before = now;
+        }
+        let mut zoom = Zoom::default();
+        zoom.scroll(1.1, FRAME, space(), 1.0, space().center());
+        let [landscape, portrait] = both(zoom, space(), 1.0);
+        assert_eq!(landscape, fits[0]);
+        assert!((portrait.width() / fits[1].width() - 1.1).abs() < 1e-3);
+        assert_eq!(zoom.scale_in(PHOTO, space(), 1.0), None);
+        assert!(zoom.scale_in(UPRIGHT, space(), 1.0).is_some());
+        // Back out, both fit again.
+        zoom.scroll(0.9, FRAME, space(), 1.0, space().center());
+        assert!(zoom.is_fit());
+        // A photo smaller than its space shows at 100%, as it does by itself.
+        let small = vec2(400.0, 300.0);
+        zoom.toggle(FRAME, space(), 1.0, space().center());
+        assert_eq!(zoom.rect_in(FRAME, small, space(), 1.0).size(), small);
+    }
+
+    #[test]
+    fn a_new_frame_leaves_the_photo_in_it_where_it_was() {
+        let mut zoom = Zoom::default();
+        zoom.toggle(PHOTO, space(), 1.0, space().lerp_inside(vec2(0.3, 0.6)));
+        let alone = zoom.rect(PHOTO, space(), 1.0);
+        zoom.reframe(PHOTO, FRAME);
+        let framed = zoom.rect_in(FRAME, PHOTO, space(), 1.0);
+        assert!((framed.min - alone.min).length() < 0.05, "{framed:?}");
+        zoom.reframe(FRAME, PHOTO);
+        let back = zoom.rect(PHOTO, space(), 1.0);
+        assert!((back.min - alone.min).length() < 0.05, "{back:?}");
+        // At fit there's nothing to keep, and a size of nothing changes nothing.
+        let mut fitted = Zoom::default();
+        fitted.reframe(PHOTO, FRAME);
+        assert!(fitted.is_fit());
+        zoom.reframe(PHOTO, Vec2::ZERO);
+        assert_eq!(zoom.rect(PHOTO, space(), 1.0), back);
     }
 
     #[test]
