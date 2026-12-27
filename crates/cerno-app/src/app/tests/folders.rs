@@ -1,6 +1,7 @@
 //! Opening folders, and where the list stands as photos come and go.
 
 use super::*;
+use crate::app::folders::rebuild_now;
 
 #[test]
 fn the_photo_last_viewed_is_kept_by_its_new_name_when_its_jpeg_changes() {

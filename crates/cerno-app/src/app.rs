@@ -1,4 +1,5 @@
-//! The window: the top bar, the folder tree on the left, the browser view, and the status bar.
+//! The window: its state, how it starts and ends, and the frame that ties its parts together. Each part
+//! has a file of its own in `app/`.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -6,13 +7,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cerno_core::{Border, Cache, ExportFolder, Folder, Mark, Photo, Scan, Settings, Turn};
+use cerno_core::{Border, Cache, ExportFolder, Folder, Photo, Scan, Settings, Turn};
 use eframe::egui;
 
+use self::requests::folder_and_photo;
 use crate::apply_dialog::ApplyDialog;
 use crate::border_mode::{self, BorderMode};
 use crate::browse::{Current, Layout, Move};
-use crate::bursts::{Bursts, Line, Place};
+use crate::bursts::Bursts;
 use crate::clear_dialog::ClearDialog;
 use crate::compare::Compare;
 use crate::copy_image::CopyImage;
@@ -24,7 +26,7 @@ use crate::flash::Flash;
 use crate::installing::{Installing, Offer, Restart};
 use crate::key_list::KeyList;
 use crate::last_photos::LastPhotos;
-use crate::list::{self, Row};
+use crate::list::Row;
 use crate::look;
 use crate::marks::{HeldKeys, MarkKey, Marks};
 use crate::notice::Notice;
@@ -384,8 +386,7 @@ impl Drop for Closing {
 
 /// Set by a test to make the next frame panic, as a bug in the window would (D-154).
 #[cfg(test)]
-pub(crate) static PANIC_IN_WINDOW: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static PANIC_IN_WINDOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A folder from a later start or dropped on the window, while something keeps it waiting.
 struct Waiting {
@@ -892,66 +893,6 @@ fn start_afresh(ui: &egui::Ui, salt: &str, count: u64) {
     }
 }
 
-/// What a cell in the strip or the grid shows.
-#[derive(Clone, Copy)]
-struct Cell<'a> {
-    row: &'a Row,
-    mark: Option<&'a Mark>,
-    /// It has a crop that Cerno applies.
-    cropped: bool,
-    bordered: bool,
-    /// Its place in its burst, and the line it shares with the frames beside it.
-    burst: Option<(Place, Line)>,
-    /// It's the current photo.
-    on: bool,
-    /// It's the other side's photo, in side by side.
-    beside: bool,
-    /// It's one of the photos selected.
-    selected: bool,
-}
-
-impl Cell<'_> {
-    fn edits(&self) -> &'static str {
-        match (self.cropped, self.bordered) {
-            (true, true) => "  ·  Cropped  ·  With a border",
-            (true, false) => "  ·  Cropped",
-            (false, true) => "  ·  With a border",
-            (false, false) => "",
-        }
-    }
-}
-
-/// A photo's name, kind, subfolder, place in its burst, mark, crop, border and selection, as a screen
-/// reader says them.
-fn label(cell: Cell<'_>) -> String {
-    let Cell {
-        row,
-        mark,
-        burst,
-        beside,
-        selected,
-        ..
-    } = cell;
-    let mut text = format!("{}  ·  {}", row.name, list::kind_label(row.kind));
-    if let Some(sub) = &row.subfolder {
-        text.push_str(&format!("  ·  {}", sub.display()));
-    }
-    if let Some((place, _)) = burst {
-        text.push_str(&format!("  ·  {}", place.label()));
-    }
-    if let Some(mark) = mark {
-        text.push_str(&format!("  ·  {}", list::mark_label(mark)));
-    }
-    text.push_str(cell.edits());
-    if beside {
-        text.push_str("  ·  On the other side");
-    }
-    if selected {
-        text.push_str("  ·  Selected");
-    }
-    text
-}
-
 /// Paints `texture` as big as fits in `frame`, in the middle of it, so a portrait photo stands
 /// upright with space either side. Gives the rect it painted.
 pub(crate) fn paint_fitted(
@@ -969,12 +910,6 @@ pub(crate) fn paint_fitted(
     let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
     ui.painter().image(texture.id(), fitted, whole, tint);
     fitted
-}
-
-/// Whether to rebuild the rows now, with `wait` to go until it's their turn. A picked folder shows at
-/// once, and so does a scan that has just finished.
-fn rebuild_now(picked_folder: bool, just_done: bool, wait: Duration) -> bool {
-    picked_folder || just_done || wait.is_zero()
 }
 
 /// What tells whether a photo's files are still changing.
@@ -1120,12 +1055,6 @@ fn one_line(ui: &egui::Ui, text: String, max: f32) -> Arc<egui::Galley> {
     egui::WidgetText::from(text).into_galley(ui, truncate, max, egui::TextStyle::Body)
 }
 
-/// The folder a file dropped on the window or sent by the system stands for (D-161). None for a
-/// folder, or a path that isn't there, which open as they are.
-fn folder_of_file(path: &Path) -> Option<&Path> {
-    path.parent().filter(|_| path.is_file())
-}
-
 /// `path` with its links resolved, so the tree and the title show real names. A link to a file keeps its
 /// own name, since the scan lists it in the folder that holds the link (D-75).
 pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
@@ -1136,29 +1065,6 @@ pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
         }
         _ => path.canonicalize(),
     }
-}
-
-/// The folder that `path` opens, and the key of the photo shown in it, which only a photo gives
-/// (D-161). Links are resolved first, as for a path given on the command line. The key is the photo's JPEG when it has one, so a RAF's JPEG is looked for.
-fn folder_and_photo(path: PathBuf) -> (PathBuf, Option<PathBuf>) {
-    let path = real_path(&path).unwrap_or(path);
-    let Some(folder) = folder_of_file(&path).map(Path::to_path_buf) else {
-        return (path, None);
-    };
-    // A JPEG is always its photo's key, so the folder isn't listed for one.
-    let alone = cerno_core::pair([path.clone()]);
-    if alone.first().is_some_and(|photo| photo.jpg().is_some()) {
-        return (folder, Some(path));
-    }
-    let entries = std::fs::read_dir(&folder).into_iter().flatten().flatten();
-    let same_name = entries
-        .map(|entry| entry.path())
-        .filter(|file| file.file_stem() == path.file_stem());
-    let photo = cerno_core::pair(same_name)
-        .into_iter()
-        .find(|photo| photo.files().any(|file| file == path))
-        .and_then(|photo| photo.key().map(Path::to_path_buf));
-    (folder, photo)
 }
 
 /// A file's or a folder's own name, or the whole path for a folder that has none, such as `/`.

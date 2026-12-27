@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use cerno_core::instance::Request;
 use eframe::egui;
 
-use super::{App, Waiting, display_name, folder_and_photo, folder_of_file};
+use super::{App, Waiting, display_name, real_path};
 use crate::look;
 
 /// How long the window waits to get the focus after a later start asked it to come to the front. It then
@@ -168,4 +168,33 @@ impl App {
             ctx.request_repaint_after(FOCUS_WAIT - waited);
         }
     }
+}
+
+/// The folder a file dropped on the window or sent by the system stands for (D-161). None for a
+/// folder, or a path that isn't there, which open as they are.
+pub(super) fn folder_of_file(path: &Path) -> Option<&Path> {
+    path.parent().filter(|_| path.is_file())
+}
+
+/// The folder that `path` opens, and the key of the photo shown in it, which only a photo gives
+/// (D-161). Links are resolved first, as for a path given on the command line. The key is the photo's JPEG when it has one, so a RAF's JPEG is looked for.
+pub(super) fn folder_and_photo(path: PathBuf) -> (PathBuf, Option<PathBuf>) {
+    let path = real_path(&path).unwrap_or(path);
+    let Some(folder) = folder_of_file(&path).map(Path::to_path_buf) else {
+        return (path, None);
+    };
+    // A JPEG is always its photo's key, so the folder isn't listed for one.
+    let alone = cerno_core::pair([path.clone()]);
+    if alone.first().is_some_and(|photo| photo.jpg().is_some()) {
+        return (folder, Some(path));
+    }
+    let entries = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+    let same_name = entries
+        .map(|entry| entry.path())
+        .filter(|file| file.file_stem() == path.file_stem());
+    let photo = cerno_core::pair(same_name)
+        .into_iter()
+        .find(|photo| photo.files().any(|file| file == path))
+        .and_then(|photo| photo.key().map(Path::to_path_buf));
+    (folder, photo)
 }
