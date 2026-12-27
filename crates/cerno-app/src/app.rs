@@ -3086,32 +3086,34 @@ impl App {
                     .warn("None of the selected files can be marked."),
             };
         }
-        // Mostly they've all been read by now. One that hasn't is read here, until one is found that hasn't
-        // got the mark.
-        let mut has = |mark: &Mark| {
-            (rows.iter()).all(|row| is_mark(self.marks.read_now(row).as_ref(), Some(mark)))
+        // None for one that hasn't been read yet.
+        let has = |marks: &Marks, row: &Row, mark: Option<&Mark>| {
+            let now = marks.known(&row.key)?;
+            Some(now.is_ok_and(|now| is_mark(now, mark)))
         };
-        let mark = mark.filter(|mark| !has(mark));
-        // One whose mark isn't known is written too, and the worker finds out what it had.
-        let already = |row: &&Row| {
-            let known = self.marks.known(&row.key);
-            known.is_some_and(|now| now.is_ok_and(|now| is_mark(now, mark.as_ref())))
+        // Mostly they've all been read by now. The ones that haven't are read here, when each of the others has
+        // the mark.
+        let mut all_have = |mark: &Mark| {
+            let mark = Some(mark);
+            (rows.iter()).all(|row| has(&self.marks, row, mark) != Some(false))
+                && (rows.iter()).all(|row| is_mark(self.marks.read_now(row).as_ref(), mark))
         };
-        let change: Vec<Row> = rows.into_iter().filter(|r| !already(r)).cloned().collect();
+        let mark = mark.filter(|mark| !all_have(mark));
+        // One that hasn't been read is written too, and the worker finds out what it had.
+        let change = |row: &&Row| has(&self.marks, row, mark.as_ref()) != Some(true);
+        let change: Vec<&Row> = rows.into_iter().filter(change).collect();
         if change.is_empty() {
             let text = marks_changed(None, 0, &[]) + &left_out_text(left_out, "be marked");
             return self.notice.say(text);
         }
         let marked = mark.is_some();
         self.flash.clear();
-        self.marks.set_selected(&change, mark, left_out);
+        self.marks.set_selected(change, mark, left_out);
         if marked && self.settings.in_use.go_to_next {
             self.go_on_after(last);
-        } else {
+        } else if let Some(index) = self.current.index() {
             // It stays current, even as a scan brings in photos before it.
-            if let Some(index) = self.current.index() {
-                self.current.pick(&self.rows, index);
-            }
+            self.current.pick(&self.rows, index);
         }
     }
 
@@ -9933,8 +9935,7 @@ mod tests {
 
     /// Which of the photos from `three_to_mark` have a sidecar, once every mark is written.
     fn have_sidecars(tmp: &tempfile::TempDir, app: &App) -> [bool; 3] {
-        let written = app.marks.when_written();
-        written.recv_timeout(Duration::from_secs(10)).unwrap();
+        wait_until_written(app);
         ["a.xmp", "b.xmp", "c.xmp"].map(|name| tmp.path().join(name).exists())
     }
 
