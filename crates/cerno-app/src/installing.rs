@@ -364,7 +364,7 @@ mod tests {
                 size: 1000,
             })?;
             let _ = started.send(());
-            crate::waits::until_true("Stop", || stop.load(Ordering::Relaxed));
+            crate::waits::comes(|| stop.load(Ordering::Relaxed));
             Err(Error::Stopped)
         });
         let mut installing = Installing::default();

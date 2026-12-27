@@ -1,8 +1,9 @@
 //! Waits for what Cerno does in the background, for the library tests and the tests in this folder.
 //! They share one limit, which is long enough for a busy computer, and a wait ends as soon as it can. When it gives up, it says what never came and what the window shows (#476).
 
-#![allow(dead_code, reason = "not every test binary uses both waits")]
+#![allow(dead_code, reason = "not every test binary uses every wait")]
 
+use std::fmt::Debug;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -46,6 +47,43 @@ pub fn until_true(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + PATIENCE;
     while !done() {
         assert!(Instant::now() < deadline, "{what:?} never came");
+        #[expect(clippy::disallowed_methods, reason = "this is the shared wait")]
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Waits as `until_true` does, but for less long, and gives whether it came. It's for a stand-in that runs
+/// on a thread of Cerno's, where a panic would hide what the test is about.
+pub fn comes(mut done: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + PATIENCE / 4;
+    while !done() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        #[expect(clippy::disallowed_methods, reason = "this is the shared wait")]
+        thread::sleep(Duration::from_millis(1));
+    }
+    true
+}
+
+/// Asks `now` until it gives `expected`, for a test that knows the whole answer. When it gives up, it
+/// says what came instead. `now` takes in the news itself, as with `until_true`.
+#[track_caller]
+pub fn until_equal<T, E>(what: &str, expected: &E, mut now: impl FnMut() -> T)
+where
+    T: PartialEq<E> + Debug,
+    E: Debug + ?Sized,
+{
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let came = now();
+        if came == *expected {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{what:?} never came to {expected:?}. The last was {came:?}"
+        );
         #[expect(clippy::disallowed_methods, reason = "this is the shared wait")]
         thread::sleep(Duration::from_millis(1));
     }
