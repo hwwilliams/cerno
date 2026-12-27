@@ -963,6 +963,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::thread;
 
+    use jiff::Timestamp;
+
     use super::*;
     use crate::pairing::Kind;
     use crate::sidecar::tests::is_root;
@@ -1022,6 +1024,11 @@ mod tests {
             format!("{} {:?}", name.display(), e.photo().kind())
         });
         photos.collect()
+    }
+
+    /// The sort time of the first photo under `root`.
+    fn time(scanned: &Scanned, root: &Path) -> Option<Timestamp> {
+        scanned.time(scanned.view(root).unwrap().entries()[0].photo())
     }
 
     /// Polls until a change comes for the photo with this base name.
@@ -1123,8 +1130,7 @@ mod tests {
         let root = tmp.path();
         let mut scan = watch(root);
         let sub = root.join("sub");
-        let time = |s: &Scanned| s.time(s.view(&sub).unwrap().entries()[0].photo());
-        let old = time(scan.scanned()).unwrap();
+        let old = time(scan.scanned(), &sub).unwrap();
         fs::rename(&sub, root.join(".sub")).unwrap();
         until(&mut scan, |s| s.tree().unwrap().total_subfolders() == 0);
         let photo = File::open(root.join(".sub/b.jpg")).unwrap();
@@ -1132,7 +1138,7 @@ mod tests {
         fs::rename(root.join(".sub"), &sub).unwrap();
         // The photo may come after the folder, since a file heard of just now is held back.
         until(&mut scan, |s| s.tree().unwrap().total_photos() == 2);
-        assert_ne!(time(scan.scanned()).unwrap(), old);
+        assert_ne!(time(scan.scanned(), &sub).unwrap(), old);
     }
 
     #[test]
@@ -1536,12 +1542,11 @@ mod tests {
         photo.set_modified(SystemTime::UNIX_EPOCH).unwrap();
         let mut scan = watch(root);
         let x = root.join("sub/x");
-        let time = |s: &Scanned| s.time(s.view(&x).unwrap().entries()[0].photo());
-        let old = time(scan.scanned());
+        let old = time(scan.scanned(), &x);
         fs::rename(root.join("sub"), root.join(".old")).unwrap();
         fs::rename(root.join(".other"), root.join("sub")).unwrap();
         assert!(change(&mut scan, "e").files);
-        assert_ne!(time(scan.scanned()), old);
+        assert_ne!(time(scan.scanned(), &x), old);
         add(root, "sub/x/f.jpg");
         until(&mut scan, |s| photos(s, &x).len() == 2);
         // Away and straight back.
@@ -1718,11 +1723,7 @@ mod tests {
         let root = tmp.path().join("shoot");
         let mut scan = watch(&root);
         let_late_news_pass(&mut scan);
-        let time = |s: &Scanned| {
-            let sub = s.view(&root.join("sub")).unwrap();
-            s.time(sub.entries()[0].photo()).unwrap()
-        };
-        let old = time(scan.scanned());
+        let old = time(scan.scanned(), &root.join("sub")).unwrap();
         let error = |s: &Scanned| s.tree().unwrap().error().map(io::Error::kind);
         fs::remove_dir_all(&root).unwrap();
         until(&mut scan, |s| error(s) == Some(io::ErrorKind::NotFound));
@@ -1736,7 +1737,7 @@ mod tests {
         fs::rename(tmp.path().join("other"), &root).unwrap();
         until(&mut scan, |s| s.tree().unwrap().total_photos() == 1);
         assert_eq!(error(scan.scanned()), None);
-        assert_ne!(time(scan.scanned()), old);
+        assert_ne!(time(scan.scanned(), &root.join("sub")).unwrap(), old);
         // It's watched from then on, with the folders in it.
         add(&root, "c.jpg");
         add(&root, "sub/d.jpg");
@@ -1770,16 +1771,21 @@ mod tests {
             follower.hear(Message::ReadAgain(vec![root.clone()]));
             assert!(follower.pass());
             assert!(sent.try_iter().count() > 0);
-            let mut waits = Vec::new();
-            for _ in 0..7 {
-                waits.push(follower.unread.wait.as_secs());
-                follower.unread.at = Instant::now();
-                assert!(follower.pass());
-                assert!(follower.unread.due().unwrap() > Instant::now());
-            }
-            assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30]);
-            assert_eq!(sent.try_iter().count(), 0, "the window knows");
+            assert_tried_ever_less_often(follower, sent);
         });
+    }
+
+    /// Has the folder that can't be read tried seven times, each time once it's due.
+    fn assert_tried_ever_less_often(follower: &mut Follower, sent: &Receiver<Update>) {
+        let mut waits = Vec::new();
+        for _ in 0..7 {
+            waits.push(follower.unread.wait.as_secs());
+            follower.unread.at = Instant::now();
+            assert!(follower.pass());
+            assert!(follower.unread.due().unwrap() > Instant::now());
+        }
+        assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30]);
+        assert_eq!(sent.try_iter().count(), 0, "the window knows");
     }
 
     #[test]
@@ -1793,15 +1799,7 @@ mod tests {
         let locked = Locked::new(sub.clone());
         unwatched(root, |follower, sent| {
             sent.try_iter().for_each(drop);
-            let mut waits = Vec::new();
-            for _ in 0..7 {
-                waits.push(follower.unread.wait.as_secs());
-                follower.unread.at = Instant::now();
-                assert!(follower.pass());
-                assert!(follower.unread.due().unwrap() > Instant::now());
-            }
-            assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30]);
-            assert_eq!(sent.try_iter().count(), 0, "the window knows");
+            assert_tried_ever_less_often(follower, sent);
             drop(locked);
             assert!(follower.pass());
             assert!(follower.folders[&sub].is_empty(), "it isn't time yet");
