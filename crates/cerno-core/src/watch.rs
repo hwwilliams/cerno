@@ -88,7 +88,11 @@ pub(crate) enum Message {
 /// Scans the tree under `root` as a plain scan does, then follows it until the scan is cancelled.
 /// `send` is the other end of `heard`.
 pub(crate) fn run(root: &Path, out: &Out, send: Sender<Message>, heard: &Receiver<Message>) {
-    let mut follower = Follower::new(root, out, Watching::new(root, send));
+    run_with(Watching::new(root, send), root, out, heard);
+}
+
+fn run_with(watching: Watching, root: &Path, out: &Out, heard: &Receiver<Message>) {
+    let mut follower = Follower::new(root, out, watching);
     if follower.scan() {
         follower.follow(heard);
     }
@@ -97,7 +101,7 @@ pub(crate) fn run(root: &Path, out: &Out, send: Sender<Message>, heard: &Receive
 /// The system's watch on the tree's folders.
 struct Watching {
     root: PathBuf,
-    watcher: Option<Box<dyn Watcher>>,
+    watcher: Option<Box<dyn Watcher + Send>>,
     /// Why the first folder that failed can't be watched, or none can.
     failed: Option<String>,
     /// The system's limit is reached, so no other folder can be watched either.
@@ -138,7 +142,11 @@ impl Watching {
         }
     }
 
-    fn with(root: PathBuf, watcher: Option<Box<dyn Watcher>>, failed: Option<String>) -> Watching {
+    fn with(
+        root: PathBuf,
+        watcher: Option<Box<dyn Watcher + Send>>,
+        failed: Option<String>,
+    ) -> Watching {
         Watching {
             root,
             watcher,
@@ -584,9 +592,6 @@ impl<'a> Follower<'a> {
 
     /// Looks at what was heard of, and sends what changed. Returns false when the scan was cancelled.
     fn pass(&mut self) -> bool {
-        for folder in self.watching.try_again() {
-            self.look_again(&folder);
-        }
         self.sort_seen();
         for (path, file) in &mut self.files.held {
             file.look(path);
@@ -649,10 +654,12 @@ impl<'a> Follower<'a> {
             && self.say_unwatched()
     }
 
-    /// Has `top` and every folder under it read again, and the files there that changed since the scan
-    /// began looked at, because what happened there wasn't heard.
-    fn look_again(&mut self, top: &Path) {
-        let folders: Vec<PathBuf> = self.under(top).cloned().collect();
+    /// Has `unheard` and every folder under them read again, and the files there that changed since the
+    /// scan began looked at, because what happened there wasn't heard.
+    fn look_again(&mut self, unheard: &[PathBuf]) {
+        // Each once, also when one is under another.
+        let folders = unheard.iter().flat_map(|folder| self.under(folder));
+        let folders: BTreeSet<PathBuf> = folders.cloned().collect();
         let photos = folders.iter().flat_map(|folder| &self.folders[folder]);
         let photos: Vec<&Photo> = photos.collect();
         let files = photos.par_iter().flat_map_iter(|photo| photo.files());
@@ -666,9 +673,11 @@ impl<'a> Follower<'a> {
 
     /// Sorts what was heard into files to look at and folders to read again.
     fn sort_seen(&mut self) {
+        let mut unheard = self.watching.try_again();
         if std::mem::take(&mut self.lost) {
-            self.look_again(self.root);
+            unheard.push(self.root.to_path_buf());
         }
+        self.look_again(&unheard);
         for (path, whole) in std::mem::take(&mut self.seen) {
             if self.folders.contains_key(&path) {
                 // It may be another folder by the same name, and then those under it are too.
@@ -1230,9 +1239,25 @@ mod tests {
 
     /// The system's watcher, which fails for one folder as long as `why` gives an error.
     struct Refusing {
-        watcher: Box<dyn Watcher>,
+        watcher: Box<dyn Watcher + Send>,
         folder: PathBuf,
-        why: Arc<Mutex<Option<notify::ErrorKind>>>,
+        why: Why,
+    }
+
+    /// Makes the error, since one can't be cloned.
+    type Why = Arc<Mutex<Option<fn() -> notify::ErrorKind>>>;
+
+    impl Refusing {
+        /// Has `watching` fail for `folder` as long as what this gives has an error.
+        fn put_in(watching: &mut Watching, folder: &Path) -> Why {
+            let why: Why = Arc::new(Mutex::new(Some(drive_error)));
+            watching.watcher = Some(Box::new(Refusing {
+                watcher: watching.watcher.take().unwrap(),
+                folder: folder.to_path_buf(),
+                why: why.clone(),
+            }));
+            why
+        }
     }
 
     impl Watcher for Refusing {
@@ -1241,8 +1266,8 @@ mod tests {
         }
 
         fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
-            match &*self.why.lock().unwrap() {
-                Some(why) if path == self.folder => Err(notify::Error::new(again(why))),
+            match *self.why.lock().unwrap() {
+                Some(why) if path == self.folder => Err(notify::Error::new(why())),
                 _ => self.watcher.watch(path, mode),
             }
         }
@@ -1256,16 +1281,6 @@ mod tests {
         }
     }
 
-    /// The same error once more, since they can't be cloned.
-    fn again(why: &notify::ErrorKind) -> notify::ErrorKind {
-        match why {
-            notify::ErrorKind::Io(e) => {
-                notify::ErrorKind::Io(io::Error::from_raw_os_error(e.raw_os_error().unwrap()))
-            }
-            _ => notify::ErrorKind::MaxFilesWatch,
-        }
-    }
-
     /// A drive error, as the system gives it.
     fn drive_error() -> notify::ErrorKind {
         notify::ErrorKind::Io(io::Error::from_raw_os_error(5))
@@ -1273,32 +1288,13 @@ mod tests {
 
     /// Scans `root` and follows it as `watch` does, but `folder` can't be watched until what this
     /// gives is None.
-    fn watch_refusing(
-        root: &Path,
-        folder: &Path,
-        why: notify::ErrorKind,
-    ) -> (Scan, Arc<Mutex<Option<notify::ErrorKind>>>) {
-        let why = Arc::new(Mutex::new(Some(why)));
-        let (watching, heard) = mpsc::channel();
-        let (send, refused) = (watching.clone(), why.clone());
-        let (root, folder) = (root.to_path_buf(), folder.to_path_buf());
-        let mut scan = Scan::spawn(
-            || {},
-            Some(watching),
-            move |out| {
-                let mut watching = Watching::new(&root, send);
-                let watcher = watching.watcher.take().unwrap();
-                watching.watcher = Some(Box::new(Refusing {
-                    watcher,
-                    folder,
-                    why: refused,
-                }));
-                let mut follower = Follower::new(&root, out, watching);
-                if follower.scan() {
-                    follower.follow(&heard);
-                }
-            },
-        );
+    fn watch_refusing(root: &Path, folder: &Path) -> (Scan, Why) {
+        let (send, heard) = mpsc::channel();
+        let mut watching = Watching::new(root, send.clone());
+        let why = Refusing::put_in(&mut watching, folder);
+        let root = root.to_path_buf();
+        let work = move |out: &Out| run_with(watching, &root, out, &heard);
+        let mut scan = Scan::spawn(|| {}, Some(send), work);
         while scan.wait() {}
         (scan, why)
     }
@@ -1309,7 +1305,7 @@ mod tests {
     fn a_folder_that_cant_be_watched_doesnt_stop_the_others() {
         let tmp = shoot(&["a/a.jpg", "b/b.jpg", "c/c.jpg"]);
         let root = tmp.path();
-        let (mut scan, why) = watch_refusing(root, &root.join("b"), drive_error());
+        let (mut scan, why) = watch_refusing(root, &root.join("b"));
         assert!(matches!(scan.take_unwatched(), Some(Unwatched::Failed(_))));
         add(root, "c/new.jpg");
         until(&mut scan, |s| photos(s, &root.join("c")).len() == 2);
@@ -1334,7 +1330,7 @@ mod tests {
     fn an_open_folder_that_cant_be_watched_at_first_is_followed_later() {
         let tmp = shoot(&["a.jpg", "sub/b.jpg"]);
         let root = tmp.path();
-        let (mut scan, why) = watch_refusing(root, root, drive_error());
+        let (mut scan, why) = watch_refusing(root, root);
         assert!(scan.take_unwatched().is_some());
         add(root, "sub/c.jpg");
         add(root, "d.jpg");
@@ -1352,16 +1348,11 @@ mod tests {
         let root = tmp.path();
         let (send, _heard) = mpsc::channel();
         let mut watching = Watching::new(root, send);
-        let why = Arc::new(Mutex::new(Some(drive_error())));
-        watching.watcher = Some(Box::new(Refusing {
-            watcher: watching.watcher.take().unwrap(),
-            folder: root.to_path_buf(),
-            why: why.clone(),
-        }));
+        let why = Refusing::put_in(&mut watching, root);
         watching.add(root);
         let said = watching.failed.clone();
         assert!(watching.unwatched.due().is_some());
-        *why.lock().unwrap() = Some(notify::ErrorKind::MaxFilesWatch);
+        *why.lock().unwrap() = Some(|| notify::ErrorKind::MaxFilesWatch);
         watching.unwatched.at = Instant::now();
         assert!(watching.try_again().is_empty());
         assert_eq!(watching.unwatched.due(), None);
