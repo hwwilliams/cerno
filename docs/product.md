@@ -219,6 +219,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-202 | A DNG without a preview is developed in the background for its thumbnail, one DNG at a time (user, 2026-12-27). Stars saved inside a DNG show as the camera's do (D-188). A crop that Lightroom saved inside a photo's file doesn't show for now, whatever the format. Reading it comes later, once there are sample files. An exported photo must never be cropped twice. |
 | D-203 | In the browser view, only the status bar and the Show section give a move target's name (user, 2026-12-27). A photo marked for a move used to show the key and the name under its thumbnail, over the picture and in the status bar, which looked messy. The line under the thumbnail now has the key alone, and hovering over the thumbnail shows the name. The shot details show the mark only in full view, which has no status bar and no thumbnails. |
 | D-204 | More formats come in two steps (user, 2026-12-27). One adds picture formats that take little work, such as TGA, QOI and MPO. They're view-only, as a GIF is (D-180). Radiance HDR and OpenEXR files wait until Cerno can show HDR (D-198). The other adds raw files from more cameras, such as Hasselblad, Leaf and Phase One, after the first eight formats (D-200). One without a JPEG inside is developed in the background for its thumbnail, as a DNG is (D-202). A Sigma X3F shows only the JPEG inside it, with a message that the raw can't be developed. Formats that take a lot of work wait until there is a real file to open. Cerno won't show formats that have no known open decoder, or that need their maker's software or LibreOffice. It also won't show those where only the metadata can be read. These formats are BRAW, R3D, N-RAW, X-OCN, Canon's RMF, PDN, CLIP, Affinity files, CorelDRAW, ODG and Visio files, CS1 and RWZ. |
+| D-205 | Cerno will play animated GIFs, which show only their first frame today (D-180). A GIF plays in the large picture of the browser view and in full view, and its thumbnail stays still (user, 2026-12-27). It starts when it becomes the current photo, and stops when another photo does. Space pauses it and plays it again. While a button has the keyboard focus, Space presses that button instead. The GIF repeats as often as its file says. Animated PNG and WebP files keep their still picture until GIFs play well. |
 
 ## Scope
 
@@ -264,7 +265,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Later | Show a crop that Lightroom saved inside a photo's file (D-202) |
 | Later | Show HDR photos in HDR (D-198), and Radiance HDR and OpenEXR files (D-204) |
 | Later | Mark and export PNG and WebP files (D-193, D-199) |
-| Later | Play animated GIFs |
+| Later | Play animated GIFs, and then animated PNG and WebP files (D-205) |
 | Later | Show the focus point, and zoom to it (D-98) |
 | Later | Group bursts and brackets in the strip and grid (D-99, D-131) |
 | Later | Show clipped highlights (D-100) |
