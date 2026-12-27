@@ -228,9 +228,9 @@ struct Change {
     write: u64,
     /// Taken back. It's kept until that has been written, since that can still fail.
     undone: bool,
-    /// Its photo wasn't there when an undo was last written. The photo may only be on a drive that comes back,
-    /// so undo takes these back once nothing else is left.
-    gone: bool,
+    /// The number of the last write that failed because its photo wasn't there, or had become a duplicate. The
+    /// photo may only be on a drive that comes back, so undo tries these again once nothing else is left.
+    put_off: Option<u64>,
 }
 
 /// What a change was made with. Undo takes back a whole step.
@@ -396,6 +396,20 @@ pub enum Given {
     Border(Option<Border>),
 }
 
+impl Given {
+    /// What a message ends with when `count` of the selected photos were left out, since they can't have this.
+    pub fn left_out(&self, count: usize) -> String {
+        let have = match self {
+            Given::Mark(_) => "be marked",
+            Given::Border(_) => "have one",
+        };
+        match count {
+            0 => String::new(),
+            _ => format!(" {count} of the selected files can't {have}."),
+        }
+    }
+}
+
 /// A batch of marks or borders that has been written.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finished {
@@ -414,6 +428,8 @@ pub struct Failed {
     error: io::Error,
     /// How many photos of its batch failed.
     count: usize,
+    /// What `Given::left_out` says of the batch, when no `Finished` says it.
+    left_out: String,
 }
 
 impl fmt::Display for Failed {
@@ -421,12 +437,16 @@ impl fmt::Display for Failed {
         let name = self.photo.base().to_string_lossy();
         let action = self.action[usize::from(self.count > 1)];
         match self.count {
-            1 => write!(f, "Can't {action} {name}: {}", self.error),
+            1 => write!(f, "Can't {action} {name}: {}", self.error)?,
             n => write!(
                 f,
                 "Can't {action} {n} photos. The first is {name}: {}",
                 self.error
-            ),
+            )?,
+        }
+        match self.left_out.as_str() {
+            "" => Ok(()),
+            left_out => write!(f, ".{left_out}"),
         }
     }
 }
@@ -530,6 +550,7 @@ impl Marks {
                         action: ["change the mark of", "change the marks of"],
                         error,
                         count: 1,
+                        left_out: String::new(),
                     });
                     match write.batch {
                         Some(batch) => failures.extend(self.batch_done(batch, changed, failed)),
@@ -552,6 +573,7 @@ impl Marks {
                             action: ["turn"; 2],
                             error,
                             count: 1,
+                            left_out: String::new(),
                         }),
                     }
                 }
@@ -576,6 +598,7 @@ impl Marks {
                             action: ["change the crop of"; 2],
                             error,
                             count: 1,
+                            left_out: String::new(),
                         }),
                     }
                 }
@@ -608,6 +631,7 @@ impl Marks {
                         action: ["change the border of", "change the borders of"],
                         error,
                         count: 1,
+                        left_out: String::new(),
                     });
                     failures.extend(self.batch_done(batch, true, failed));
                 }
@@ -630,16 +654,19 @@ impl Marks {
             return None;
         }
         let batch = self.in_flight.remove(&batch)?;
-        if let Some(given) = batch.given
-            && (batch.changed > 0 || batch.failed.is_none())
-        {
-            self.finished.push(Finished {
+        let mut failed = batch.failed;
+        match (batch.given, &mut failed) {
+            (Some(given), Some(failed)) if batch.changed == 0 => {
+                failed.left_out = given.left_out(batch.left_out);
+            }
+            (Some(given), _) => self.finished.push(Finished {
                 given,
                 photos: batch.changed,
                 left_out: batch.left_out,
-            });
+            }),
+            (None, _) => {}
         }
-        batch.failed
+        failed
     }
 
     /// Takes in what was `read` for a photo. A mark or a crop made since stays, as it's about to be
@@ -730,7 +757,7 @@ impl Marks {
             before,
             write: self.writes,
             undone: false,
-            gone: false,
+            put_off: None,
         });
     }
 
@@ -781,7 +808,7 @@ impl Marks {
                 before,
                 write: self.writes,
                 undone: false,
-                gone: false,
+                put_off: None,
             });
         }
         self.queue(edits);
@@ -816,16 +843,20 @@ impl Marks {
 
     /// The changes that `undo` takes back: what's left to undo of the last step.
     fn last_changes(&self) -> Vec<usize> {
-        let last = |gone| (self.changes.iter()).rposition(|c| !c.undone && c.gone == gone);
-        let Some(last) = last(false).or_else(|| last(true)) else {
+        let left = (self.changes.iter().enumerate().rev()).filter(|(_, change)| !change.undone);
+        // Of those put off, the one tried longest ago comes first, so none keeps the others waiting. The last
+        // change is the first of equals.
+        let Some((last, _)) = left.min_by_key(|(_, change)| change.put_off) else {
             return Vec::new();
         };
-        let Change { step, gone, .. } = self.changes[last];
+        let Change { step, put_off, .. } = self.changes[last];
         if step == Step::Mark {
             return vec![last];
         }
         let changes = self.changes.iter().enumerate();
-        let left = changes.filter(|(_, c)| !c.undone && c.gone == gone && c.step == step);
+        let left = changes.filter(|(_, c)| {
+            !c.undone && c.put_off.is_some() == put_off.is_some() && c.step == step
+        });
         left.map(|(i, _)| i).collect()
     }
 
@@ -1118,11 +1149,13 @@ fn settle(changes: &mut Vec<Change>, write: &Write, result: io::Result<Written>)
         What::Undo(number) => number,
     };
     let base = write.base();
-    let gone = (result.as_ref()).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
-    if gone || changes.iter().any(|change| change.gone) {
+    let no_photo = (result.as_ref())
+        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound || !write.photo.can_be_marked());
+    let put_off = no_photo.then_some(write.number);
+    if no_photo || changes.iter().any(|change| change.put_off.is_some()) {
         let of_photo = changes.iter_mut();
         for change in of_photo.filter(|change| has_base(&change.row.key, &base)) {
-            change.gone = gone;
+            change.put_off = put_off;
         }
     }
     // They're in the order they were written.
@@ -2416,6 +2449,78 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn undo_goes_past_a_photo_that_has_become_a_duplicate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.set(&rows[0], delete());
+        marks.set(&rows[1], delete());
+        // Another JPEG with its base name came, which sorts before it (D-72).
+        let other = tmp.path().join("b.jpeg");
+        std::fs::copy(&rows[1].key, &other).unwrap();
+        let photos = cerno_core::pair([other, rows[1].key.clone()]);
+        let duplicate = photos.into_iter().find(|photo| !photo.can_be_marked());
+        let mut now = rows[1].clone();
+        now.photo = duplicate.unwrap();
+        now.key = now.photo.key().unwrap().to_owned();
+        marks.undo(|_| now.clone());
+        let failed = written(&mut marks).1;
+        assert!(
+            failed[0].contains("a duplicate has no sidecar"),
+            "{failed:?}"
+        );
+        assert_eq!(marks.to_undo(), Some(ToUndo::Mark(&rows[0])));
+
+        // It stays a duplicate, which doesn't keep undo from a photo that comes back.
+        let away = tmp.path().join("away");
+        std::fs::rename(&rows[0].key, &away).unwrap();
+        marks.undo(Row::clone);
+        assert_eq!(written(&mut marks).1.len(), 1);
+        std::fs::rename(&away, &rows[0].key).unwrap();
+        assert_eq!(marks.to_undo(), Some(ToUndo::Mark(&rows[1])));
+        marks.undo(|_| now.clone());
+        assert_eq!(written(&mut marks).1.len(), 1);
+        assert_eq!(marks.to_undo(), Some(ToUndo::Mark(&rows[0])));
+        marks.undo(Row::clone);
+        assert!(written(&mut marks).1.is_empty());
+        assert!(holds(&rows[0], None));
+    }
+
+    #[test]
+    fn undo_tries_a_photo_again_whose_sidecar_isnt_a_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.set(&rows[0], delete());
+        marks.set(&rows[1], delete());
+        assert!(written(&mut marks).1.is_empty());
+        let (sidecar, away) = (tmp.path().join("b.xmp"), tmp.path().join("away"));
+        std::fs::rename(&sidecar, &away).unwrap();
+        std::fs::create_dir(&sidecar).unwrap();
+        marks.undo(Row::clone);
+        assert_eq!(written(&mut marks).1.len(), 1);
+        assert_eq!(marks.to_undo(), Some(ToUndo::Mark(&rows[1])));
+        std::fs::remove_dir(&sidecar).unwrap();
+        std::fs::rename(&away, &sidecar).unwrap();
+        marks.undo(Row::clone);
+        assert!(written(&mut marks).1.is_empty());
+        assert!(!sidecar.exists());
+    }
+
+    #[test]
+    fn a_group_that_fails_altogether_still_counts_the_files_left_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let row = photo_that_can_fail(tmp.path());
+        set_read_only(&row, true);
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.set_selected([&row], delete(), 1);
+        let text = "Can't change the mark of a: the sidecar is read-only. \
+                    1 of the selected files can't be marked.";
+        assert_eq!(written(&mut marks), (vec![], vec![text.to_owned()]));
+        set_read_only(&row, false);
+    }
+
+    #[test]
     fn undo_takes_back_the_marks_on_a_drive_that_was_away_once_its_back() {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a", "b", "c"]);
@@ -2444,8 +2549,9 @@ pub(crate) mod tests {
             ToUndo::Mark(&rows[1]),
             ToUndo::Selected(vec![&rows[1]]),
             ToUndo::Mark(&rows[1]),
-            ToUndo::Mark(&rows[2]),
+            // The other one was tried since.
             ToUndo::Selected(vec![&rows[0]]),
+            ToUndo::Mark(&rows[2]),
         ] {
             assert_eq!(marks.to_undo(), Some(left));
             marks.undo(Row::clone);

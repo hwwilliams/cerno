@@ -89,6 +89,9 @@ const REBUILD_EVERY: Duration = Duration::from_millis(100);
 /// asks for attention.
 const FOCUS_WAIT: Duration = Duration::from_millis(200);
 
+/// How long a mark key may read the selected photos' sidecars, which holds up the window.
+const MARKS_READ_FOR: Duration = Duration::from_millis(100);
+
 /// The long side thumbnails are loaded at, in points. Every layout draws them this size or
 /// smaller, so they share one set.
 const THUMB_LONG: f32 = 240.0;
@@ -1330,7 +1333,6 @@ impl App {
         }
         if let Some(key) = clicked {
             self.mark(key);
-            self.reveal = true;
             ui.ctx().request_discard("a mark key was clicked");
         }
     }
@@ -2278,7 +2280,8 @@ impl App {
                 let left_out = (selected + usize::from(!has_current)) - rows.len();
                 if rows.len() == 1 && saved == Some(border) {
                     let text = "The border hasn't changed.".to_owned();
-                    self.notice.say(text + &left_out_text(left_out, "have one"));
+                    self.notice
+                        .say(text + &Given::Border(None).left_out(left_out));
                 } else {
                     self.last_border = Some(border);
                     // `poll_marks` says when it's saved.
@@ -2875,7 +2878,8 @@ impl App {
     fn act(&mut self, act: Act, ctx: &egui::Context) {
         // A key that leaves the photo where it is still brings it back into view. Opening a dialog
         // leaves the view as it is, and so do H, I, F, C and B, which change only the picture, and Esc
-        // when it only selects no photo. U moves the view only when it finds a photo.
+        // when it only selects no photo. U moves the view only when it finds a photo. A mark key can leave
+        // the current photo out (`mark`).
         self.reveal |= !matches!(
             act,
             Act::Open(_)
@@ -2885,6 +2889,7 @@ impl App {
                 | Act::Crop
                 | Act::Border
                 | Act::Deselect
+                | Act::Mark(_)
                 | Act::Unmarked { .. }
         );
         match act {
@@ -2991,16 +2996,20 @@ impl App {
         self.held_u.ended = true;
     }
 
-    /// Marks the current photo for what `key` stands for, and goes on to the next photo when Settings
-    /// say so (D-18). The key for the mark the photo has clears it, and stays on the photo (D-28).
-    /// The picture shows the mark for a moment.
+    /// Whether a mark goes to the selected photos, rather than to the current one (D-190). In full view, the
+    /// selection can't be seen. In side by side, the active side's photo gets it.
+    fn acts_on_selected(&self) -> bool {
+        !self.selection.is_empty() && !self.full_view && self.compare.is_none()
+    }
+
+    /// Marks the photos that `key` acts on for what it stands for: the selected ones, or else the current one.
     fn mark(&mut self, key: MarkKey) {
-        let Some(index) = self.current.index() else {
+        let on_selected = self.acts_on_selected();
+        // The selected photos stay in view, wherever the current one is.
+        self.reveal |= !on_selected;
+        if self.current_row().is_none() {
             return;
-        };
-        let Some(row) = self.rows.get(index) else {
-            return;
-        };
+        }
         let settings = &self.settings.in_use;
         let mark = match key {
             MarkKey::Clear => None,
@@ -3017,15 +3026,28 @@ impl App {
             }
             MarkKey::Target(i) => Some(Mark::Move(settings.targets[i].folder.clone())),
         };
+        if on_selected {
+            self.mark_selected(mark);
+        } else {
+            self.mark_current(mark);
+        }
+    }
+
+    /// Gives the current photo `mark`, or none, and goes on to the next photo when Settings say so (D-18).
+    /// When the photo has the mark already, it's cleared, and the photo stays current (D-28). The picture
+    /// shows the mark for a moment.
+    fn mark_current(&mut self, mark: Option<Mark>) {
+        let Some(index) = self.current.index() else {
+            return;
+        };
+        let Some(row) = self.rows.get(index) else {
+            return;
+        };
         if !row.can_be_marked() && mark.is_some() {
             return self.refuse(index, "marked");
         }
         let now = self.marks.read_now(row);
-        let same = match (&now, &mark) {
-            (Some(Mark::Move(now)), Some(Mark::Move(mark))) => list::same_folder(now, mark),
-            _ => now == mark,
-        };
-        let mark = mark.filter(|_| !same);
+        let mark = mark.filter(|mark| !is_mark(now.as_ref(), Some(mark)));
         if mark == now {
             // There's no mark to clear, or there's one that can't be read.
             if let Err(error) = marks::try_read(&row.photo) {
@@ -3035,6 +3057,7 @@ impl App {
             }
             return;
         }
+        let settings = &self.settings.in_use;
         let time = self.ctx.input(|i| i.time);
         self.flash.set(mark.as_ref(), &settings.targets, time);
         let marked = mark.is_some();
@@ -3045,6 +3068,68 @@ impl App {
             // It stays current, even as a scan brings in photos before it.
             self.current.pick(&self.rows, index);
         }
+    }
+
+    /// Gives the selected photos `mark`, or none (D-190). When each of them has the mark already, it's cleared
+    /// from all of them. `poll_marks` says how many changed, so the picture, which may be of another photo,
+    /// shows no mark. A mark goes on to the photo after the last of them when Settings say so (D-191).
+    fn mark_selected(&mut self, mark: Option<Mark>) {
+        let is_in = |(_, row): &(usize, &Row)| self.selection.contains(&row.key);
+        let selected: Vec<_> = self.rows.iter().enumerate().filter(is_in).collect();
+        let Some(&(last, _)) = selected.last() else {
+            return;
+        };
+        let rows = selected.iter().map(|&(_, row)| row);
+        let rows: Vec<&Row> = rows.filter(|row| row.can_be_marked()).collect();
+        let left_out = selected.len() - rows.len();
+        if rows.is_empty() {
+            return match left_out {
+                1 => self.refuse(last, "marked"),
+                _ => self
+                    .notice
+                    .warn("None of the selected files can be marked."),
+            };
+        }
+        // None for one that hasn't been read yet.
+        let has = |marks: &Marks, row: &Row, mark: Option<&Mark>| {
+            let now = marks.known(&row.key)?;
+            Some(now.is_ok_and(|now| is_mark(now, mark)))
+        };
+        // Mostly they've all been read by now. The ones that haven't are read here, when each of the others has
+        // the mark. When that takes too long, they all get the mark, which changes none that has it.
+        let until = Instant::now() + MARKS_READ_FOR;
+        let mut all_have = |mark: &Mark| {
+            let mark = Some(mark);
+            (rows.iter()).all(|row| has(&self.marks, row, mark) != Some(false))
+                && (rows.iter()).all(|row| {
+                    Instant::now() < until && is_mark(self.marks.read_now(row).as_ref(), mark)
+                })
+        };
+        let mark = mark.filter(|mark| !all_have(mark));
+        // One that hasn't been read is written too, and the worker finds out what it had.
+        let change = |row: &&Row| has(&self.marks, row, mark.as_ref()) != Some(true);
+        let change: Vec<&Row> = rows.into_iter().filter(change).collect();
+        if change.is_empty() {
+            let text = marks_changed(None, 0, &[]) + &Given::Mark(None).left_out(left_out);
+            return self.notice.say(text);
+        }
+        let marked = mark.is_some();
+        self.flash.clear();
+        self.marks.set_selected(change, mark, left_out);
+        if marked && self.settings.in_use.go_to_next {
+            self.go_on_after(last);
+        } else if let Some(index) = self.current.index() {
+            // It stays current, even as a scan brings in photos before it.
+            self.current.pick(&self.rows, index);
+        }
+    }
+
+    /// Goes to the photo after the one at `last`, the last of the selected photos, and selects none (D-191).
+    fn go_on_after(&mut self, last: usize) {
+        self.current.pick(&self.rows, last);
+        self.current.go(&self.rows, Move::Next, 1, None);
+        self.selection.clear();
+        self.reveal = true;
     }
 
     /// Turns the current photo 90°, and stays on it (D-105). It shows once the sidecar has it.
@@ -3201,17 +3286,18 @@ impl App {
                 photos,
                 left_out,
             } = finished;
-            let (text, have) = match given {
+            let left_out = given.left_out(left_out);
+            let text = match given {
                 Given::Border(border) => {
                     self.kept_border = border.or(self.kept_border);
-                    (border_saved(border, photos), "have one")
+                    border_saved(border, photos)
                 }
                 Given::Mark(mark) => {
                     let targets = &self.settings.in_use.targets;
-                    (marks_changed(mark.as_ref(), photos, targets), "be marked")
+                    marks_changed(mark.as_ref(), photos, targets)
                 }
             };
-            self.notice.say(text + &left_out_text(left_out, have));
+            self.notice.say(text + &left_out);
         }
         for key in self.marks.take_turned() {
             self.picture.renew(&key);
@@ -4546,6 +4632,15 @@ fn border_saved(border: Option<Border>, photos: usize) -> String {
     }
 }
 
+/// Whether `now` is the same mark as `mark`, or neither is there. A move is the same when it goes to the same
+/// folder, however that's written.
+fn is_mark(now: Option<&Mark>, mark: Option<&Mark>) -> bool {
+    match (now, mark) {
+        (Some(Mark::Move(now)), Some(Mark::Move(mark))) => list::same_folder(now, mark),
+        _ => now == mark,
+    }
+}
+
 /// The message for a key that gave the selected photos `mark`, or cleared their marks. `photos` is how many
 /// of them it changed.
 fn marks_changed(mark: Option<&Mark>, photos: usize, targets: &[MoveTarget]) -> String {
@@ -4563,15 +4658,6 @@ fn marks_changed(mark: Option<&Mark>, photos: usize, targets: &[MoveTarget]) -> 
     match list::tag_texts(mark, targets).and_then(|mut texts| texts.next()) {
         Some(target) => format!("{count} marked for {target}."),
         None => format!("{count} {}.", list::mark_label(mark)),
-    }
-}
-
-/// What a message ends with when some of the selected photos were left out, since they can't `have` what the
-/// others got, such as "have one" or "be marked".
-fn left_out_text(left_out: usize, have: &str) -> String {
-    match left_out {
-        0 => String::new(),
-        _ => format!(" {left_out} of the selected files can't {have}."),
     }
 }
 
@@ -9831,27 +9917,50 @@ mod tests {
         assert_eq!(app.selection.len(), 3);
     }
 
-    #[test]
-    fn a_mark_with_photos_selected_goes_to_the_current_photo_only() {
+    /// Three JPEGs with every mark read, where a mark goes to the next photo when `go_to_next` says so.
+    fn three_to_mark(go_to_next: bool) -> (tempfile::TempDir, App) {
         let tmp = shoot(&["a.jpg", "b.jpg", "c.jpg"]);
-        let folder = Some(tmp.path().to_path_buf());
         let settings = Settings {
-            go_to_next: false,
+            go_to_next,
             ..Settings::default()
         };
-        let mut app =
-            App::new(&egui::Context::default(), folder, None).with_settings(None, settings, None);
+        let folder = Some(tmp.path().to_path_buf());
+        let app = App::new(&egui::Context::default(), folder, None);
+        let mut app = app.with_settings(None, settings, None);
         settle(&mut app);
         read_marks(&mut app);
+        (tmp, app)
+    }
+
+    /// Which of the photos from `three_to_mark` have a sidecar, once every mark is written.
+    fn have_sidecars(tmp: &tempfile::TempDir, app: &App) -> [bool; 3] {
+        wait_until_written(app);
+        ["a.xmp", "b.xmp", "c.xmp"].map(|name| tmp.path().join(name).exists())
+    }
+
+    #[test]
+    fn a_mark_with_photos_selected_goes_to_them_and_leaves_the_current_photo_out() {
+        for go_to_next in [false, true] {
+            let (tmp, mut app) = three_to_mark(go_to_next);
+            let keys = [0, 1].map(|i| app.rows[i].key.clone());
+            keys.iter().for_each(|key| app.selection.toggle(key));
+            app.current.pick(&app.rows, 2);
+            app.mark(MarkKey::Delete);
+            assert_eq!(have_sidecars(&tmp, &app), [true, true, false]);
+            // The photo after the last one selected is the current one here either way.
+            assert_eq!(app.current.index(), Some(2));
+            assert_eq!(app.selection.len(), if go_to_next { 0 } else { 2 });
+        }
+    }
+
+    #[test]
+    fn a_mark_in_full_view_goes_to_the_photo_shown_and_keeps_the_selection() {
+        let (tmp, mut app) = three_to_mark(true);
         select_all(&mut app);
-        app.current.pick(&app.rows, 1);
+        app.full_view = true;
         app.mark(MarkKey::Delete);
-        app.marks
-            .when_written()
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap();
-        let sidecars = ["a.xmp", "b.xmp", "c.xmp"].map(|name| tmp.path().join(name).exists());
-        assert_eq!(sidecars, [false, true, false]);
+        assert_eq!(have_sidecars(&tmp, &app), [true, false, false]);
+        assert_eq!(app.current.index(), Some(1));
         assert_eq!(app.selection.len(), 3);
     }
 
