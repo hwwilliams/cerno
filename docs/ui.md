@@ -349,11 +349,12 @@ In both kinds, the mouse wheel, a pinch and Z zoom, and a middle-button drag pan
 The crop bar takes the place of the strip, or of the grid, while crop mode is on (D-113). It has the ratios and three buttons:
 - **Save** (Enter) writes the crop to the sidecar and leaves crop mode. Settings can then have Cerno go to the next photo (D-191).
 - **Cancel** (Esc) leaves crop mode and drops the changes made since C was pressed. A crop saved earlier stays as it was.
-- **Remove crop** (Backspace) deletes the crop saved in the sidecar, so the photo goes back to its full frame. The button shows only when the photo has a saved crop.
+- **Remove crop** (Backspace) deletes the crop saved in the sidecar, so the photo goes back to its full frame. The button shows only when the photo has a saved crop. It's there for one that can't be read too (#471).
 
 The bar also says what a drag does, and how far the photo is zoomed in. When the bar is too narrow for one row, its buttons wrap onto more rows.
 
 - **A saved crop opens as a free crop**, with its box and its handles, whichever kind it was made with.
+- **A saved crop that can't be read** opens with no box, because the photo shows whole. The bar says that the crop can't be read. Remove crop then deletes it, and Save writes a new crop in its place. A crop that another app has switched off counts as no crop.
 - **Nothing else is drawn over the photo.** The shot details, the focus point, the clipped highlights and full view's buttons are hidden until crop mode ends. A message shows over the crop bar, and goes away by itself. The warnings that stay until you close them wait until crop mode ends.
 - **Only the crop's own keys and the zoom keys act on the photo.** Marking, rating, Clear all, turning, undo and moving to another photo wait until crop mode ends. Settings, the key list, Export and Apply marks still open.
 - **Crop mode ends when another photo becomes the current one**, such as after a click on a folder. The changes are dropped, as with Cancel. The same happens when another app tilts the photo's crop, and a warning says so.
@@ -452,7 +453,7 @@ E opens the export dialog. Nothing is written until Export is pressed.
   - `{preset}` is the size's name in lower case, with a `-` for each run of spaces, such as `under-10-mb`. A custom size gives `custom`.
   - `{date}` is the day the photo was taken, such as `2026-12-20`. A photo with no capture time in its EXIF gets the day its file was saved, which is how the views sort it (D-76).
   - `{n}` counts the photos of the export in the order of the view, starting at `001`. It has as many digits as the number of photos in the export, and at least three. So an export of 1,200 photos starts at `0001`.
-- **If a file with that name exists:** add a number (`_2`, `_3`), skip that photo, or replace the file. Adding a number is the default. Replace never overwrites a photo's own files (D-45).
+- **If a file with that name exists:** add a number (`_2`, `_3`), skip that photo, or replace the file. Adding a number is the default. Replace never overwrites a photo's own files (D-45), or a file that is new in the folder since Export was pressed (#490).
 
 The summary at the bottom gives the number of photos and the export size. It also gives the number converted from RAF and the first file name. With Apply crops on, it counts the photos with a crop and those with a tilted crop. With Add borders on, it counts the photos with a border. When either box is ticked, it also counts the photos that export skips because their sidecars can't be read. With both boxes off, those photos are exported too, with the turn the camera gave them. The summary then says how many there are, and that a saved turn could be missing from them (#470). Files are saved as sRGB JPEGs (D-51). The export runs in the background with a progress bar in the footer, so culling can go on (D-47). A Stop button beside the bar finishes the photo it's on and keeps the files already saved. At the end, a message says how many photos were exported and where. When some weren't, it counts them and gives the reason for the first. It also counts the photos saved without a block of metadata that Cerno couldn't read (D-137), and those saved whole because their crop is tilted. Export stays off until a running export finishes.
 

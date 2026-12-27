@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::thread;
+use std::time::SystemTime;
 
 use cerno_core::border::WordChoices;
 use cerno_core::export::{self, Export, FullSize, OutputFolder};
@@ -251,7 +252,7 @@ impl Sidecars {
                     match marks.crop(key) {
                         Some(SavedCrop::Straight(_)) => sidecars.applied += 1,
                         Some(SavedCrop::Tilted) => sidecars.tilted += 1,
-                        None => {}
+                        Some(SavedCrop::Damaged) | None => {}
                     }
                     sidecars.borders += usize::from(marks.border(key).is_some());
                 }
@@ -505,6 +506,7 @@ impl<'a> Plan<'a> {
             folder_text: folder_text(picked.folder.trim()),
             if_exists: picked.if_exists,
             protected,
+            pressed: SystemTime::now(),
             written: window.marks.when_written(),
         })
     }

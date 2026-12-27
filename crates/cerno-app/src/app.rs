@@ -1954,7 +1954,7 @@ impl App {
         if space.size().min_elem() * ppp >= 1.0 {
             self.want_near(space, ppp);
         }
-        let saved = self.marks.applied_crop(&key);
+        let crop = self.marks.crop(&key);
         let shown = picture_of(&self.picture, self.changing(), &key, &photo);
         self.drawn = (!matches!(shown, Shown::Loading)).then(|| key.clone());
         let is_ready = matches!(shown, Shown::Ready(_));
@@ -1981,7 +1981,7 @@ impl App {
         };
         mode.bar_at = Some(around_bar.y_range());
         if let Some(shape) = shape {
-            mode.lay_out(shape, saved);
+            mode.lay_out(shape, crop.and_then(SavedCrop::applied));
             mode.drag(ui, &response, rect);
             mode.show(ui, view, rect, darkness);
         }
@@ -1989,10 +1989,8 @@ impl App {
             .rect_filled(around_bar, 0.0, ui.visuals().panel_fill);
         let area = egui::ScrollArea::vertical().id_salt("crop bar");
         let bar = egui::UiBuilder::new().max_rect(bar);
-        let pressed = ui.scope_builder(bar, |ui| {
-            area.show(ui, |ui| mode.bar(ui, saved.is_some(), zoom))
-                .inner
-        });
+        let pressed =
+            ui.scope_builder(bar, |ui| area.show(ui, |ui| mode.bar(ui, crop, zoom)).inner);
         if let Some(pressed) = pressed.inner {
             self.act(Act::CropBar(pressed), &ui.ctx().clone());
             ui.ctx()
@@ -2077,7 +2075,9 @@ impl App {
         let Some(mode) = (self.crop_mode.as_mut()).filter(|mode| mode.is_on(&row.key)) else {
             return;
         };
-        let saved = self.marks.applied_crop(&row.key);
+        let crop = self.marks.crop(&row.key);
+        let saved = crop.and_then(SavedCrop::applied);
+        let is_removable = crop.is_some_and(SavedCrop::is_removable);
         match pressed {
             BarButton::Kind(kind) => {
                 mode.pick(kind);
@@ -2088,7 +2088,7 @@ impl App {
                     None => return self.notice.say("The picture is still loading."),
                     Some(ToSave::NoBox) => self.notice.say("No crop drawn."),
                     Some(ToSave::Same) => self.notice.say("The crop hasn't changed."),
-                    Some(ToSave::Whole) if saved.is_some() => self.marks.set_crop(row, None),
+                    Some(ToSave::Whole) if is_removable => self.marks.set_crop(row, None),
                     Some(ToSave::Whole) => {
                         self.notice
                             .say("No crop saved, since the whole photo is in it.");
@@ -2099,7 +2099,7 @@ impl App {
             }
             BarButton::Cancel => {}
             // Its button isn't there.
-            BarButton::Remove if saved.is_none() => return,
+            BarButton::Remove if !is_removable => return,
             BarButton::Remove => self.marks.set_crop(row, None),
         }
         self.leave_crop_mode(ctx);

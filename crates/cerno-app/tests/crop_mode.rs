@@ -51,7 +51,7 @@ fn photo(folder: &Path, name: &str) -> Photo {
 fn crop_of_a(folder: &Path) -> Option<[f64; 4]> {
     match cerno_core::read_crop(&photo(folder, "a.jpg")).unwrap()? {
         SavedCrop::Straight(crop) => Some(crop.edges()),
-        SavedCrop::Tilted => panic!("a tilted crop"),
+        other => panic!("{other:?}"),
     }
 }
 
@@ -513,6 +513,64 @@ fn a_crop_keeps_the_mark_the_turn_and_another_apps_fields() {
     assert_eq!(kept(&mut harness, REMOVED), before);
 }
 
+/// The fields of a crop whose left edge can't be read.
+const DAMAGED_CROP: &str = r#" crs:HasCrop="True" crs:CropLeft="far left" crs:CropTop="0" crs:CropRight="0.5" crs:CropBottom="1" crs:CropAngle="0""#;
+
+/// Writes the sidecar of `a.jpg` with a mark, a rating of another app and these crop fields.
+fn write_sidecar_of_a(folder: &Path, crop: &str) {
+    let text = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="3"
+    xmlns:cerno="https://github.com/hwwilliams/cerno/xmp/1.0/" cerno:MoveTarget="./picks"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+0.35"{crop}/>
+ </rdf:RDF>
+</x:xmpmeta>
+"#
+    );
+    fs::write(folder.join("a.xmp"), text).unwrap();
+}
+
+#[test]
+fn a_crop_that_cant_be_read_can_be_removed_and_nothing_else_changes() {
+    const DAMAGED: &str = "The saved crop can't be read";
+    let tmp = wide();
+    let sidecar = || fs::read_to_string(tmp.path().join("a.xmp")).unwrap();
+    write_sidecar_of_a(tmp.path(), "");
+    let without = sidecar();
+    for by_key in [false, true] {
+        write_sidecar_of_a(tmp.path(), DAMAGED_CROP);
+        let mut harness = open(tmp.path());
+        press(&mut harness, Key::C);
+        wait_for(&mut harness, DAMAGED);
+        assert_eq!(size(&harness), None);
+        if by_key {
+            press(&mut harness, Key::Backspace);
+        } else {
+            click(&mut harness, "Remove crop");
+        }
+        wait_for(&mut harness, REMOVED);
+        assert!(!is_cropping(&harness));
+        assert_eq!(sidecar(), without);
+        // Now it's a photo without a crop.
+        press(&mut harness, Key::C);
+        assert!(!shows(&harness, DAMAGED) && !shows(&harness, "Remove crop"));
+    }
+
+    // One that another app switched off isn't damaged.
+    let off = DAMAGED_CROP.replace("True", "False");
+    write_sidecar_of_a(tmp.path(), &off);
+    let before = sidecar();
+    let mut harness = open(tmp.path());
+    press(&mut harness, Key::C);
+    assert!(is_cropping(&harness));
+    assert!(!shows(&harness, DAMAGED) && !shows(&harness, "Remove crop"));
+    press(&mut harness, Key::Backspace);
+    assert!(is_cropping(&harness));
+    drop(harness);
+    assert_eq!(sidecar(), before);
+}
+
 #[test]
 fn crop_mode_ends_without_saving_when_another_photo_comes_up() {
     let tmp = folder(&[("x/a.jpg", jpeg(600, 300)), ("y/b.jpg", jpeg(600, 300))]);
@@ -550,6 +608,19 @@ fn a_box_with_the_whole_photo_in_it_is_no_crop() {
         );
         assert!(!tmp.path().join("a.xmp").exists());
     }
+    drop(harness);
+
+    // It takes the place of a crop that can't be read too.
+    write_sidecar_of_a(tmp.path(), "");
+    let without = fs::read_to_string(tmp.path().join("a.xmp")).unwrap();
+    write_sidecar_of_a(tmp.path(), DAMAGED_CROP);
+    let mut harness = open(tmp.path());
+    press(&mut harness, Key::C);
+    click(&mut harness, "3:2");
+    press(&mut harness, Key::Enter);
+    wait_for(&mut harness, REMOVED);
+    let left = fs::read_to_string(tmp.path().join("a.xmp")).unwrap();
+    assert_eq!(left, without);
 }
 
 #[test]
