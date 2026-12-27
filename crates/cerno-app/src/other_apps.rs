@@ -62,8 +62,8 @@ pub struct OtherApps {
     run: Arc<Run>,
     send: mpsc::Sender<String>,
     failed: mpsc::Receiver<String>,
-    /// The file or folder last given to the system to open, and when.
-    given: Option<(PathBuf, Instant)>,
+    /// The files and folders given to the system to open a moment ago, and when.
+    given: Vec<(PathBuf, Instant)>,
 }
 
 impl Default for OtherApps {
@@ -82,17 +82,17 @@ impl OtherApps {
             run: Arc::new(run),
             send,
             failed,
-            given: None,
+            given: Vec::new(),
         }
     }
 
     /// Whether `path`, which the system asks Cerno to open, is what Cerno gave the system a moment ago.
     /// Cerno is the system's default app for it then (D-176).
     pub fn gave(&mut self, path: &Path) -> bool {
-        let is_back = |(given, at): &mut (PathBuf, Instant)| {
-            at.elapsed() < BACK_WITHIN && real_path(given).ok() == real_path(path).ok()
-        };
-        self.given.take_if(is_back).is_some()
+        self.given.retain(|(_, at)| at.elapsed() < BACK_WITHIN);
+        let path = real_path(path).ok();
+        let back = (self.given.iter()).position(|(given, _)| real_path(given).ok() == path);
+        back.map(|back| self.given.remove(back)).is_some()
     }
 
     /// What didn't work since the last call, and why. Call it once a frame.
@@ -108,7 +108,8 @@ impl OtherApps {
             // Its folder opens where no file manager can select it.
             Action::ShowInFolder => file.parent().unwrap_or(&file).to_path_buf(),
         };
-        self.given = Some((opened, Instant::now()));
+        self.given.retain(|(_, at)| at.elapsed() < BACK_WITHIN);
+        self.given.push((opened, Instant::now()));
         let (run, send, ctx) = (self.run.clone(), self.send.clone(), ctx.clone());
         thread::Builder::new()
             .name("other app".into())
@@ -277,6 +278,21 @@ mod tests {
         woken.recv_timeout(deadline).expect("the window wakes");
         let failures: Vec<_> = apps.poll().collect();
         assert_eq!(failures, ["Can't open a.jpg: why"]);
+    }
+
+    #[test]
+    fn each_file_given_a_moment_ago_is_known_when_it_comes_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = ["a.jpg", "b.jpg"].map(|name| tmp.path().join(name));
+        let mut apps = OtherApps::with_run(|_, _| Ok(()));
+        for file in &files {
+            fs::write(file, "").unwrap();
+            apps.start(&egui::Context::default(), Action::Open, file.clone());
+        }
+        for file in &files {
+            assert!(apps.gave(file), "{}", file.display());
+            assert!(!apps.gave(file), "it came back once already");
+        }
     }
 
     #[test]
