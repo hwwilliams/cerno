@@ -19,8 +19,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cerno_core::settings::TARGETS;
 use cerno_core::{
-    Before, Border, Crop, Fields, Mark, Photo, SavedCrop, Turn, is_gone, put_back, read_sidecar,
-    turn_photo, write_border, write_crop, write_mark_keeping,
+    Before, Border, Crop, Fields, Mark, Photo, SavedCrop, Turn, put_back, read_sidecar, turn_photo,
+    write_border, write_crop, write_mark_keeping,
 };
 use eframe::egui;
 
@@ -228,6 +228,9 @@ struct Change {
     write: u64,
     /// Taken back. It's kept until that has been written, since that can still fail.
     undone: bool,
+    /// Its photo wasn't there when an undo was last written. The photo may only be on a drive that comes back,
+    /// so undo takes these back once nothing else is left.
+    gone: bool,
 }
 
 /// What a change was made with. Undo takes back a whole step.
@@ -353,8 +356,6 @@ enum Done {
         write: Write,
         result: io::Result<Written>,
         holds: Reading,
-        /// The write failed because the photo's files are gone.
-        gone: bool,
     },
     /// A turn, and the orientation the sidecar has now, if the turn was written.
     Turned {
@@ -509,7 +510,6 @@ impl Marks {
                     write,
                     result,
                     holds,
-                    gone,
                 } => {
                     // Unless a newer write of this photo is on its way, it shows what it has.
                     if let Some(held) = self.marks.get_mut(write.key.as_os_str())
@@ -524,7 +524,7 @@ impl Marks {
                     }
                     let photo = write.photo.clone();
                     let changed = !matches!(result, Ok(Written::Same));
-                    let failed = settle(&mut self.changes, &write, result, gone).err();
+                    let failed = settle(&mut self.changes, &write, result).err();
                     let failed = failed.map(|error| Failed {
                         photo,
                         action: ["change the mark of", "change the marks of"],
@@ -730,6 +730,7 @@ impl Marks {
             before,
             write: self.writes,
             undone: false,
+            gone: false,
         });
     }
 
@@ -780,6 +781,7 @@ impl Marks {
                 before,
                 write: self.writes,
                 undone: false,
+                gone: false,
             });
         }
         self.queue(edits);
@@ -814,15 +816,16 @@ impl Marks {
 
     /// The changes that `undo` takes back: what's left to undo of the last step.
     fn last_changes(&self) -> Vec<usize> {
-        let Some(last) = self.changes.iter().rposition(|change| !change.undone) else {
+        let last = |gone| (self.changes.iter()).rposition(|c| !c.undone && c.gone == gone);
+        let Some(last) = last(false).or_else(|| last(true)) else {
             return Vec::new();
         };
-        let step = self.changes[last].step;
+        let Change { step, gone, .. } = self.changes[last];
         if step == Step::Mark {
             return vec![last];
         }
         let changes = self.changes.iter().enumerate();
-        let left = changes.filter(|(_, change)| !change.undone && change.step == step);
+        let left = changes.filter(|(_, c)| !c.undone && c.gone == gone && c.step == step);
         left.map(|(i, _)| i).collect()
     }
 
@@ -835,7 +838,13 @@ impl Marks {
         };
         let batch = match self.changes[last].step {
             Step::Mark => None,
-            Step::Selected(_) | Step::Clearing(_) => Some(self.new_batch(undo.len(), None, 0)),
+            Step::Selected(batch) | Step::Clearing(batch) => {
+                // What it says once it's written would come after the undo's own message.
+                if let Some(batch) = self.in_flight.get_mut(&batch) {
+                    batch.given = None;
+                }
+                Some(self.new_batch(undo.len(), None, 0))
+            }
         };
         let mut edits = Vec::with_capacity(undo.len());
         for i in undo {
@@ -1102,18 +1111,20 @@ impl Marks {
     }
 }
 
-/// Keeps the changes true to the sidecars once `write` is done. `gone` says that it failed because the photo
-/// is gone. Gives the error when it failed.
-fn settle(
-    changes: &mut Vec<Change>,
-    write: &Write,
-    result: io::Result<Written>,
-    gone: bool,
-) -> io::Result<()> {
+/// Keeps the changes true to the sidecars once `write` is done. Gives the error when it failed.
+fn settle(changes: &mut Vec<Change>, write: &Write, result: io::Result<Written>) -> io::Result<()> {
     let number = match write.what {
         What::Mark(_) => write.number,
         What::Undo(number) => number,
     };
+    let base = write.base();
+    let gone = (result.as_ref()).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+    if gone || changes.iter().any(|change| change.gone) {
+        let of_photo = changes.iter_mut();
+        for change in of_photo.filter(|change| has_base(&change.row.key, &base)) {
+            change.gone = gone;
+        }
+    }
     // They're in the order they were written.
     let at = (changes.binary_search_by_key(&number, |change| change.write)).ok();
     match (&write.what, result) {
@@ -1124,23 +1135,21 @@ fn settle(
         }
         // The sidecar went back to before this change, and so to before the photo's later ones.
         (_, Ok(Written::Undone)) => {
-            let base = write.base();
             changes.retain(|change| {
                 let undone = (number..write.number).contains(&change.write);
                 !undone || !has_base(&change.row.key, &base)
             });
         }
+        // The write left the sidecar as it was, so there's nothing to take back.
+        (What::Mark(_), result) => {
+            at.map(|at| changes.remove(at));
+            return result.map(|_| ());
+        }
         // The photo still has the mark, so undo can try again.
-        (What::Undo(_), result) if !gone => {
+        (What::Undo(_), result) => {
             if let Some(at) = at {
                 changes[at].undone = false;
             }
-            return result.map(|_| ());
-        }
-        // The write left the sidecar as it was, or there's no photo to try the undo on again. So there's
-        // nothing to take back, and undo goes on to the change before.
-        (_, result) => {
-            at.map(|at| changes.remove(at));
             return result.map(|_| ());
         }
     }
@@ -1318,12 +1327,10 @@ impl Writer {
             Ok((written, holds)) => (Ok(written), holds),
             Err(error) => (Err(error), read(&write.photo).mark),
         };
-        let gone = result.is_err() && is_gone(&write.photo);
         Done::Wrote {
             write,
             result,
             holds,
-            gone,
         }
     }
 
@@ -2397,17 +2404,55 @@ pub(crate) mod tests {
         assert_eq!(written(&mut marks).1, [text]);
         assert!(holds(&rows[1], None));
         assert_eq!(marks.to_undo(), Some(ToUndo::Mark(&rows[0])));
-        // The folder may be on a drive that comes back, so its photos can still be tried again.
-        let away = tmp.path().with_extension("away");
-        std::fs::rename(tmp.path(), &away).unwrap();
-        marks.undo(Row::clone);
-        assert_eq!(written(&mut marks).1.len(), 1);
-        std::fs::rename(&away, tmp.path()).unwrap();
-        assert_eq!(marks.to_undo(), Some(ToUndo::Mark(&rows[0])));
         marks.undo(Row::clone);
         assert_eq!(written(&mut marks), (vec![], vec![]));
         assert!(holds(&rows[0], None));
+        // Only the photo that's gone is left, so undo tries that one again.
+        let left = || Some(ToUndo::Selected(vec![&rows[2]]));
+        assert_eq!(marks.to_undo(), left());
+        marks.undo(Row::clone);
+        assert_eq!(written(&mut marks).1, [text]);
+        assert_eq!(marks.to_undo(), left());
+    }
+
+    #[test]
+    fn undo_takes_back_the_marks_on_a_drive_that_was_away_once_its_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b", "c"]);
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.set(&rows[1], move_to("./picks"));
+        marks.set_selected(&rows[..2], delete(), 0);
+        marks.set(&rows[2], delete());
+        assert!(written(&mut marks).1.is_empty());
+        let was = sidecars(&[tmp.path()]);
+        // A mount point that stays while its drive is away is an empty folder.
+        let away = tmp.path().with_extension("away");
+        std::fs::rename(tmp.path(), &away).unwrap();
+        std::fs::create_dir(tmp.path()).unwrap();
+        for _ in 0..3 {
+            marks.undo(Row::clone);
+            assert_eq!(written(&mut marks).1.len(), 1);
+        }
+        std::fs::remove_dir(tmp.path()).unwrap();
+        std::fs::rename(&away, tmp.path()).unwrap();
+        assert_eq!(sidecars(&[tmp.path()]), was);
+
+        // A mark that can be written says that its photo is back, so its older marks don't wait any more.
+        marks.set(&rows[1], None);
+        assert!(written(&mut marks).1.is_empty());
+        for left in [
+            ToUndo::Mark(&rows[1]),
+            ToUndo::Selected(vec![&rows[1]]),
+            ToUndo::Mark(&rows[1]),
+            ToUndo::Mark(&rows[2]),
+            ToUndo::Selected(vec![&rows[0]]),
+        ] {
+            assert_eq!(marks.to_undo(), Some(left));
+            marks.undo(Row::clone);
+            assert_eq!(written(&mut marks), (vec![], vec![]));
+        }
         assert_eq!(marks.to_undo(), None);
+        assert!(sidecars(&[tmp.path()]).is_empty());
     }
 
     #[test]
@@ -2675,7 +2720,7 @@ pub(crate) mod tests {
         let mut writer = Writer::default();
         let target = move_to("./picks");
         marks.set_selected(&rows[..2], delete(), 0);
-        marks.set_selected(&rows[1..], target.clone(), 1);
+        marks.set_selected(&rows[1..], target, 1);
         assert_eq!(
             marks.to_undo(),
             Some(ToUndo::Selected(vec![&rows[1], &rows[2]]))
@@ -2693,21 +2738,8 @@ pub(crate) mod tests {
             write_next(&marks, &mut writer, false);
             assert!(marks.poll().is_empty());
         }
-        assert_eq!(
-            marks.take_finished(),
-            [
-                Finished {
-                    given: Given::Mark(delete()),
-                    photos: 2,
-                    left_out: 0
-                },
-                Finished {
-                    given: Given::Mark(target),
-                    photos: 2,
-                    left_out: 1
-                },
-            ]
-        );
+        // "Marks undone." stays on screen.
+        assert!(marks.take_finished().is_empty());
         assert!(lock(&marks.shared).edits.is_empty());
         assert!(writer.before.is_empty());
         assert!(
@@ -2732,17 +2764,7 @@ pub(crate) mod tests {
 
         marks.undo(Row::clone);
         assert!(rows.iter().all(|row| marks.get(&row.key).is_none()));
-        write_next(&marks, &mut writer, false);
-        assert!(marks.poll().is_empty());
-        assert_eq!(
-            marks.take_finished(),
-            [Finished {
-                given: Given::Mark(delete()),
-                photos: 2,
-                left_out: 0
-            }]
-        );
-        for _ in 0..2 {
+        for _ in 0..3 {
             write_next(&marks, &mut writer, false);
             assert!(marks.poll().is_empty());
         }
@@ -2954,7 +2976,6 @@ pub(crate) mod tests {
             let holds = None;
             let failed = Done::Wrote {
                 write,
-                gone: false,
                 result: Err(error),
                 holds: Ok(holds),
             };

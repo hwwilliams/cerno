@@ -3107,18 +3107,24 @@ impl App {
 
     /// Takes back the last step, which was made on more than one photo.
     fn undo_all(&mut self) {
-        let all = match (&self.scan, &self.root) {
-            (Some(scan), Some(root)) => list::rows(scan.scanned(), root),
-            _ => Vec::new(),
-        };
+        let all = self.every_row();
         // Each one may have got, lost or changed its JPEG since, and then its row has another key.
         let find = browse::FindAgain::new(&all);
         self.marks.undo(|was| find.row(was).unwrap_or(was).clone());
         self.flash.clear();
     }
 
+    /// The rows of every photo found so far, in all the folders.
+    fn every_row(&self) -> Vec<Row> {
+        match (&self.scan, &self.root) {
+            (Some(scan), Some(root)) => list::rows(scan.scanned(), root),
+            _ => Vec::new(),
+        }
+    }
+
     /// Goes back to one of the photos whose rows these were, and shows those that the filter hides. The
-    /// current photo stays when it's one of them. Otherwise it goes to the last one still in the folder.
+    /// current photo stays when it's one of them. Otherwise it goes to the last one still in the folder, or to the
+    /// last one still in any folder.
     fn go_back_to_one_of(&mut self, rows: &[Row]) {
         let Some(last) = rows.last() else {
             return;
@@ -3128,7 +3134,15 @@ impl App {
         let current = here
             .iter()
             .find(|row| Some(row.key.as_path()) == self.current.key());
-        let to = current.or(here.last()).map_or(last, |row| *row).clone();
+        let to = match current.or(here.last()) {
+            Some(row) => (*row).clone(),
+            None => {
+                let all = self.every_row();
+                let find = browse::FindAgain::new(&all);
+                let left = rows.iter().rev().find_map(|row| find.row(row));
+                left.unwrap_or(last).clone()
+            }
+        };
         self.go_back_to(&to, rows);
     }
 
@@ -7194,24 +7208,31 @@ mod tests {
     }
 
     #[test]
-    fn undoing_a_group_with_its_last_photo_gone_goes_to_the_last_one_left_in_the_folder() {
+    fn undoing_a_group_with_its_last_photo_gone_goes_to_the_last_one_left() {
+        goes_to_the_last_one_left("day1", "Abc");
+        // None of the group is in this folder, so undo leaves it.
+        goes_to_the_last_one_left("day3", "F");
+    }
+
+    /// Marks b, c and d, takes d away while `folder` is picked and shows `there`, then undoes that.
+    fn goes_to_the_last_one_left(folder: &str, there: &str) {
         let tmp = shoot(&[
             "day1/a.jpg",
             "day1/b.jpg",
             "day1/c.jpg",
             "day2/d.jpg",
             "day2/e.jpg",
+            "day3/f.jpg",
         ]);
         let mut app = with_picks(tmp.path());
         read_marks(&mut app);
-        assert_eq!(names(&app), ["a", "b", "c", "d", "e"]);
+        assert_eq!(names(&app), ["a", "b", "c", "d", "e", "f"]);
         app.marks
             .set_selected(&app.rows[1..4], Some(Mark::Delete), 0);
         wait_until_written(&app);
         app.poll_marks();
 
-        let day1 = tmp.path().join("day1");
-        app.select_folder(day1.clone());
+        app.select_folder(tmp.path().join(folder));
         app.refresh();
         read_marks(&mut app);
         let gone = tmp.path().join("day2/d.jpg");
@@ -7226,10 +7247,11 @@ mod tests {
             app.refresh();
             app.update_rows();
         }
-        assert_eq!(shown(&app), "Abc");
+        assert_eq!(shown(&app), there);
 
         app.undo();
         assert_eq!(shown(&app), "abC");
+        let day1 = tmp.path().join("day1");
         assert_eq!(app.selected.as_deref(), Some(day1.as_path()));
     }
 
