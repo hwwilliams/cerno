@@ -16,6 +16,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
 mod one_device;
+mod waits;
 
 const FPS: u32 = 60;
 const FRAMES: u32 = 4 * FPS;
@@ -96,12 +97,9 @@ fn scrolling_3000_thumbnails_keeps_up() {
         .with_size([1400.0, 900.0])
         .with_step_dt(1.0 / FPS as f32)
         .build_eframe(move |cc| App::new(&cc.egui_ctx, Some(folder), None));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while harness.state().is_scanning() {
-        assert!(Instant::now() < deadline, "the scan never ended");
-        harness.step();
-        thread::sleep(Duration::from_millis(1));
-    }
+    waits::until(&mut harness, "the end of the scan", |harness| {
+        !harness.state().is_scanning()
+    });
     harness.key_press(egui::Key::G);
     harness.step();
     let first = "frame-0000  ·  JPG only";

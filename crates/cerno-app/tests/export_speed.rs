@@ -25,6 +25,7 @@ use sample_pairs::sample_pairs;
 
 mod one_device;
 mod sample_pairs;
+mod waits;
 
 const PHOTOS: usize = 3000;
 const FRAME: Duration = Duration::from_micros(16_667);
@@ -34,25 +35,10 @@ const MEASURED: Duration = Duration::from_secs(20);
 const FRAMES_PER_STEP: usize = 15;
 const FRAMES_PER_MARK: usize = 60;
 
-/// Draws frames until `done`, or panics after `secs` seconds.
-fn wait(
-    harness: &mut Harness<'_, App>,
-    what: &str,
-    secs: u64,
-    done: impl Fn(&Harness<'_, App>) -> bool,
-) {
-    let deadline = Instant::now() + Duration::from_secs(secs);
-    while !done(harness) {
-        assert!(Instant::now() < deadline, "{what} never came");
-        harness.step();
-        thread::sleep(Duration::from_millis(1));
-    }
-}
-
 /// Clicks the node that `by` finds once the window has come to rest, as a click on a node that
 /// moves misses it.
 fn click<'a>(harness: &mut Harness<'_, App>, what: &str, by: impl Fn() -> By<'a>) {
-    wait(harness, what, 10, |h| h.query(by()).is_some());
+    waits::until(harness, what, |h| h.query(by()).is_some());
     harness.run_steps(10);
     harness.get(by()).click();
     harness.run_steps(2);
@@ -90,7 +76,7 @@ fn stepping_and_marking_keep_up_while_3000_photos_export() {
         .build_eframe(move |cc| {
             App::new(&cc.egui_ctx, Some(shoot), Some(cache)).with_settings(None, settings, None)
         });
-    wait(&mut harness, "the scan", 30, |h| !h.state().is_scanning());
+    waits::until(&mut harness, "the scan", |h| !h.state().is_scanning());
     harness.run_steps(60);
 
     harness.key_press(egui::Key::E);
@@ -103,7 +89,7 @@ fn stepping_and_marking_keep_up_while_3000_photos_export() {
     click(&mut harness, &export, || By::new().label(&export));
     let began = Instant::now();
     let exporting = |h: &Harness<'_, App>| h.query_by_label_contains("Exporting ").is_some();
-    wait(&mut harness, "the export", 10, exporting);
+    waits::until(&mut harness, "the export", |h| exporting(h));
 
     let (mut times, mut marks) = (Vec::new(), 0);
     let start = Instant::now();
@@ -129,7 +115,7 @@ fn stepping_and_marking_keep_up_while_3000_photos_export() {
     assert!(harness.query_by_label(&marked).is_some(), "no \"{marked}\"");
     click(&mut harness, "Stop", || By::new().label("Stop"));
     let stopped = |h: &Harness<'_, App>| h.query_by_label_contains("Stopped. Exported").is_some();
-    wait(&mut harness, "the end of the export", 30, stopped);
+    waits::until(&mut harness, "the end of the export", |h| stopped(h));
     let took = began.elapsed().as_secs_f64();
     let exported = fs::read_dir(&out).unwrap().count();
 

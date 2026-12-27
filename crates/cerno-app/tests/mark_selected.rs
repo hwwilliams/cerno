@@ -2,7 +2,7 @@
 
 use std::fs::{self, File};
 use std::path::Path;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use cerno_app::app::App;
 use cerno_core::{Mark, Photo, Settings};
@@ -11,6 +11,7 @@ use eframe::egui::{self, Key};
 use egui_kittest::{Harness, kittest::Queryable};
 
 mod one_device;
+mod waits;
 
 type Window = Harness<'static, App>;
 
@@ -61,24 +62,10 @@ fn open(path: &Path, go_to_next: bool) -> Window {
             cerno_app::look::apply(&cc.egui_ctx);
             App::new(&cc.egui_ctx, Some(folder), None).with_settings(None, settings, None)
         });
-    until(&mut h, "the first picture", |h| {
+    waits::until(&mut h, "the first picture", |h| {
         !h.state().is_scanning() && shows(h, "Picture of a")
     });
     h
-}
-
-#[track_caller]
-fn until(h: &mut Window, what: &str, there: impl Fn(&Window) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !there(h) {
-        assert!(
-            Instant::now() < deadline,
-            "{what} never showed. Window: {:#?}",
-            h.root()
-        );
-        h.step();
-        std::thread::sleep(Duration::from_millis(5));
-    }
 }
 
 fn shows(h: &Window, text: &str) -> bool {
@@ -87,7 +74,7 @@ fn shows(h: &Window, text: &str) -> bool {
 
 #[track_caller]
 fn wait_for(h: &mut Window, text: &str) {
-    until(h, text, |h| shows(h, text));
+    waits::until(h, text, |h| shows(h, text));
 }
 
 fn press(h: &mut Window, key: Key) {
@@ -96,7 +83,7 @@ fn press(h: &mut Window, key: Key) {
 }
 
 fn click(h: &mut Window, label: &str) {
-    until(h, label, |h| h.query_by_label(label).is_some());
+    waits::until(h, label, |h| h.query_by_label(label).is_some());
     h.get_by_label(label).click();
     h.run();
 }
@@ -122,7 +109,7 @@ fn undo(h: &mut Window) {
 fn current_and_selected(h: &mut Window, name: &str, selected: usize) {
     wait_for(h, &format!("Picture of {name}"));
     if selected == 0 {
-        until(h, "no selection", |h| !shows(h, " selected"));
+        waits::until(h, "no selection", |h| !shows(h, " selected"));
     } else {
         wait_for(h, &format!("{selected} selected"));
     }
@@ -145,7 +132,7 @@ fn sidecars(folder: &Path) -> Vec<String> {
 #[track_caller]
 fn marked(h: &mut Window, folder: &Path, names: &[&str], mark: &Mark) {
     let files: Vec<_> = names.iter().map(|name| format!("{name}.xmp")).collect();
-    until(h, &format!("{mark:?} in {files:?}"), |_| {
+    waits::until(h, &format!("{mark:?} in {files:?}"), |_| {
         sidecars(folder) == files
             && names.iter().all(|name| {
                 cerno_core::read_mark(&photo(folder, name)).is_ok_and(|m| m.as_ref() == Some(mark))
@@ -175,7 +162,7 @@ fn the_mark_keys_act_on_the_selection_in_both_layouts() {
             current_and_selected(&mut h, "a", 2);
             press(&mut h, Key::Num0);
             wait_for(&mut h, CLEARED);
-            until(&mut h, "no sidecars", |_| sidecars(root).is_empty());
+            waits::until(&mut h, "no sidecars", |_| sidecars(root).is_empty());
             current_and_selected(&mut h, "a", 2);
             press(&mut h, Key::Num0);
             wait_for(&mut h, NO_MARKS);
@@ -206,7 +193,7 @@ fn a_mark_key_gives_its_mark_to_the_whole_group_or_clears_it_from_all() {
     select(&mut h, &["b  ·", "c  ·", "d  ·"]);
     press(&mut h, Key::X);
     wait_for(&mut h, "Marks cleared from 3 photos.");
-    until(&mut h, "no sidecars", |_| sidecars(root).is_empty());
+    waits::until(&mut h, "no sidecars", |_| sidecars(root).is_empty());
     current_and_selected(&mut h, "a", 3);
 }
 
@@ -229,7 +216,7 @@ fn the_mark_message_counts_the_files_that_cant_be_marked() {
     select(&mut h, &["d  ·", "e  ·"]);
     press(&mut h, Key::X);
     wait_for(&mut h, "None of the selected files can be marked.");
-    until(&mut h, "no sidecars", |_| sidecars(root).is_empty());
+    waits::until(&mut h, "no sidecars", |_| sidecars(root).is_empty());
 }
 
 #[test]
@@ -279,7 +266,7 @@ fn a_mark_reaches_the_other_photos_when_a_sidecar_is_read_only_or_a_photo_is_gon
             &["b.xmp", "c.xmp", "d.xmp"]
         };
         wait_for(&mut h, DELETED);
-        until(&mut h, "only c and d have delete marks", |_| {
+        waits::until(&mut h, "only c and d have delete marks", |_| {
             sidecars(root) == files
                 && ["c", "d"].iter().all(|name| {
                     cerno_core::read_mark(&photo(root, name)).is_ok_and(|m| m == Some(Mark::Delete))
@@ -302,7 +289,7 @@ fn one_undo_puts_back_the_groups_sidecars_byte_for_byte() {
     press(&mut h, Key::X);
     marked(&mut h, root, &["b", "c", "d"], &Mark::Delete);
     undo(&mut h);
-    until(&mut h, "the original sidecars", |_| bytes() == before);
+    waits::until(&mut h, "the original sidecars", |_| bytes() == before);
     current_and_selected(&mut h, "d", 3);
 }
 
@@ -314,16 +301,16 @@ fn marked_photos_stay_in_unmarked_and_undo_shows_them_after_a_filter_change() {
     select(&mut h, &["b  ·", "c  ·"]);
     press(&mut h, Key::X);
     wait_for(&mut h, DELETED);
-    until(&mut h, "all four photos still in view", |h| {
+    waits::until(&mut h, "all four photos still in view", |h| {
         h.state().rows().len() == 4
     });
     click(&mut h, "Show All, 4 photos");
     click(&mut h, "Show Unmarked, 2 photos");
-    until(&mut h, "only the unmarked photos", |h| {
+    waits::until(&mut h, "only the unmarked photos", |h| {
         h.state().rows().len() == 2
     });
     undo(&mut h);
-    until(&mut h, "all four photos back in view", |h| {
+    waits::until(&mut h, "all four photos back in view", |h| {
         h.state().rows().len() == 4
     });
     current_and_selected(&mut h, "c", 0);
@@ -353,7 +340,7 @@ fn two_presses_in_one_frame_use_the_selection_left_by_the_first_press() {
             current_and_selected(&mut h, "d", 0);
         } else {
             wait_for(&mut h, CLEARED);
-            until(&mut h, "no sidecars", |_| sidecars(root).is_empty());
+            waits::until(&mut h, "no sidecars", |_| sidecars(root).is_empty());
             current_and_selected(&mut h, "a", 2);
         }
     }

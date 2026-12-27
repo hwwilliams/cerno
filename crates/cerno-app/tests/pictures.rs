@@ -5,7 +5,7 @@
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cerno_app::app::App;
 use cerno_app::look;
@@ -14,6 +14,7 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotOptions};
 
 mod one_device;
+mod waits;
 
 /// The window's size. A set, modest size keeps the saved pictures small, since they stay in git.
 const SIZE: [f32; 2] = [800.0, 520.0];
@@ -140,16 +141,9 @@ fn until<'a>(
     what: &str,
     mut done: impl FnMut(&mut Harness<'a, App>) -> bool,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        harness.step();
-        if done(harness) {
-            harness.run();
-            return;
-        }
-        assert!(Instant::now() < deadline, "{what} never came");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    harness.step();
+    waits::until(harness, what, |harness| done(harness));
+    harness.run();
 }
 
 /// Draws frames until every thumbnail in view and the current photo's picture show, and the marks

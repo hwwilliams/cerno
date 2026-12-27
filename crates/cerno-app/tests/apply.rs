@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use cerno_app::app::App;
 use cerno_app::run::Places;
@@ -13,6 +13,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
 mod one_device;
+mod waits;
 
 const PLAN: &str = "Apply marks";
 
@@ -130,28 +131,13 @@ impl Shoot {
                     .with_settings(None, settings, None)
                     .with_places(places)
             });
-        wait(&mut harness, "the scan", |h| !h.state().is_scanning());
+        waits::until(&mut harness, "the scan", |h| !h.state().is_scanning());
         harness
     }
 }
 
-/// Draws frames until `done`.
-fn wait(harness: &mut Harness<'_, App>, what: &str, done: impl Fn(&Harness<'_, App>) -> bool) {
-    // Applying waits for the disk for each file, which takes long on a busy machine.
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !done(harness) {
-        assert!(
-            Instant::now() < deadline,
-            "{what} never came. The window shows: {:#?}",
-            harness.root()
-        );
-        harness.step();
-        std::thread::sleep(Duration::from_millis(2));
-    }
-}
-
 fn wait_for(harness: &mut Harness<'_, App>, label: &str) {
-    wait(harness, label, |h| h.query_by_label(label).is_some());
+    waits::until(harness, label, |h| h.query_by_label(label).is_some());
 }
 
 /// Opens the plan, and waits until its button says `apply`.
@@ -164,7 +150,7 @@ fn open_plan(harness: &mut Harness<'_, App>, apply: &str) {
 /// are read. The dialog moves as its content changes, and a click goes to where the button was before.
 fn wait_for_plan(harness: &mut Harness<'_, App>, apply: &str) {
     let (place, still) = (Cell::new(egui::Rect::NOTHING), Cell::new(0));
-    wait(harness, apply, |h| {
+    waits::until(harness, apply, |h| {
         let button = h.query_by_label(apply);
         let now = button
             .filter(|button| !button.accesskit_node().is_disabled())
@@ -182,15 +168,17 @@ fn click_until(
     label: &str,
     done: impl Fn(&Harness<'_, App>) -> bool,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !done(harness) {
-        assert!(Instant::now() < deadline, "{label} never took a click");
+    waits::until(harness, &format!("a click on {label}"), |harness| {
+        if done(harness) {
+            return true;
+        }
         wait_for(harness, label);
         harness.get_by_label(label).click();
         harness.step();
         // The frame that takes the click still draws the dialog as it was.
         harness.step();
-    }
+        false
+    });
 }
 
 fn click_apply(harness: &mut Harness<'_, App>, apply: &str) {
@@ -265,7 +253,7 @@ fn apply_trashes_and_moves_the_photos_and_leaves_out_what_was_clicked() {
     assert_eq!(shoot.mark("picks/c.jpg"), None);
     // The list has the photos where they are now, and there's nothing of them to undo.
     wait_for(&mut harness, "c  ·  JPG only  ·  picks");
-    wait(&mut harness, "the list without a", |h| {
+    waits::until(&mut harness, "the list without a", |h| {
         h.query_by_label_contains("a  ·  RAF+JPG").is_none()
     });
 }
@@ -377,7 +365,7 @@ fn photos_that_fail_stay_and_one_message_says_so() {
     let mut harness = shoot.open_with(Places::default());
     open_plan(&mut harness, "Apply 3 marks");
     click_apply(&mut harness, "Apply 3 marks");
-    wait(&mut harness, "the message", |h| {
+    waits::until(&mut harness, "the message", |h| {
         h.query_by_label_contains("Can't apply the marks of 3 photos. The first is a:")
             .is_some()
     });
@@ -446,7 +434,7 @@ fn after_apply_the_place_the_tree_and_undo_stay() {
     );
     // The one after those that went is current, and the folders that were opened still are.
     wait_for(&mut harness, "Picture of d");
-    wait(&mut harness, "the scan", |h| !h.state().is_scanning());
+    waits::until(&mut harness, "the scan", |h| !h.state().is_scanning());
     harness.get_by_label("trip");
     assert_eq!(
         shoot.photos(),
@@ -454,7 +442,7 @@ fn after_apply_the_place_the_tree_and_undo_stay() {
     );
     // Undo still has the mark that was left out.
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-    wait(&mut harness, "the cleared mark", |_| {
+    waits::until(&mut harness, "the cleared mark", |_| {
         shoot.mark("2026/day1/a.jpg").is_none()
     });
 }
@@ -513,7 +501,7 @@ fn the_button_under_the_filters_opens_the_plan() {
     click_apply(&mut harness, "Apply 2 marks");
     wait_for(&mut harness, "Done: 2 to the trash (2 files).");
     // Now no photo has one.
-    wait(&mut harness, "no marks", |h| {
+    waits::until(&mut harness, "no marks", |h| {
         h.query_by_label("Apply marks, shows the plan first")
             .is_some()
             && !is_on(h, "Apply marks")
@@ -552,7 +540,7 @@ fn the_photo_keys_do_nothing_while_the_plan_is_open() {
     assert!(harness.query_by_label("Nothing to undo.").is_none());
     // The first photo is still the current one.
     harness.key_press(egui::Key::Num0);
-    wait(&mut harness, "the cleared mark", |_| {
+    waits::until(&mut harness, "the cleared mark", |_| {
         shoot.mark("a.jpg").is_none()
     });
 }

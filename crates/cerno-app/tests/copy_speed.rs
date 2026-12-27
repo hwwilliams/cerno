@@ -20,6 +20,7 @@ use sample_pairs::sample_pairs;
 
 mod one_device;
 mod sample_pairs;
+mod waits;
 
 const PHOTOS: usize = 3000;
 const FRAME: Duration = Duration::from_micros(16_667);
@@ -57,12 +58,9 @@ fn copying_3000_photos_into_the_open_folder_keeps_up() {
             .with_size([1400.0, 900.0])
             .with_step_dt(FRAME.as_secs_f32())
             .build_eframe(move |cc| App::new(&cc.egui_ctx, Some(open), Some(cache)));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while harness.state().is_scanning() {
-            assert!(Instant::now() < deadline, "the scan never ended");
-            harness.step();
-            thread::sleep(Duration::from_millis(1));
-        }
+        waits::until(&mut harness, "the end of the scan", |harness| {
+            !harness.state().is_scanning()
+        });
         if grid {
             harness.key_press(egui::Key::G);
         }
