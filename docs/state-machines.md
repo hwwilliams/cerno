@@ -6,9 +6,9 @@ Update this page in the same pull request as a change to one of these states or 
 
 - [Shared parts](#shared-parts): [background task](#background-task), [generations](#generations)
 - [Reading the folder](#reading-the-folder): [scan](#scan), [a file being written](#a-file-being-written), [a folder that can't be read or watched](#a-folder-that-cant-be-read-or-watched)
-- [What Cerno knows of a photo](#what-cerno-knows-of-a-photo): [sidecar](#sidecar), [undo](#undo), [thumbnail](#thumbnail), [shot details](#shot-details), [picture](#picture)
-- [The view](#the-view): [open folder](#open-folder), [current photo](#current-photo), [filter](#filter), [view and modes](#view-and-modes)
-- [Dialogs and long jobs](#dialogs-and-long-jobs): [dialogs](#dialogs), [Apply marks](#apply-marks), [moving or trashing one photo](#moving-or-trashing-one-photo), [export](#export), [Settings](#settings), [cache](#cache), [Copy image](#copy-image)
+- [What Cerno knows of a photo](#what-cerno-knows-of-a-photo): [sidecar](#sidecar), [undo](#undo), [thumbnail](#thumbnail), [shot details](#shot-details), [picture](#picture), [SVG helper](#svg-helper)
+- [The view](#the-view): [open folder](#open-folder), [current photo](#current-photo), [selection](#selection), [filter](#filter), [view and modes](#view-and-modes), [dragging a crop](#dragging-a-crop), [border preview](#border-preview)
+- [Dialogs and long jobs](#dialogs-and-long-jobs): [dialogs](#dialogs), [focus in a dialog about marks](#focus-in-a-dialog-about-marks), [Clear marks](#clear-marks), [Apply marks](#apply-marks), [moving or trashing one photo](#moving-or-trashing-one-photo), [export](#export), [Settings](#settings), [cache](#cache), [Copy image](#copy-image)
 - [Updates](#updates): [check](#check), [install](#install), [What's new](#whats-new)
 - [Starting and closing](#starting-and-closing): [one Cerno for each user](#one-cerno-for-each-user), [a folder from outside](#a-folder-from-outside), [a file given to another app](#a-file-given-to-another-app), [crash marker](#crash-marker), [closing the window](#closing-the-window)
 - [Known gaps](#known-gaps)
@@ -35,12 +35,13 @@ Update this page in the same pull request as a change to one of these states or 
 | From | Event | To |
 |---|---|---|
 | Cache trusted | The photo changes or turns | Next number, cache not trusted |
+| Cache not trusted | The photo changes or turns again | Next number, cache still not trusted |
 | Cache not trusted | A read of the current number works | Cache trusted |
 | Cache not trusted | A read fails | Cache not trusted |
 | Any | The folder is opened again | Next number, and the trust in the cache stays as it was |
 
 - While the cache isn't trusted, a thumbnail or shot details are made from the photo's file. The cache can't tell by itself when a changed file kept its size and time.
-- What the cache kept of a changed photo is deleted before the photo is read, also when its file is missing. It can't come back after a restart then (`what_was_kept_of_a_photo_goes_even_when_its_file_is_missing`).
+- What the cache kept of a changed photo is deleted before the photo is read, also when its file is missing. So it can't come back after a restart, unless the cache can't be written at that moment (`what_was_kept_of_a_photo_goes_even_when_its_file_is_missing`).
 - Only a read that worked makes the cache trusted again (`a_changed_photo_that_failed_once_still_goes_past_the_cache`, in both `thumbs.rs` and `details.rs`).
 
 ## Reading the folder
@@ -75,7 +76,7 @@ Update this page in the same pull request as a change to one of these states or 
 | Held | It stays the same for the settling time | Settled, or gone when it's missing |
 | Held | Cerno itself says that it's done with the folder | Settled |
 
-- A new file isn't shown while it's held. A file that's missing for a moment stays part of its photo until it settles.
+- The first scan shows every file it finds at once, and holds the recent ones only to look at them again. A file that comes later isn't shown while it's held. A file that's missing for a moment stays part of its photo until it settles.
 
 ### A folder that can't be read or watched
 
@@ -101,6 +102,7 @@ Update this page in the same pull request as a change to one of these states or 
 |---|---|---|
 | Unasked | The photo comes into view, or a dialog needs it | Asked |
 | Unasked or asked | A key needs the mark now | Known |
+| Unasked or asked | The user marks it as one of the selected photos | Writing |
 | Asked | The worker's read arrives | Known |
 | Known | The user sets a mark, a crop or a border | Writing, which shows the new value at once |
 | Writing | The newest write ends | Known, with what the sidecar holds now |
@@ -111,9 +113,10 @@ Update this page in the same pull request as a change to one of these states or 
 | Any | The folder is opened again | Unasked, but a value being written stays until its write ends |
 
 - Every write is carried out in the order the user made it, also when the photo is forgotten or the window closes (`closing_the_window_finishes_every_write_of_a_group`).
-- A write that ends counts for its photo unless a newer write is on its way. This also goes for a photo that was forgotten and read again meanwhile (`a_mark_written_after_its_photo_was_forgotten_and_read_shows`).
+- A write that ends counts for its photo unless a newer write is on its way. This also goes for a photo that was forgotten and read again meanwhile (`a_mark_written_after_its_photo_was_forgotten_and_read_shows`, `only_the_last_of_two_writes_shows_after_its_photo_was_forgotten`).
 - A read asked for before the photo was forgotten is dropped (`what_was_read_before_a_photo_left_is_dropped`).
 - After a write fails, the photo shows what its sidecar holds, and a message says why.
+- A photo that gets or loses its JPEG gets another key. A write made under its old key shows once the sidecar's change is seen.
 - A turn is the exception to showing at once. The photo turns when the sidecar is written.
 
 ### Undo
@@ -132,7 +135,7 @@ Update this page in the same pull request as a change to one of these states or 
 | Put off | A later write of the photo doesn't fail that way | Made |
 | Any | Another folder opens, or Cerno moves or trashes the photo | None |
 
-- A batch of writes gives one message, after its last write (`a_group_that_partly_fails_says_so_once_and_undo_can_retry_one_photo`).
+- A batch of marks or borders says how many photos it changed after its last write. When some of them failed, one warning comes with it. A clearing or an undo gives only the warning (`a_group_that_partly_fails_says_so_once_and_undo_can_retry_one_photo`).
 - Undo never goes back past the last time a folder was opened.
 
 ### Thumbnail
@@ -145,6 +148,7 @@ Update this page in the same pull request as a change to one of these states or 
 | Wanted | The list stops showing it | None |
 | Wanted | A worker takes it | Making |
 | Making | The result arrives | Ready or failed |
+| Ready or failed | More than 300 thumbnails are kept, and this one was shown longest ago | None |
 | Making | The photo changes before the result arrives | None, and the result is dropped |
 | Ready or failed | The photo changes | Outdated |
 | Outdated | A new thumbnail arrives | Ready or failed |
@@ -152,7 +156,7 @@ Update this page in the same pull request as a change to one of these states or 
 
 - An outdated thumbnail shows until the new one comes.
 - A photo is never made twice at the same time.
-- A failed thumbnail is tried again only after the photo changes or everything starts over.
+- A failed thumbnail is tried again only after the photo changes, its place goes to another thumbnail, or everything starts over.
 
 ### Shot details
 
@@ -166,6 +170,7 @@ Update this page in the same pull request as a change to one of these states or 
 | Loaded or failed | The photo changes | Outdated |
 | Failed | The photo comes near the current one again | Waiting |
 | Outdated | A result of the current generation arrives | Loaded or failed |
+| Any | The folder is opened again, or the cache is emptied | Waiting |
 
 - Outdated details still show, but they no longer say which burst the photo is in.
 
@@ -181,12 +186,27 @@ Update this page in the same pull request as a change to one of these states or 
 | Ready | Another size is needed | Ready, with the other size loading |
 | Ready | That other size fails | Settled, so this picture serves any size |
 | Ready | The raw can't be developed | Ready, with the preview for good |
-| Ready | The photo turns or changes, or sharpening is switched | Outdated |
+| Ready | The photo turns or changes | Outdated |
+| Ready, with a developed raw | Sharpening is switched | Outdated |
 | Outdated | A new picture arrives | Ready |
-| Any | The user steps away from the photo | None |
+| Any | The photo is no longer the current one, on the other side or near | None |
 
 - Cerno never asks for a picture that it would then drop for the one it has, because it would load without end.
 - A raw developed with the old sharpening setting is dropped.
+
+### SVG helper
+
+`crates/cerno-core/src/svg.rs` draws each SVG in a process of its own, because a drawing can't be stopped partway.
+
+| From | Event | To |
+|---|---|---|
+| None | An SVG is to be drawn | Drawing |
+| Drawing | The helper answers | Ended, with the picture or an error |
+| Drawing | The helper reaches its limit of time or memory | Ended, with an error |
+| Drawing | 20 seconds pass, or Cerno closes | Killed, with an error |
+
+- Cerno waits for every helper to end, also for one it killed.
+- Once Cerno closes, a helper that still starts is killed within a moment.
 
 ## The view
 
@@ -213,6 +233,7 @@ The scan, the top folder and the selected folder in `App` (`crates/cerno-app/src
 |---|---|---|
 | Empty | The first photos arrive | First, on the first photo in the list |
 | First | Photos arrive | First, which may be another photo |
+| First | The scan is done and every photo that shows is known | Picked, on the same photo |
 | First, with a photo last viewed here | That photo arrives | Picked, on that photo |
 | Any | The user goes to a photo | Picked |
 | Picked | Its photo leaves the list | Picked, on the next photo, or else the one before |
@@ -220,6 +241,20 @@ The scan, the top folder and the selected folder in `App` (`crates/cerno-app/src
 
 - The current photo is always in the list while the list has photos.
 - A photo that gets or loses its JPEG stays the current one, and stays selected (`a_photo_that_gets_or_loses_its_jpeg_stays_selected`).
+
+### Selection
+
+`Selection` in `crates/cerno-app/src/selection.rs` holds the photos to act on together.
+
+| From | Event | To |
+|---|---|---|
+| Not selected | Ctrl or Cmd and a click | Selected |
+| Selected | Ctrl or Cmd and a click | Not selected |
+| Selected | The photo leaves the list | Not selected |
+| Selected | A click without Ctrl or Cmd, or Esc | Not selected, as every other photo |
+| Selected | Another filter is picked, or another folder is shown | Not selected, as every other photo |
+
+- Only photos in the list are selected.
 
 ### Filter
 
@@ -243,17 +278,46 @@ The layout, full view, side by side, crop mode and border mode are separate fiel
 |---|---|---|
 | Strip or grid | Enter | Full view |
 | Full view | Enter or Esc | The layout from before |
-| Strip, grid or full view | S | Side by side |
-| Side by side | S or Esc, or fewer than two photos are left | The view from before |
+| Strip, grid or full view | S, with exactly two photos selected, or else with a next photo | Side by side |
+| Side by side | S or Esc, or either of its photos leaves the list | The view from before |
 | Any of these | C, on a photo that can be cropped | Crop mode |
 | Any of these | B, on a photo that can have a border | Border mode |
 | Crop or border mode | Save, Cancel or Remove | The view from before |
 | Crop or border mode | Another photo becomes current, or the photo has no picture | The view from before, with the changes dropped |
 | Crop mode | Another app tilts the crop | The view from before, with a warning |
 
+- Esc does one thing at a time. It ends the zoom first, then side by side, then the selection, and then full view. In crop mode and border mode it ends the zoom first, and then cancels.
 - Crop mode and border mode are never on together.
 - In side by side, the two sides have different photos.
 - In both modes, a value that the user hasn't changed follows a change by another app (`a_border_follows_another_apps_change_until_the_user_changes_it`).
+
+### Dragging a crop
+
+`CropMode` in `crates/cerno-app/src/crop_mode.rs` holds the box and the drag that changes it.
+
+| From | Event | To |
+|---|---|---|
+| Not dragged | A drag starts inside the box, or anywhere when the box has a fixed ratio | Moving the box |
+| Not dragged | A drag starts on an edge or a corner of a free box | Resizing the box |
+| Not dragged | A drag starts outside a free box, or there is no box | Drawing a new box |
+| Moving, resizing or drawing | The button is let go | Not dragged |
+
+- The box stays inside the photo.
+- While a new box is too small, the box from before the drag stays (`a_box_is_drawn_from_any_corner_once_its_big_enough`).
+
+### Border preview
+
+`Preview` in `crates/cerno-app/src/border_preview.rs` makes the border that border mode shows. This is implicit in `made` and `making`.
+
+| From | Event | To |
+|---|---|---|
+| Idle | Another border is wanted than the one that shows | Making it |
+| Making | Yet another border is wanted | Making the same one |
+| Making | It's done | Idle and showing it, or making the border wanted by then |
+| Making | It's done, and the border that shows is wanted again | Idle, with the result dropped |
+
+- Only one border is made at a time, so a slider that is dragged leaves some out.
+- The border from before shows until the next one is there.
 
 ## Dialogs and long jobs
 
@@ -263,6 +327,35 @@ Each dialog keeps its own state. An open dialog takes the keys and the clicks, s
 
 - The update dialog stays open over a folder that opens while an update runs (D-142). Every other dialog closes, or keeps the folder waiting.
 - Settings, Apply marks and Export ask before a click outside drops unsaved changes (D-39).
+
+### Focus in a dialog about marks
+
+`OnBack` in `crates/cerno-app/src/dialog.rs` says why the button that leaves the dialog has the keyboard focus.
+
+| From | Event | To |
+|---|---|---|
+| Not on it | The dialog can't be finished, and nothing else has the focus | On it in place of the finishing button |
+| Not on it | The user moves the focus there | On it by the user |
+| In place of the finishing button | The dialog can be finished | Not on it, and the finishing button has the focus |
+| In place of the finishing button | The dialog waits for marks | Not on it, and no button has the focus |
+| On it by the user | A click elsewhere takes the focus away | On it by the user |
+| Any | The user moves the focus to something else | Not on it |
+
+- While marks are read, Enter does nothing, unless the user moved the focus to that button.
+
+### Clear marks
+
+`ClearDialog` in `crates/cerno-app/src/clear_dialog.rs` takes the marks off the photos that show.
+
+| From | Event | To |
+|---|---|---|
+| Closed | The dialog is opened | Reading |
+| Reading | Every photo is found and every mark is read | Ready |
+| Ready | A photo or a mark changes | Reading or ready, with a new count |
+| Reading or ready | Cancel, Esc or a click outside | Closed |
+| Ready, with marks to clear | Clear | Closed, with one batch of writes under way |
+
+- A click outside never asks, because nothing in the dialog changes a mark (D-39).
 
 ### Apply marks
 
@@ -322,7 +415,7 @@ The [kill tests](test-plan.md#kill-tests) stop Cerno partway through these steps
 | Running or stopping | The last photo, or the one it's at, is done | Idle, with a message |
 
 - Only one export runs at a time.
-- An export never takes the name of a photo in the open folder, and never replaces a file it saved itself (D-45).
+- An export never replaces a photo that was in the open folder when Export was pressed, and never a file it saved itself (D-45).
 - An output folder that failed fails the rest of its photos at once.
 
 ### Settings
@@ -446,7 +539,7 @@ The [kill tests](test-plan.md#kill-tests) stop Cerno partway through these steps
 | Closed | The process ends | The lock is free |
 
 - The mailbox holds one request. A newer folder takes the place of an older one, and a request to come to the front never takes a folder's place.
-- A closed mailbox takes nothing, so a later start never hands its folder to a Cerno that won't open it.
+- A closed mailbox takes nothing, so a start after that never hands its folder to a Cerno that won't open it.
 
 ### A folder from outside
 
@@ -468,6 +561,8 @@ The [kill tests](test-plan.md#kill-tests) stop Cerno partway through these steps
 |---|---|---|
 | Unknown | Cerno gives the file to the system | Given |
 | Given | The system sends it back | Unknown, with a message, and the view stays |
+| Given | Cerno gives it to the system again | Given, with the 10 seconds starting over |
+| Given | It can't be opened | Unknown |
 | Given | 10 seconds pass | Unknown |
 
 - Each file has a state of its own, so files given moments apart are all recognized (`each_file_given_a_moment_ago_is_known_when_it_comes_back`).
@@ -507,3 +602,5 @@ These are transitions that Cerno gets wrong or lacks today:
 - After an undo on photos that weren't read yet, a mark key goes by marks that aren't known (#474).
 - A sidecar that is a link isn't read again when the file it leads to changes (#472).
 - The key of a move target rewrites a photo that already has that mark, when the photo wasn't read yet and its mark writes the folder in another way (#475).
+- An export with Replace can overwrite a photo that arrives in the folder while the export runs (#490).
+- A folder from a later start is dropped when the window closes after accepting it and before opening it (#491).
