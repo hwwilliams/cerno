@@ -1,6 +1,6 @@
 # Contributing to Cerno
 
-This page says how to report a bug, suggest an idea or send a change to Cerno. The [product page](docs/product.md) says what Cerno does and why, and the [test plan](docs/test-plan.md) says how it's checked.
+This page says how to report a bug, suggest an idea or send a change to Cerno. The [product page](docs/product.md) says what Cerno does and why, and the [test plan](docs/test-plan.md) says how it's checked. The [state machines page](docs/state-machines.md) describes the states that each part of Cerno moves through.
 
 ## Report a bug
 
