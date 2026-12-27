@@ -825,7 +825,7 @@ impl Save {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
@@ -962,16 +962,13 @@ mod tests {
 
     /// Draws frames until a save, and a count of what the cache holds, have ended.
     pub(super) fn settle(harness: &mut Harness<'_, SettingsDialog>) {
-        let deadline = Instant::now() + Duration::from_secs(10);
         let busy = |dialog: &SettingsDialog| {
             let saving = dialog.open.as_ref().is_some_and(|o| o.saving.is_some());
             saving || dialog.held.as_ref().is_some_and(|h| h.task.is_some())
         };
-        while busy(harness.state()) {
-            assert!(Instant::now() < deadline, "it never ended");
-            std::thread::sleep(Duration::from_millis(1));
-            harness.step();
-        }
+        crate::waits::until(harness, "the end of the save or the count", |harness| {
+            !busy(harness.state())
+        });
         harness.run();
     }
 
