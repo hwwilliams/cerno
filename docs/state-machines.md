@@ -416,6 +416,8 @@ The [kill tests](test-plan.md#kill-tests) stop Cerno partway through these steps
 
 - Only one export runs at a time.
 - An export never replaces a photo that was in the open folder when Export was pressed, and never a file it saved itself (D-45).
+- Replace only takes the place of files that were there when Export was pressed and haven't changed since. So a photo that arrives later is safe, under a new name or an old one (`a_photo_that_arrives_during_an_export_is_never_replaced`).
+- In a folder that the view shows, Replace leaves a file that the scan doesn't have yet (`a_photo_that_isnt_in_the_view_yet_is_never_replaced`).
 - An output folder that failed fails the rest of its photos at once.
 
 ### Settings
@@ -602,5 +604,4 @@ These are transitions that Cerno gets wrong or lacks today:
 - After an undo on photos that weren't read yet, a mark key goes by marks that aren't known (#474).
 - A sidecar that is a link isn't read again when the file it leads to changes (#472).
 - The key of a move target rewrites a photo that already has that mark, when the photo wasn't read yet and its mark writes the folder in another way (#475).
-- An export with Replace can overwrite a photo that arrives in the folder while the export runs (#490).
 - A folder from a later start is dropped when the window closes after accepting it and before opening it (#491).
