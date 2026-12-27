@@ -41,6 +41,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+While you work, `tools/test.sh` takes the same options as `cargo test`, such as `tools/test.sh -p cerno-app`. It runs every test program, even after one has failed. Then it lists the tests that failed. It also fails when no test matched the name you gave.
+
 On Linux, some window tests draw with Vulkan. A computer with no GPU needs a software driver for them, such as Mesa's (`mesa-vulkan-drivers` on Ubuntu).
 
 Tests marked `#[ignore]` read the owner's sample photos, which aren't in the repo (D-20). They look in `test-photos/` at the repo root, or in the folder that `CERNO_SAMPLES` names with a full path. They stay skipped unless you ask for them with `cargo test -- --ignored`, and GitHub skips them too. The long [kill tests](docs/test-plan.md#kill-tests) are marked `#[ignore]` as well, and run only when `CERNO_KILLS` is set.
