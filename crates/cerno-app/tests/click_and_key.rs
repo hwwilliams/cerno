@@ -167,6 +167,7 @@ fn wait_changed(h: &mut Window, folder: &Path, expected: [&str; 3], case: &str) 
         changed(folder) == expected
     });
     // Nothing else is still on its way to a sidecar.
+    #[expect(clippy::disallowed_methods, reason = "nothing may happen meanwhile")]
     std::thread::sleep(Duration::from_millis(100));
     h.run();
     assert_eq!(changed(folder), expected, "{case}, a moment later");
@@ -292,6 +293,7 @@ fn enter_after_a_click_on_cancel_saves_no_crop() {
             until(&mut h, "the crop", |_| sidecar.exists());
         } else {
             wait_for(&mut h, "Exit full view");
+            #[expect(clippy::disallowed_methods, reason = "nothing may happen meanwhile")]
             std::thread::sleep(Duration::from_millis(100));
             h.run();
             assert!(!sidecar.exists());

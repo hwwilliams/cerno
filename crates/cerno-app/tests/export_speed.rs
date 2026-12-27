@@ -104,6 +104,10 @@ fn stepping_and_marking_keep_up_while_3000_photos_export() {
         let before = Instant::now();
         harness.step();
         times.push(before.elapsed());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "it draws at the pace of a real window"
+        )]
         thread::sleep(FRAME.saturating_sub(before.elapsed()));
     }
     assert!(

@@ -51,6 +51,10 @@ fn copying_3000_photos_into_the_open_folder_keeps_up() {
         fs::create_dir_all(&day).unwrap();
         copy(&samples, &open, 0..BEFORE);
         // Long enough for the files to count as whole.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the files count as whole only after a while"
+        )]
         thread::sleep(Duration::from_secs(1));
 
         let cache = Arc::new(Cache::new(&cache, DEFAULT_LIMIT));
@@ -89,6 +93,10 @@ fn copying_3000_photos_into_the_open_folder_keeps_up() {
             if all(harness.state().rows()) {
                 break Instant::now();
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "it draws at the pace of a real window"
+            )]
             thread::sleep(FRAME.saturating_sub(before.elapsed()));
         };
         let (took, copied) = copying.join().unwrap();

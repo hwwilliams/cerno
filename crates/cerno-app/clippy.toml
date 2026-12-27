@@ -1,5 +1,7 @@
 # Every test's harness comes from `one_device::builder`. `tests/one_device/mod.rs` says why (#402).
+# A test waits with `waits::until` or `waits::until_true`. `tests/waits/mod.rs` says why (#476).
 disallowed-methods = [
+    { path = "std::thread::sleep", reason = "wait with `waits::until` or `waits::until_true`" },
     { path = "egui_kittest::Harness::builder", reason = "use `one_device::builder()`" },
     { path = "egui_kittest::Harness::new_ui", reason = "use `one_device::builder().build_ui()`" },
     { path = "egui_kittest::Harness::new_ui_state", reason = "use `one_device::builder().build_ui_state()`" },

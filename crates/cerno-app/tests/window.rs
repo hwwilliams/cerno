@@ -518,6 +518,10 @@ fn a_photo_isnt_said_to_have_failed_while_it_may_still_be_written() {
         harness.step();
         let failed = harness.query_by_label_contains("Can't show a").is_some();
         assert!(!failed || written.elapsed() >= Duration::from_secs(1));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test is about the time since the file was written"
+        )]
         std::thread::sleep(Duration::from_millis(5));
     }
     wait_for_text(&mut harness, "Can't show a");
@@ -5739,6 +5743,10 @@ fn let_late_news_pass(harness: &mut Harness<'_, App>) {
     let opened = Instant::now();
     while cfg!(target_os = "macos") && opened.elapsed() < Duration::from_secs(3) {
         harness.step();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "nothing tells when the late news has come"
+        )]
         std::thread::sleep(Duration::from_millis(5));
     }
 }

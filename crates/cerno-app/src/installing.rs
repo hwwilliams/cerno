@@ -390,6 +390,7 @@ mod tests {
         let done = placed.clone();
         let installer: Installer = Arc::new(move |_, _, progress| {
             progress(Step::Replacing)?;
+            #[expect(clippy::disallowed_methods, reason = "it stands in for slow work")]
             std::thread::sleep(Duration::from_millis(100));
             done.store(true, Ordering::Relaxed);
             Ok(())
@@ -404,6 +405,7 @@ mod tests {
 
         // A download that never hears Stop, as on a stalled network.
         let stalled: Installer = Arc::new(|_, _, _| {
+            #[expect(clippy::disallowed_methods, reason = "it stands in for slow work")]
             std::thread::sleep(Duration::from_secs(10));
             Err(Error::Stopped)
         });
