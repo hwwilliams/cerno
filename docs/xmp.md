@@ -71,7 +71,7 @@ A photo has a border when all five fields are there and can be read:
 - **`cerno:BorderColour`** is `#` and six hexadecimal digits, two each for red, green and blue. White is `#ffffff`.
 - **`cerno:BorderWidth`** is a fraction of the photo's long side, with up to six decimals. It goes from 0 to 0.12 (D-57), so 4% is `0.04`. A number outside that range counts as the nearest one inside it.
 - **`cerno:BorderShape`** is `even`, `1:1`, `4:5` or `3:4`.
-- **`cerno:BorderLayout`** is `tiers`, `columns`, `card` or `bar`. They stand for Tiers, Two columns, Recipe card and Bottom bar (D-59, D-63).
+- **`cerno:BorderLayout`** is `tiers`, `columns`, `card`, `bar`, `side-left` or `side-right`. The first four stand for Tiers, Two columns, Recipe card and Bottom bar (D-59, D-63). The last two stand for Side, with the text on the left or on the right (D-207).
 - **`cerno:BorderText`** lists the shot details that the border shows, with a space between them: `camera`, `exposure`, `recipe`, `film`, `settings`, `date` and `file`. The recipe's name is `recipe`, and its settings are `settings`. A border without text has an empty list.
 
 When one of the fields is missing or can't be read, the photo counts as having no border. The mark, the turn and the crop are read all the same. The border's fields then stay as they are until a border is saved or removed.

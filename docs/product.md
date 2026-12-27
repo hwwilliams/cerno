@@ -201,7 +201,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-184 | Cerno's own crops are straight, but Lightroom can tilt one. Cerno leaves a tilted crop in the sidecar as it is and exports the whole photo, and the export says so (user, 2026-12-25). Cerno never writes over the tilted crop, so such a photo can't be cropped in Cerno. |
 | D-185 | The long side of a size preset includes the border (user, 2026-12-26). A 1440 px export of a photo with a border is 1440 px on its long side, and the photo inside is smaller. |
 | D-186 | The shutter speed in a border's text has the unit chosen in Settings under Viewing (D-178), as everywhere else in Cerno (user, 2026-12-26). |
-| D-187 | A photo can have one to five stars, kept in `xmp:Rating` (user, 2026-12-26). Alt+1–5 rate it. Alt+0 takes the stars off, and so does the key for the stars it already has. Stars say how good a photo is, while a mark says what to do with it. So a photo can have both, and Clear all and Apply marks leave the stars alone. A photo marked for delete keeps its stars in `cerno:RatingBefore` (D-84). Rating it then changes the stars kept there, and the delete mark stays. Color labels are left for later, because Cerno's own colors already have meanings (D-109). |
+| D-187 | A photo can have one to five stars, kept in `xmp:Rating` (user, 2026-12-26). Alt+1–5 rate it. Alt+0 takes the stars off, and so does the key for the stars it already has. Stars say how good a photo is, while a mark says what to do with it. So a photo can have both, and Clear all and Apply marks leave the stars alone. A photo marked for delete keeps its stars in `cerno:RatingBefore` (D-84). Rating it then changes the stars kept there, and the delete mark stays. Color labels are out of scope, because stars and move targets already sort photos into groups (user, 2026-12-27). |
 | D-188 | The stars that the camera saved in a photo's files show until the sidecar holds stars or a 0 (user, 2026-12-26). The -1 of a delete mark doesn't count, so the camera's stars still show on a photo marked for delete. In a pair, the JPEG's stars count, and the RAF's count when the JPEG has none. Cerno never changes the photo's files, so taking the camera's stars off writes `xmp:Rating 0` to the sidecar. |
 | D-189 | The Show section filters by stars on top of marks (user, 2026-12-26). A row of five stars sits under the list of marks. A click on the third one shows the photos with three stars or more, out of those that the chosen mark shows. Another click on it turns the stars filter off. |
 | D-190 | With photos selected, a mark or a rating goes to each of them and to no other photo (user, 2026-12-26). The current photo changes only when it's selected too. In full view, a mark or a rating goes only to the photo shown, because the selection can't be seen there. In side by side, it goes only to the active side's photo. One undo takes back the change to all of them. |
@@ -221,6 +221,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-204 | More formats come in two steps (user, 2026-12-27). One adds picture formats that take little work, such as TGA, QOI and MPO. They're view-only, as a GIF is (D-180). Radiance HDR and OpenEXR files wait until Cerno can show HDR (D-198). The other adds raw files from more cameras, such as Hasselblad, Leaf and Phase One, after the first eight formats (D-200). One without a JPEG inside is developed in the background for its thumbnail, as a DNG is (D-202). A Sigma X3F shows only the JPEG inside it, with a message that the raw can't be developed. Formats that take a lot of work wait until there is a real file to open. Cerno won't show formats that have no known open decoder, or that need their maker's software or LibreOffice. It also won't show those where only the metadata can be read. These formats are BRAW, R3D, N-RAW, X-OCN, Canon's RMF, PDN, CLIP, Affinity files, CorelDRAW, ODG and Visio files, CS1 and RWZ. |
 | D-205 | Cerno will play animated GIFs, which show only their first frame today (D-180). A GIF plays in the large picture of the browser view and in full view, and its thumbnail stays still (user, 2026-12-27). It starts when it becomes the current photo, and stops when another photo does. Space pauses it and plays it again. While a button has the keyboard focus, Space presses that button instead. The GIF repeats as often as its file says. Animated PNG and WebP files keep their still picture until GIFs play well. |
 | D-206 | Cerno will combine two or more selected photos into one image, a collage (user, 2026-12-27). A photo is never cut to fit. Its saved crop applies, and its border is left out. The space between the photos and around them has one width and one color. The collage is saved as an exported JPEG, and Cerno remembers only the last choices of the dialog. The user picks which details the file carries, because its photos can differ in date and exposure. |
+| D-207 | Border text has a fifth layout, Side, which puts the text beside the photo (user, 2026-12-27). The user picks the left or the right side, and right is the default. The text is upright and sits near the bottom of the photo. The groups are one under the other, and the date and the file name come last. The border on that side is as wide as the text needs, and a long line wraps. The layout works with every border shape. |
 
 ## Scope
 
@@ -254,9 +255,8 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Next | Star ratings, with a filter (D-187 to D-189) |
 | Next | Show a photo with a wider color space in the right colors (D-194) |
 | Next | Name the files that Apply marks leaves behind (D-195) |
-| Later | Color labels |
 | Later | Collage: combine the selected photos into one image (D-206) |
-| Later | Border text beside the photo, in a wide left or right border |
+| Later | Border text beside the photo, in a wide left or right border (D-207) |
 | Later | Refine the border text layouts |
 | Later | Export in Adobe RGB or Display P3 (D-51) |
 | Later | Windows support, with an installer |
@@ -277,7 +277,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Later | Turn a photo 90° (D-105) |
 | Later | Sharpen developed raws (D-108) |
 | Later | Show Cerno in other languages (D-126, D-133) |
-| Out of scope | Library-wide catalog and search; raw editing beyond conversion; card import (D-11); AVIF and JPEG XL photos; the formats that D-204 rules out; an AppImage for ARM64 Linux |
+| Out of scope | Library-wide catalog and search; color labels; raw editing beyond conversion; card import (D-11); AVIF and JPEG XL photos; the formats that D-204 rules out; an AppImage for ARM64 Linux |
 
 ## Open decisions
 
