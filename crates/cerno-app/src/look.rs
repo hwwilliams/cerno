@@ -283,6 +283,19 @@ pub fn text_box(ui: &mut egui::Ui, text: egui::TextEdit<'_>) -> egui::Response {
     response
 }
 
+/// Adds a slider to `ui`, with a blue outline while it has the keyboard focus. egui only makes the edge of
+/// its handle thicker then.
+pub fn slider(ui: &mut egui::Ui, slider: egui::Slider<'_>) -> egui::Response {
+    let response = ui.add(slider);
+    if response.has_focus() {
+        let corners = ui.visuals().widgets.inactive.corner_radius;
+        let outline = Stroke::new(2.0, HERE);
+        ui.painter()
+            .rect_stroke(response.rect, corners, outline, egui::StrokeKind::Inside);
+    }
+    response
+}
+
 /// Adds a checkbox to `ui`, with an outline that shows where it is, as a text box has (D-120).
 pub fn checkbox(ui: &mut egui::Ui, on: &mut bool, text: &str) -> egui::Response {
     outlined(ui, |ui| ui.checkbox(on, text))
@@ -319,6 +332,18 @@ pub fn text_width(ui: &egui::Ui, text: impl Into<egui::WidgetText>, style: egui:
 /// How wide a button with `text` on it is.
 pub fn button_width(ui: &egui::Ui, text: impl Into<egui::WidgetText>) -> f32 {
     text_width(ui, text, egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.x
+}
+
+/// How high a button is.
+pub fn button_height(ui: &egui::Ui) -> f32 {
+    let text = ui.text_style_height(&egui::TextStyle::Button);
+    let button = text + 2.0 * ui.spacing().button_padding.y;
+    button.max(ui.spacing().interact_size.y)
+}
+
+/// `button`, lit when it's the choice in use.
+pub fn lit(button: egui::Button<'_>, is_lit: bool) -> egui::Button<'_> {
+    if is_lit { button.fill(LIT) } else { button }
 }
 
 /// Tells a screen reader that a control is called `name`, for one whose own text doesn't say which
