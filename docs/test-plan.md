@@ -33,6 +33,8 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
   - A RAF+JPG pair shot in Adobe RGB, to check that its export looks the same in another app as the camera JPEG (D-51).
   - A portrait photo with the focus point off centre, to check where its square goes (D-98).
   - A burst from continuous shooting, to check that its frames form one group and that `ImageCount` goes up by one with each (D-99). If it goes up by more, Cerno leaves the first frame out of the group.
+  - HEIFs from the X100VI: one alone, one with its RAF, and one of a portrait photo (D-196). They also show whether the focus point, the film recipe and the burst numbers can be read from a HEIF.
+  - A HEIC photo and a Display P3 JPEG from an iPhone, to check their colors (D-194, D-198).
   - Sidecars written by Adobe Bridge, digiKam and darktable, to test that Cerno keeps their fields.
 
 ## Automated tests
