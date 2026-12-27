@@ -2,9 +2,9 @@
 
 use crate::thumb::{fit, orient_point};
 
-/// Steps in a crop's edges across the photo. The sidecar holds six decimals, as Adobe's apps write
-/// them, so a crop reads back the same.
-const STEPS: f64 = 1e6;
+/// Steps in a crop's edges across the photo, and in a border's width. The sidecar holds six decimals,
+/// as Adobe's apps write them, so both read back the same.
+pub(crate) const STEPS: f64 = 1e6;
 
 /// A crop. Its edges are parts of the photo's width and height, from 0 at the left and the top to 1 at
 /// the right and the bottom. As Adobe's apps have it, they're measured on the photo as its files store

@@ -404,8 +404,9 @@ fn parse(xml: &str) -> io::Result<Doc> {
                     let field = Field::find(&ns, local).filter(|field| {
                         // A border field that holds elements isn't one that Cerno wrote. It stays as
                         // it is, and the rest of the sidecar is read.
-                        let border = Field::BORDER.contains(field) && !empty;
-                        !border || text_until_end(&mut reader.clone(), xml).is_ok()
+                        empty
+                            || !Field::BORDER.contains(field)
+                            || text_until_end(&mut reader.clone(), xml).is_ok()
                     });
                     if let Some(field) = field {
                         let (value, value_at, end) = if empty {
@@ -1930,18 +1931,6 @@ mod tests {
         ] {
             assert!(default.contains(field), "{field} in {default}");
         }
-        let shapes = [
-            BorderShape::Even,
-            BorderShape::Square,
-            BorderShape::FourByFive,
-            BorderShape::ThreeByFour,
-        ];
-        let layouts = [
-            BorderLayout::Tiers,
-            BorderLayout::TwoColumns,
-            BorderLayout::RecipeCard,
-            BorderLayout::BottomBar,
-        ];
         let words = [
             "camera", "exposure", "recipe", "film", "settings", "date", "file",
         ];
@@ -1959,8 +1948,8 @@ mod tests {
             let border = Border::new(
                 [bits, 171, 255 - bits],
                 [0.0, 0.12, 0.04, 0.059_876][usize::from(bits / 4 % 4)],
-                shapes[usize::from(bits % 4)],
-                layouts[usize::from(bits / 4 % 4)],
+                BorderShape::ALL[usize::from(bits % 4)],
+                BorderLayout::ALL[usize::from(bits / 4 % 4)],
                 text,
             )
             .unwrap();
@@ -2106,19 +2095,9 @@ mod tests {
                     with_change(xml.as_deref(), *change).unwrap()
                 })
         };
-        let orders = (0..4).flat_map(|first| {
-            let mut order = [0, 1, 2, 3];
-            order.swap(0, first);
-            (1..4).flat_map(move |second| {
-                let mut order = order;
-                order.swap(1, second);
-                (2..4).map(move |third| {
-                    let mut order = order;
-                    order.swap(2, third);
-                    order
-                })
-            })
-        });
+        let orders = (0..256)
+            .map(|n| [n % 4, n / 4 % 4, n / 16 % 4, n / 64])
+            .filter(|order| (0..4).all(|i| order.contains(&i)));
         for original in [None, Some(BRIDGE), Some(NO_XMP), Some(&digikam("2"))] {
             for order in orders.clone() {
                 let mut xml = make(original, &changes);
