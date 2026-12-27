@@ -160,7 +160,12 @@ fn columns(words: &BorderWords, wide: f64) -> Caption {
     } else {
         0.0
     };
-    let left = (widest(&[&camera, &exposure, &tail]).min(wide - gap - right)).max(narrow);
+    let (longest, free) = (widest(&[&camera, &exposure, &tail]), wide - gap - right);
+    let left = if longest > free && free < wide / 2.0 {
+        narrow
+    } else {
+        longest.min(free).max(narrow)
+    };
     let room = wide.max(left + gap + right);
     let right = room - left - gap;
 
