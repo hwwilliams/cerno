@@ -12,7 +12,7 @@ A RAF and a JPEG with the same base name count as one photo (D-01), and they sha
 2026-12-20_0001.xmp
 ```
 
-A photo with only a RAF or only a JPEG gets a sidecar with the same naming. When two sidecars differ only in the letter case of `.xmp`, such as `a.XMP` and `a.xmp`, the first in byte order is the photo's sidecar, as with two JPEGs (D-72). Cerno reads and writes only that one. A duplicate (D-72) has no sidecar of its own, so it can't be marked, turned or cropped (D-86). A view-only file, such as a GIF, has none either (D-180).
+A photo with only a RAF or only a JPEG gets a sidecar with the same naming. When two sidecars differ only in the letter case of `.xmp`, such as `a.XMP` and `a.xmp`, the first in byte order is the photo's sidecar, as with two JPEGs (D-72). Cerno reads and writes only that one. A duplicate (D-72) has no sidecar of its own, so it can't be marked, turned or cropped, or have a border (D-86). A view-only file, such as a GIF, has none either (D-180).
 
 ## What it holds
 
@@ -23,7 +23,7 @@ A photo has at most one mark: delete, or one move target. It can also have a cro
 | Delete mark | `xmp:Rating` | `-1`, the standard "rejected" rating |
 | Move mark | `cerno:MoveTarget` | The target's folder as written in Settings, such as `./picks` (D-41) |
 | Rating before a delete mark | `cerno:RatingBefore` | The rating another app gave the photo, put back when the delete mark is cleared (D-84) |
-| Made by Cerno | `cerno:Created` | `True` in a sidecar Cerno created, so Cerno may delete it once it's empty (D-88). It stays while the photo has a mark, a turn, a crop or a border, also a turn or a crop another app wrote |
+| Made by Cerno | `cerno:Created` | `True` in a sidecar Cerno created, so Cerno may delete it once it's empty (D-88). It stays while the photo has a mark, a turn, a crop or a border, also a turn or a crop another app wrote. It also stays while there are border fields that can't be read |
 | Declared by Cerno | `cerno:AddedXmp` | `True` when Cerno declared the `xmp:` namespace for its rating, so it removes the declaration when the mark is cleared (D-90) |
 | Declared by Cerno for a turn | `cerno:AddedTiff` | `True` when Cerno declared the `tiff:` namespace for its turn, so it removes the declaration when the photo is turned back (D-90) |
 | Declared by Cerno for a crop | `cerno:AddedCrs` | `True` when Cerno declared the `crs:` namespace for its crop, so it removes the declaration when the crop is cleared (D-90) |
@@ -84,12 +84,12 @@ When one of the fields is missing or can't be read, the photo counts as having n
 - **Through a link.** A sidecar that is a link to a file is written through the link. Cerno never deletes a sidecar through a link, and empties one it created instead (D-91).
 - **Never over another photo's sidecar.** On a disk that ignores letter case, `dscf0001.xmp` is the same file as `DSCF0001.xmp`. Cerno won't mark, turn or crop `dscf0001.jpg` there while `DSCF0001.RAF` has the sidecar (D-93).
 - **Never into a file it can't read back.** Taking a field out joins the text on either side of it, which could leave text that isn't well-formed XML. Cerno then leaves the sidecar as it is, and the window says that the mark can't be saved.
-- **Never when read-only.** Cerno leaves a read-only sidecar as it is, and its photo can't be marked, turned or cropped (D-92).
+- **Never when read-only.** Cerno leaves a read-only sidecar as it is, and its photo can't be marked, turned or cropped, or get a border (D-92).
 
 ## When Cerno reads it
 
-- **Only when it is well-formed XML with namespaces.** Cerno can't read a sidecar that breaks one of XML's rules, such as two attributes with no space between them. It can't read one with a DTD either, because the entities a DTD declares could make other apps see fields that Cerno doesn't. The same goes for a sidecar with a second byte order mark, a prefix that nothing declares, or a name with two colons. It also goes for one that declares the prefix `xmlns`, or that binds `xml` to another namespace. Writing to it could leave a file that no app reads, so Cerno leaves it as it is. Its photo then shows that the mark can't be read, and can't be marked, turned or cropped.
-- **When its photo comes into view.** Cerno reads the mark, the turn and the crop in the background.
+- **Only when it is well-formed XML with namespaces.** Cerno can't read a sidecar that breaks one of XML's rules, such as two attributes with no space between them. It can't read one with a DTD either, because the entities a DTD declares could make other apps see fields that Cerno doesn't. The same goes for a sidecar with a second byte order mark, a prefix that nothing declares, or a name with two colons. It also goes for one that declares the prefix `xmlns`, or that binds `xml` to another namespace. Writing to it could leave a file that no app reads, so Cerno leaves it as it is. Its photo then shows that the mark can't be read, and can't be marked, turned or cropped, or get a border.
+- **When its photo comes into view.** Cerno reads the mark, the turn, the crop and the border in the background.
 - **When another app changes it.** Cerno reads it again while the folder is open (D-103). A mark made in Cerno that is still waiting to be written stays, and is then written over the other app's change.
 
 ## What happens to it

@@ -576,13 +576,46 @@ pub(crate) const LIGHTROOM: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
 </x:xmpmeta>
 "#;
 
-/// The seeds, each with the byte that picks the mark, the turn and the crop: a delete mark, a move mark
-/// with a turn, no mark, and a crop alone.
-pub(crate) const SEEDS: [(&str, u8, &str); 4] = [
-    ("bridge.xmp", 1, BRIDGE),
-    ("digikam.xmp", 0x29, DIGIKAM),
-    ("cernos.xmp", 0, CERNOS),
-    ("lightroom.xmp", 108, LIGHTROOM),
+/// A sidecar that Cerno made for a border.
+const BORDERED: &str = r##"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+   xmlns:cerno="https://github.com/hwwilliams/cerno/xmp/1.0/"
+   cerno:Created="True"
+   cerno:BorderColour="#ffffff"
+   cerno:BorderWidth="0.04"
+   cerno:BorderShape="4:5"
+   cerno:BorderLayout="card"
+   cerno:BorderText="camera exposure recipe film settings date file"/>
+ </rdf:RDF>
+</x:xmpmeta>
+"##;
+
+/// A border with a layout that Cerno doesn't know, and with one field that holds elements.
+const DAMAGED: &str = r##"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+   xmlns:cerno="https://github.com/hwwilliams/cerno/xmp/1.0/"
+   cerno:Created="True"
+   cerno:BorderColour="#000000"
+   cerno:BorderLayout="unknown">
+   <cerno:BorderWidth>0.12</cerno:BorderWidth>
+   <cerno:BorderShape>even</cerno:BorderShape>
+   <cerno:BorderText><rdf:Bag><rdf:li>film</rdf:li></rdf:Bag></cerno:BorderText>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+"##;
+
+/// The seeds, each with the bytes that pick what to write: a delete mark, a move mark with a turn, no
+/// mark, a crop alone, no border, and another border.
+pub(crate) const SEEDS: [(&str, &[u8], &str); 6] = [
+    ("bridge.xmp", &[1], BRIDGE),
+    ("digikam.xmp", &[0x29], DIGIKAM),
+    ("cernos.xmp", &[0], CERNOS),
+    ("lightroom.xmp", &[108], LIGHTROOM),
+    ("bordered.xmp", &[1, 0x80], BORDERED),
+    ("damaged-border.xmp", &[0, 0x95], DAMAGED),
 ];
 
 /// Files that broke the fuzz test, by their issue, each with the byte that picks what to
@@ -656,22 +689,11 @@ mod tests {
     fn every_mark_turn_crop_and_border_passes_on_each_seed() {
         let straight = LIGHTROOM.replace("CropAngle=\"1.25\"", "CropAngle=\"0\"");
         assert_ne!(straight, LIGHTROOM);
-        let bordered = with_border(Some(CERNOS), Some(Border::default()))
-            .unwrap()
-            .unwrap();
-        let damaged = bordered.replace("BorderLayout=\"tiers\"", "BorderLayout=\"unknown\"");
-        assert_ne!(damaged, bordered);
-        let odd = damaged.replace(
-            "/>",
-            "><cerno:BorderText><rdf:Bag/></cerno:BorderText></rdf:Description>",
-        );
-        assert_ne!(odd, damaged);
-        for xml in SEEDS.map(|(_, _, xml)| xml).into_iter().chain([
-            straight.as_str(),
-            bordered.as_str(),
-            damaged.as_str(),
-            odd.as_str(),
-        ]) {
+        for xml in SEEDS
+            .map(|(_, _, xml)| xml)
+            .into_iter()
+            .chain([straight.as_str()])
+        {
             // Both readers take it, so every check runs.
             fields(xml).unwrap();
             without_cernos_fields(xml).unwrap();
