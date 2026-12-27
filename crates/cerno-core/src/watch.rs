@@ -108,12 +108,10 @@ fn run_with(watching: Watching, root: &Path, out: &Out, heard: &Receiver<Message
 struct Watching {
     root: PathBuf,
     watcher: Option<Box<dyn Watcher + Send>>,
-    /// Why the first folder that failed can't be watched, or why Cerno tries none again.
+    /// Why the first folder that failed can't be watched, or why Cerno watches no more folders.
     failed: Option<Unwatched>,
     /// The top folder is watched.
     has_root: bool,
-    /// The system's limit is reached, so no other folder can be watched either.
-    full: bool,
     /// The folders that can't be watched, each for a reason of its own.
     unwatched: Failing,
     /// Which folder was at each path when it was last listed.
@@ -160,7 +158,6 @@ impl Watching {
             watcher,
             failed,
             has_root: false,
-            full: false,
             unwatched: Failing::new(),
             ids: HashMap::new(),
             drives: HashSet::new(),
@@ -201,7 +198,9 @@ impl Watching {
     /// Asks the system to watch `folder`, and keeps it to try again when that fails. Gives false
     /// then.
     fn watch(&mut self, folder: &Path) -> bool {
-        let Some(watcher) = self.watcher.as_mut().filter(|_| !self.full) else {
+        // Once the system's limit is reached, no other folder can be watched either.
+        let gave_up = matches!(self.failed, Some(Unwatched::GaveUp(_)));
+        let Some(watcher) = self.watcher.as_mut().filter(|_| !gave_up) else {
             return false;
         };
         let mode = match cfg!(target_os = "macos") {
@@ -217,7 +216,6 @@ impl Watching {
             return true;
         };
         if is_limit {
-            self.full = true;
             self.unwatched = Failing::new();
             self.failed = Some(Unwatched::GaveUp(why));
         } else {
@@ -243,11 +241,17 @@ impl Watching {
     fn remove(&mut self, folder: &Path) {
         self.ids.remove(folder);
         self.unwatched.remove(folder);
-        if folder == self.root {
-            // The whole tree went, and its watches with it.
-            self.full = false;
-        }
         self.unwatch(folder);
+        if folder == self.root {
+            self.start_over();
+        }
+    }
+
+    /// The whole tree went, and its watches with it. What failed there says nothing of the next one.
+    fn start_over(&mut self) {
+        if self.watcher.is_some() {
+            self.failed = None;
+        }
     }
 
     fn unwatch(&mut self, folder: &Path) {
@@ -267,20 +271,16 @@ impl Watching {
     /// still known, so that `add` can tell the folders there from them.
     fn let_go<'a>(&mut self, folders: impl Iterator<Item = &'a PathBuf>) {
         folders.for_each(|folder| self.unwatch(folder));
-        self.full = false;
         self.unwatched = Failing::new();
+        self.start_over();
     }
 
     /// Whether the top folder's path leads to another folder than when it was last listed, or to none.
     /// When that can't be told, as on a drive that doesn't answer, it's the same one.
     fn is_root_other(&self) -> bool {
         let Some(now) = Id::of(&self.root) else {
-            let is_gone = |e: io::Error| {
-                matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                )
-            };
+            use io::ErrorKind::{NotADirectory, NotFound};
+            let is_gone = |e: io::Error| matches!(e.kind(), NotFound | NotADirectory);
             return std::fs::metadata(&self.root).is_err_and(is_gone);
         };
         // Some file systems number a folder anew once the system has forgotten it. It never forgets one
@@ -1480,9 +1480,10 @@ mod tests {
         *why.lock().unwrap() = None;
         assert!(!watching.watch(root));
         // The watches of a tree that's gone are free again.
+        assert!(matches!(watching.failed, Some(Unwatched::GaveUp(_))));
         watching.remove(root);
         assert!(watching.watch(root));
-        assert!(matches!(watching.failed, Some(Unwatched::GaveUp(_))));
+        assert_eq!(watching.failed, None);
     }
 
     #[cfg(target_os = "linux")]
