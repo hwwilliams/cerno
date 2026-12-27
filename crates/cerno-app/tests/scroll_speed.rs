@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 
 use cerno_app::app::App;
 use eframe::egui;
-use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use grid_cells::thumbnail_coverage;
 
+mod grid_cells;
 mod one_device;
 
 const FPS: u32 = 60;
@@ -47,32 +48,6 @@ fn shoot() -> tempfile::TempDir {
         fs::write(folder.path().join(format!("frame-{i:04}.jpg")), &*jpeg).unwrap();
     }
     folder
-}
-
-/// How many of the cells in view have their thumbnail, and how many cells are in view.
-fn thumbnail_coverage(harness: &Harness<'_, App>) -> (usize, usize) {
-    let cells = harness.get_all_by_label_contains("  ·  JPG only");
-    let cells: Vec<_> = cells.map(|cell| cell.rect()).collect();
-    let thumbnails = harness.output().shapes.iter().filter_map(|paint| {
-        let egui::Shape::Mesh(mesh) = &paint.shape else {
-            return None;
-        };
-        let bounds = mesh.calc_bounds();
-        let is_picture = mesh.texture_id != egui::TextureId::default();
-        let is_in_a_cell = cells.iter().any(|cell| cell.contains_rect(bounds));
-        (is_picture && is_in_a_cell).then_some((bounds, paint.clip_rect))
-    });
-    let thumbnails: Vec<_> = thumbnails.collect();
-    // A thumbnail is cut off at the grid's edge. AccessKit includes a row past it.
-    let (_, grid) = thumbnails.first().expect("the last frame shows thumbnails");
-    let visible: Vec<_> = cells
-        .iter()
-        .filter(|cell| cell.intersect(*grid).is_positive())
-        .collect();
-    let has_thumbnail =
-        |cell: &&&egui::Rect| thumbnails.iter().any(|(b, _)| cell.contains_rect(*b));
-    let loaded = visible.iter().filter(has_thumbnail).count();
-    (loaded, visible.len())
 }
 
 #[test]
@@ -123,7 +98,8 @@ fn scrolling_3000_thumbnails_keeps_up() {
         harness.query_by_label(first).is_none(),
         "the grid did not scroll"
     );
-    let (loaded, visible) = thumbnail_coverage(&harness);
+    let (loaded, visible) =
+        thumbnail_coverage(&harness, "  ·  JPG only").expect("the last frame shows thumbnails");
     times.sort_unstable();
     let median = (times[times.len() / 2 - 1] + times[times.len() / 2]) / 2;
     let p99 = times[(times.len() * 99).div_ceil(100) - 1];

@@ -10,10 +10,13 @@ turn on the same computer. So the computer's own speed cancels out, and no recor
 needed. The base is where this branch left origin/main, unless `--base` names another commit.
 
 A run counts only while the rest of the computer is quiet. The script waits for that before each
-run, and repeats a run that other work disturbed. A number counts as slower when it's worse in every
-run of this checkout than in every run of the base, and the medians differ by 10% or more. So does a
-test that fails in every run of this checkout and in none of the base. A test may fail its own time
-limit on a slow computer, on both sides, and its numbers still count.
+run, and repeats a run that other work disturbed. A test stops early once more runs can't change its
+result.
+
+A number counts as slower when it's worse in every run of this checkout than in every run of the
+base, and the medians differ by 10% or more. So does a test that fails in every run of this checkout
+and in none of the base. A test may fail its own time limit on a slow computer, on both sides, and
+its numbers still count.
 
 The exit code is 0 when nothing got slower, 1 when something did, and 2 when it can't tell.
 """
@@ -36,21 +39,21 @@ from statistics import median
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
-# Both sides are built from the same folder, one after the other, because a program holds the path it
-# was built from. From two folders, the same code gave frames up to 14% slower on one side.
+# Both sides are built from the same folder, one after the other, because a program holds the path
+# it was built from. From two folders, the same code gave frames up to 14% slower on one side.
 SOURCE = TARGET / "speed" / "source"
 BUILD = TARGET / "speed" / "build"
 PROGRAMS = TARGET / "speed" / "programs"
 
 # How much of the whole computer's processor time other programs may take during a run, in percent.
 MOST_OTHERS = 5
-QUIET_SECONDS = 6
+QUIET_SECONDS = 3
 TRIES = 4
 # A smaller change than this in a median, in percent, is within what chance gives.
 MARGIN = 10
 
 NUMBER = r"([\d.]+)"
-TIME = r"([\d.]+)(µs|ms|s)"
+TIME = r"([\d.]+(?:µs|ms|s))"
 
 
 def frames(line, name):
@@ -77,11 +80,11 @@ def opened(line):
 
 def thumbs(line):
     pattern = rf"^{line}: .*median {TIME} on one thread, {NUMBER} a second"
-    return pattern, [f"{line}, one thread, ms", None, f"{line}, all threads, a second"]
+    return pattern, [f"{line}, one thread, ms", f"{line}, all threads, a second"]
 
 
 def develops(line):
-    return rf"^{line}: .*median {TIME},", [f"{line}, ms", None]
+    return rf"^{line}: .*median {TIME},", [f"{line}, ms"]
 
 
 # What each test prints: a pattern, and a name for each number it finds. A name that ends in "ms" is
@@ -106,12 +109,11 @@ TESTS = {
         frames("", "Export"),
         (rf"exported in .*\({NUMBER} a second\)", ["Export, photos a second"]),
     ],
-}
-EXAMPLES = {
     "thumb_speed": [thumbs("JPEG preview"), thumbs("RAF preview")],
     "develop_speed": [develops("soft"), develops("sharp")],
 }
-ALL = TESTS | EXAMPLES
+# These are examples of cerno-core. The others are tests of cerno-app.
+EXAMPLES = {"thumb_speed", "develop_speed"}
 
 
 def give_up(why):
@@ -127,8 +129,8 @@ def git(*args):
 
 
 def write_base(commit):
-    """Writes the files of `commit` to the source folder. Each one is new to Cargo, so it never takes
-    the other side's build for this one's."""
+    """Writes the files of `commit` to the source folder. Each one is new to Cargo, so it never
+    takes the other side's build for this one's."""
     now = time.time()
 
     def as_new(file, path):
@@ -151,6 +153,21 @@ def write_change():
             shutil.copyfile(ROOT / name, SOURCE / name)
 
 
+def build_base(commit, names):
+    """The base's programs. They're kept from the last time when the commit, the tests and Rust are
+    the same."""
+    rust = subprocess.run(["rustc", "-vV"], capture_output=True, text=True, check=True).stdout
+    folder = PROGRAMS / "base"
+    made_from = folder / "made-from.json"
+    wanted = [commit, rust, sorted(names)]
+    if made_from.is_file() and json.loads(made_from.read_text(encoding="utf-8")) == wanted:
+        return {name: folder / name for name in names}
+    shutil.rmtree(folder, ignore_errors=True)
+    programs = build("base", lambda: write_base(commit), names)
+    made_from.write_text(json.dumps(wanted), encoding="utf-8")
+    return programs
+
+
 def build(side, write, names):
     """Builds the tests and examples of one side, and gives each one's program."""
     shutil.rmtree(SOURCE, ignore_errors=True)
@@ -158,7 +175,7 @@ def build(side, write, names):
     write()
     programs = {}
     for package, kind, wanted in [
-        ("cerno-app", "test", [name for name in names if name in TESTS]),
+        ("cerno-app", "test", [name for name in names if name not in EXAMPLES]),
         ("cerno-core", "example", [name for name in names if name in EXAMPLES]),
     ]:
         if not wanted:
@@ -220,19 +237,20 @@ def wait_for_quiet(minutes):
             give_up(f"Can't tell: the computer was never quiet for {minutes} minutes.")
 
 
+def number(text):
+    """A number that a test printed, in milliseconds when it's a time with its unit."""
+    value, unit = re.fullmatch(r"([\d.]+)(\D*)", text).groups()
+    return float(value) * {"µs": 0.001, "s": 1000}.get(unit, 1)
+
+
 def read(name, output):
     """Each number that the test printed, by name. A test that prints one more than once gives the
     median."""
     numbers = {}
-    for pattern, names in ALL[name]:
+    for pattern, names in TESTS[name]:
         for match in re.finditer(pattern, output, re.MULTILINE):
-            values = dict(zip(names, match.groups()))
-            for what, value in values.items():
-                if what is None:
-                    continue
-                unit = values.get(None)
-                scale = {"µs": 0.001, "s": 1000}.get(unit, 1) if what.endswith("ms") else 1
-                numbers.setdefault(what, []).append(float(value) * scale)
+            for what, value in zip(names, match.groups()):
+                numbers.setdefault(what, []).append(number(value))
     return {what: median(values) for what, values in numbers.items()}
 
 
@@ -273,6 +291,28 @@ def quiet_run(name, program, samples, minutes):
     give_up(f"Can't tell: other programs disturbed {TRIES} runs of {name} one after another.")
 
 
+def overlap(base, change):
+    """Whether some run of the change was no worse, and some run no better, than one of the base."""
+    return max(base) >= min(change) and max(change) >= min(base)
+
+
+def is_settled(numbers, failures, runs):
+    """Whether more runs can't change the result: no number has all its runs on one side of the
+    other's, and the change isn't alone in failing every run."""
+    if len(failures["change"]) == runs and not failures["base"]:
+        return False
+    for what in numbers["base"][0].keys() & numbers["change"][0].keys():
+        base, change = values(numbers, what)
+        if not overlap(base, change):
+            return False
+    return True
+
+
+def values(numbers, what):
+    """What each run of the base gave for one number, and each run of the change."""
+    return [[run[what] for run in runs if what in run] for runs in numbers.values()]
+
+
 def verdict(what, base, change):
     """The change in the median, in percent, and whether every run of the change was slower, or
     faster, than every run of the base."""
@@ -281,11 +321,9 @@ def verdict(what, base, change):
     percent = (new - old) / old * 100 if old else float("inf") if new else 0.0
     if abs(percent) < MARGIN:
         return percent, "same"
-    if max(base) < min(change):
-        return percent, "SLOWER" if less_is_better else "faster"
-    if max(change) < min(base):
-        return percent, "faster" if less_is_better else "SLOWER"
-    return percent, "same"
+    if overlap(base, change):
+        return percent, "same"
+    return percent, "SLOWER" if (new > old) == less_is_better else "faster"
 
 
 def spread(values):
@@ -296,15 +334,15 @@ def main():
     options = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    options.add_argument("tests", nargs="*", metavar="test", help=", ".join(ALL))
+    options.add_argument("tests", nargs="*", metavar="test", help=", ".join(TESTS))
     options.add_argument("--base", help="the commit to compare with")
-    options.add_argument("--runs", type=int, default=5, help="runs of each side (5)")
+    options.add_argument("--runs", type=int, default=5, help="most runs of each side (5)")
     options.add_argument("--wait", type=int, default=60, help="minutes to wait for quiet (60)")
     given = options.parse_args()
     if sys.platform != "linux":
         give_up("This works only on Linux, which says how busy other programs keep the computer.")
-    names = given.tests or list(ALL)
-    if unknown := [name for name in names if name not in ALL]:
+    names = given.tests or list(TESTS)
+    if unknown := [name for name in names if name not in TESTS]:
         options.error(f"no speed test is called {', '.join(unknown)}")
     if given.runs < 4:
         options.error("with fewer than 4 runs, chance alone makes numbers look slower")
@@ -326,7 +364,7 @@ def main():
 
     print(f"Building the base, {commit[:12]}, and this checkout.", flush=True)
     sides = {
-        "base": build("base", lambda: write_base(commit), names),
+        "base": build_base(commit, names),
         "change": build("change", write_change, names),
     }
     (TARGET / "speed-output.txt").unlink(missing_ok=True)
@@ -345,13 +383,15 @@ def main():
                 numbers[side].append(found)
                 if failure:
                     failures[side].append(failure)
+            if turn > 0 and is_settled(numbers, failures, turn + 1):
+                break
         for side, said in failures.items():
             if said:
-                print(f"  {side}: failed {len(said)} of {given.runs} runs. {said[0]}")
-        if len(failures["change"]) == given.runs and not failures["base"]:
+                print(f"  {side}: failed {len(said)} of {len(numbers[side])} runs. {said[0]}")
+        if len(failures["change"]) == len(numbers["change"]) and not failures["base"]:
             slower.append(f"{name} fails in every run now")
-        for what in [what for _, whats in ALL[name] for what in whats if what]:
-            base, change = ([run[what] for run in numbers[side] if what in run] for side in sides)
+        for what in [what for _, whats in TESTS[name] for what in whats]:
+            base, change = values(numbers, what)
             if not base or not change:
                 unknown.append(f"{name}: {what}")
                 continue
