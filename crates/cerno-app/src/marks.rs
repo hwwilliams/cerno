@@ -142,7 +142,7 @@ pub struct Marks {
     writes: u64,
     /// The marks made since the window last started over, oldest first, for undo.
     changes: Vec<Change>,
-    /// How many clearings and batches of writes there have been. Each one's number tells it apart.
+    /// How many batches of writes there have been. Each one's number tells it apart.
     batches: u64,
     /// The batches with writes still to come back, by their numbers.
     in_flight: HashMap<u64, Batch>,
@@ -155,8 +155,8 @@ pub struct Marks {
     /// The borders set since their photos' sidecars were read, by the keys of the photos' rows. They're
     /// kept apart from what was read, since a photo can get one before that.
     bordering: HashMap<OsString, Bordering>,
-    /// The batches of borders written since `take_bordered` last gave them.
-    bordered: Vec<Bordered>,
+    /// The batches written since `take_finished` last gave them.
+    finished: Vec<Finished>,
     /// The last write before the window last started over. Undo doesn't go back past it.
     old_writes: u64,
     /// Goes up each time the window starts over, so marks asked for before are left out.
@@ -212,6 +212,8 @@ impl Held {
 pub enum ToUndo<'a> {
     /// The mark of one photo, whose row this was then.
     Mark(&'a Row),
+    /// The marks of the photos that were selected, whose rows these were then, in their order.
+    Selected(Vec<&'a Row>),
     /// The marks that a clearing took off.
     Clearing,
 }
@@ -219,15 +221,24 @@ pub enum ToUndo<'a> {
 /// A mark made, for undo. The worker knows whether it was written, and what the sidecar held before.
 struct Change {
     row: Row,
-    /// The number of the clearing that took the mark off, which undo takes back as a whole. None for a
-    /// single mark.
-    clearing: Option<u64>,
+    step: Step,
     /// The mark the photo showed before. It shows again until the worker says what the sidecar holds.
     before: Option<Mark>,
     /// The number of the write.
     write: u64,
     /// Taken back. It's kept until that has been written, since that can still fail.
     undone: bool,
+}
+
+/// What a change was made with. Undo takes back a whole step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Step {
+    /// A key that marked one photo.
+    Mark,
+    /// A key that marked the selected photos, by the number of its batch.
+    Selected(u64),
+    /// A clearing, by the number of its batch.
+    Clearing(u64),
 }
 
 #[derive(Default)]
@@ -375,12 +386,20 @@ enum Written {
     Undone,
 }
 
-/// A batch of borders written, with None for a border that was removed.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Bordered {
-    pub border: Option<Border>,
+/// What the photos of a batch are given, with None for a mark that's cleared or a border that's removed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Given {
+    Mark(Option<Mark>),
+    Border(Option<Border>),
+}
+
+/// A batch of marks or borders that has been written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Finished {
+    pub given: Given,
+    /// How many photos it changed. Those that already had the mark don't count.
     pub photos: usize,
-    /// How many more were selected, and can't have a border.
+    /// How many more were selected, and can't have what was given.
     pub left_out: usize,
 }
 
@@ -416,13 +435,15 @@ struct Bordering {
     border: Option<Border>,
 }
 
-/// The writes of a clearing, its undo, or a change of borders.
+/// Writes that belong together: those of the selected photos, of a clearing, or of an undo.
 struct Batch {
-    /// What its photos get, when it's a batch of borders.
-    border: Option<Border>,
+    /// What `take_finished` says that its photos were given. None for a clearing and for an undo, which
+    /// have said so already.
+    given: Option<Given>,
     left_out: usize,
     left: usize,
-    written: usize,
+    /// How many of its writes changed their photo.
+    changed: usize,
     failed: Option<Failed>,
 }
 
@@ -457,7 +478,7 @@ impl Marks {
             turned: Vec::new(),
             cropped: Vec::new(),
             bordering: HashMap::new(),
-            bordered: Vec::new(),
+            finished: Vec::new(),
             old_writes: 0,
             generation: 0,
             began: SystemTime::now(),
@@ -499,6 +520,7 @@ impl Marks {
                         }
                     }
                     let photo = write.photo.clone();
+                    let changed = !matches!(result, Ok(Written::Same));
                     let failed = settle(&mut self.changes, &write, result).err();
                     let failed = failed.map(|error| Failed {
                         photo,
@@ -507,10 +529,7 @@ impl Marks {
                         count: 1,
                     });
                     match write.batch {
-                        Some(batch) => failures.extend(
-                            self.batch_done(batch, failed)
-                                .and_then(|batch| batch.failed),
-                        ),
+                        Some(batch) => failures.extend(self.batch_done(batch, changed, failed)),
                         None => failures.extend(failed),
                     }
                 }
@@ -587,35 +606,37 @@ impl Marks {
                         error,
                         count: 1,
                     });
-                    if let Some(batch) = self.batch_done(batch, failed) {
-                        if batch.written > 0 {
-                            self.bordered.push(Bordered {
-                                border: batch.border,
-                                photos: batch.written,
-                                left_out: batch.left_out,
-                            });
-                        }
-                        failures.extend(batch.failed);
-                    }
+                    failures.extend(self.batch_done(batch, true, failed));
                 }
             }
         }
         failures
     }
 
-    /// Counts a write as back and gives the batch once every write has come back.
-    fn batch_done(&mut self, batch: u64, failed: Option<Failed>) -> Option<Batch> {
+    /// Counts a write of `batch` as back, by whether it `changed` its photo or `failed`. Once they're all
+    /// back, `take_finished` gives the batch, unless every change failed. This gives its failures then.
+    fn batch_done(&mut self, batch: u64, changed: bool, failed: Option<Failed>) -> Option<Failed> {
         let waiting = self.in_flight.get_mut(&batch)?;
         waiting.left -= 1;
         match (&mut waiting.failed, failed) {
             (Some(first), Some(_)) => first.count += 1,
             (first, failed @ Some(_)) => *first = failed,
-            (_, None) => waiting.written += 1,
+            (_, None) => waiting.changed += usize::from(changed),
         }
         if waiting.left > 0 {
             return None;
         }
-        self.in_flight.remove(&batch)
+        let batch = self.in_flight.remove(&batch)?;
+        if let Some(given) = batch.given
+            && (batch.changed > 0 || batch.failed.is_none())
+        {
+            self.finished.push(Finished {
+                given,
+                photos: batch.changed,
+                left_out: batch.left_out,
+            });
+        }
+        batch.failed
     }
 
     /// Takes in what was `read` for a photo. A mark or a crop made since stays, as it's about to be
@@ -701,27 +722,56 @@ impl Marks {
         self.write(row, mark.clone(), What::Mark(mark), None);
         self.changes.push(Change {
             row: row.clone(),
-            clearing: None,
+            step: Step::Mark,
             before,
             write: self.writes,
             undone: false,
         });
     }
 
+    /// Gives each of these photos this mark, or none, as `set` gives it to one (D-190). Undo takes all of
+    /// it back at once. `take_finished` gives the batch once it's written, with how many photos were
+    /// `left_out` of it, and `poll` gives any failure. No sidecar is read here, since there may be hundreds.
+    pub fn set_selected<'a>(
+        &mut self,
+        rows: impl IntoIterator<Item = &'a Row>,
+        mark: Option<Mark>,
+        left_out: usize,
+    ) {
+        let shown = |row: &'a Row| (row, self.get(&row.key).cloned());
+        let photos: Vec<_> = rows.into_iter().map(shown).collect();
+        let given = Some(Given::Mark(mark.clone()));
+        self.write_all(photos, mark, given, left_out, Step::Selected);
+    }
+
     /// Takes the mark off each of these photos, which have the marks given (D-30). Undo takes all of
     /// them back at once. No sidecar is read here, since there may be thousands.
     pub fn clear_all<'a>(&mut self, photos: impl IntoIterator<Item = (&'a Row, &'a Mark)>) {
-        let photos: Vec<_> = photos.into_iter().collect();
+        let photos = photos.into_iter();
+        let photos = photos.map(|(row, mark)| (row, Some(mark.clone())));
+        self.write_all(photos.collect(), None, None, 0, Step::Clearing);
+    }
+
+    /// Writes `mark` to each of these photos as one batch. Each comes with the mark it shows now. `step`
+    /// makes the step for undo from the batch's number.
+    fn write_all(
+        &mut self,
+        photos: Vec<(&Row, Option<Mark>)>,
+        mark: Option<Mark>,
+        given: Option<Given>,
+        left_out: usize,
+        step: fn(u64) -> Step,
+    ) {
         if photos.is_empty() {
             return;
         }
-        let batch = self.new_batch(photos.len(), None);
-        for (row, mark) in photos {
-            self.write(row, None, What::Mark(None), Some(batch));
+        let batch = self.new_batch(photos.len(), given, left_out);
+        for (row, before) in photos {
+            self.write(row, mark.clone(), What::Mark(mark.clone()), Some(batch));
             self.changes.push(Change {
                 row: row.clone(),
-                clearing: Some(batch),
-                before: Some(mark.clone()),
+                step: step(batch),
+                before,
                 write: self.writes,
                 undone: false,
             });
@@ -729,13 +779,13 @@ impl Marks {
     }
 
     /// Starts a batch of `writes` writes, and gives its number.
-    fn new_batch(&mut self, writes: usize, border: Option<Border>) -> u64 {
+    fn new_batch(&mut self, writes: usize, given: Option<Given>, left_out: usize) -> u64 {
         self.batches += 1;
         let batch = Batch {
-            border,
-            left_out: 0,
+            given,
+            left_out,
             left: writes,
-            written: 0,
+            changed: 0,
             failed: None,
         };
         self.in_flight.insert(self.batches, batch);
@@ -744,37 +794,42 @@ impl Marks {
 
     /// What `undo` takes back. None when there's nothing left to undo.
     pub fn to_undo(&self) -> Option<ToUndo<'_>> {
-        let last = self.changes.iter().rfind(|change| !change.undone)?;
-        Some(match last.clearing {
-            None => ToUndo::Mark(&last.row),
-            Some(_) => ToUndo::Clearing,
+        let changes = self.last_changes();
+        let last = &self.changes[*changes.last()?];
+        Some(match last.step {
+            Step::Mark => ToUndo::Mark(&last.row),
+            Step::Selected(_) => {
+                ToUndo::Selected(changes.iter().map(|&i| &self.changes[i].row).collect())
+            }
+            Step::Clearing(_) => ToUndo::Clearing,
         })
     }
 
-    /// The changes that `undo` takes back: the last one, or what's left to undo of the last clearing.
+    /// The changes that `undo` takes back: what's left to undo of the last step.
     fn last_changes(&self) -> Vec<usize> {
         let Some(last) = self.changes.iter().rposition(|change| !change.undone) else {
             return Vec::new();
         };
-        let Some(clearing) = self.changes[last].clearing else {
+        let step = self.changes[last].step;
+        if step == Step::Mark {
             return vec![last];
-        };
+        }
         let changes = self.changes.iter().enumerate();
-        let left =
-            changes.filter(|(_, change)| !change.undone && change.clearing == Some(clearing));
+        let left = changes.filter(|(_, change)| !change.undone && change.step == step);
         left.map(|(i, _)| i).collect()
     }
 
-    /// Takes back the last mark made or cleared, or every mark that the last clearing took off. `now`
+    /// Takes back the last mark made or cleared, or every mark that the last step set or took off. `now`
     /// gives each photo's row as it is now, from its row then.
     pub fn undo(&mut self, mut now: impl FnMut(&Row) -> Row) {
         let undo = self.last_changes();
         let Some(&last) = undo.last() else {
             return;
         };
-        let batch = self.changes[last]
-            .clearing
-            .map(|_| self.new_batch(undo.len(), None));
+        let batch = match self.changes[last].step {
+            Step::Mark => None,
+            Step::Selected(_) | Step::Clearing(_) => Some(self.new_batch(undo.len(), None, 0)),
+        };
         for i in undo {
             let change = &mut self.changes[i];
             change.undone = true;
@@ -833,7 +888,7 @@ impl Marks {
     }
 
     /// Gives these photos this border, or none. It shows at once, and is written in the background.
-    /// `take_bordered` gives the batch once it's done, with how many photos were `left_out` of it, and
+    /// `take_finished` gives the batch once it's done, with how many photos were `left_out` of it, and
     /// `poll` gives any failure.
     pub fn set_borders<'a>(
         &mut self,
@@ -845,10 +900,7 @@ impl Marks {
         if rows.is_empty() {
             return;
         }
-        let batch = self.new_batch(rows.len(), border);
-        if let Some(batch) = self.in_flight.get_mut(&batch) {
-            batch.left_out = left_out;
-        }
+        let batch = self.new_batch(rows.len(), Some(Given::Border(border)), left_out);
         let mut queue = lock(&self.shared);
         for row in rows {
             self.writes += 1;
@@ -874,9 +926,9 @@ impl Marks {
         (self.bordering.get(key.as_os_str())).is_some_and(|set| set.writing.is_some())
     }
 
-    /// The batches of borders written since the last call.
-    pub fn take_bordered(&mut self) -> Vec<Bordered> {
-        std::mem::take(&mut self.bordered)
+    /// The batches of marks and borders written since the last call.
+    pub fn take_finished(&mut self) -> Vec<Finished> {
+        std::mem::take(&mut self.finished)
     }
 
     /// Queues a write for `row`'s photo, as part of `batch` if it has one. It has `mark` until the worker
@@ -1760,13 +1812,13 @@ pub(crate) mod tests {
     }
 
     /// Waits for the queued writes and takes in their results.
-    fn written_borders(marks: &mut Marks) -> (Vec<Bordered>, Vec<String>) {
+    fn written(marks: &mut Marks) -> (Vec<Finished>, Vec<String>) {
         marks
             .when_written()
             .recv_timeout(Duration::from_secs(10))
             .unwrap();
         let failed = marks.poll().iter().map(Failed::to_string).collect();
-        (marks.take_bordered(), failed)
+        (marks.take_finished(), failed)
     }
 
     fn black_border() -> Option<Border> {
@@ -1786,10 +1838,10 @@ pub(crate) mod tests {
             assert_eq!(marks.border(&row.key), border);
             assert!(marks.is_bordering(&row.key));
             assert_eq!(
-                written_borders(&mut marks),
+                written(&mut marks),
                 (
-                    vec![Bordered {
-                        border,
+                    vec![Finished {
+                        given: Given::Border(border),
                         photos: 1,
                         left_out: 0
                     }],
@@ -1802,7 +1854,7 @@ pub(crate) mod tests {
             assert_eq!(fields.border, border);
             assert_eq!(marks.to_undo(), Some(ToUndo::Mark(&row)));
         }
-        assert!(marks.take_bordered().is_empty());
+        assert!(marks.take_finished().is_empty());
     }
 
     #[test]
@@ -1823,10 +1875,10 @@ pub(crate) mod tests {
         assert_eq!(marks.border(&unread.key), border);
         assert!(marks.is_bordering(&unread.key));
         assert_eq!(
-            written_borders(&mut marks),
+            written(&mut marks),
             (
-                vec![Bordered {
-                    border,
+                vec![Finished {
+                    given: Given::Border(border),
                     photos: 3,
                     left_out: 0
                 }],
@@ -1931,10 +1983,10 @@ pub(crate) mod tests {
         assert_eq!(marks.border(&rows[0].key), border);
         let why = "Can't change the borders of 3 photos. The first is a: the sidecar is read-only";
         assert_eq!(
-            written_borders(&mut marks),
+            written(&mut marks),
             (
-                vec![Bordered {
-                    border,
+                vec![Finished {
+                    given: Given::Border(border),
                     photos: 2,
                     left_out: 1
                 }],
@@ -1947,7 +1999,7 @@ pub(crate) mod tests {
         }
         marks.set_borders([&rows[0]], None, 0);
         let why = "Can't change the border of a: the sidecar is read-only";
-        assert_eq!(written_borders(&mut marks), (vec![], vec![why.to_owned()]));
+        assert_eq!(written(&mut marks), (vec![], vec![why.to_owned()]));
         assert_eq!(marks.border(&rows[0].key), original);
     }
 
