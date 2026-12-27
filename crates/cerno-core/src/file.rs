@@ -208,6 +208,8 @@ pub(crate) fn replace(
     if !still_wanted()? {
         return Ok(false);
     }
+    #[cfg(test)]
+    hooks::before_replace(path);
     fs::rename(&temp.path, path)?;
     temp.renamed = true;
     sync_folder(path);
@@ -1053,6 +1055,7 @@ pub(crate) mod hooks {
         /// The disk fails whenever a folder is synced.
         pub(crate) static NO_SYNC: Cell<bool> = const { Cell::new(false) };
         static AFTER_RENAME: Act = const { RefCell::new(None) };
+        static BEFORE_REPLACE: Act = const { RefCell::new(None) };
     }
 
     /// Has `act` called with the path of each file that is copied whole or has a second link, before
@@ -1085,6 +1088,16 @@ pub(crate) mod hooks {
     /// Has `act` called with the new path of each file that was renamed, before anything else happens.
     pub(crate) fn on_rename(act: impl FnMut(&Path) + 'static) {
         AFTER_RENAME.set(Some(Box::new(act)));
+    }
+
+    /// Has `act` called with the path of each file that is about to be replaced, after the last look at
+    /// it.
+    pub(crate) fn on_replace(act: impl FnMut(&Path) + 'static) {
+        BEFORE_REPLACE.set(Some(Box::new(act)));
+    }
+
+    pub(super) fn before_replace(path: &Path) {
+        run(&BEFORE_REPLACE, path);
     }
 
     pub(super) fn after_rename(path: &Path) {

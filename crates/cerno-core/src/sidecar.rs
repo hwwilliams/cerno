@@ -454,24 +454,41 @@ fn replace(
         unchanged(path, old)
     })?;
     if written {
-        take_back_if_gone(photo, target, contents)?;
+        take_back_if_gone(photo, target, old, contents)?;
     }
     Ok(written)
 }
 
-/// Gives an error when the photo has gone, and deletes the sidecar just written at `target` with
-/// `contents`. It stays while anything still has the name of one of the photo's files, such as a link to a
-/// disk that isn't connected. One that another app has changed since stays, and so does one that was
-/// reached through a link, since it may be another photo's.
-fn take_back_if_gone(photo: &Photo, target: &Target, contents: &[u8]) -> io::Result<()> {
+/// Gives an error when the photo has gone, and takes back the sidecar just written at `target` with
+/// `contents`. The `old` one gets its text back, since other apps may have saved something in it. Without
+/// an old one, the new one is deleted, unless it was reached through a link, since it may be another
+/// photo's.
+///
+/// The new one stays while anything still has the name of one of the photo's files, such as a link to a
+/// disk that isn't connected. It also stays when another app has changed it since.
+fn take_back_if_gone(
+    photo: &Photo,
+    target: &Target,
+    old: Option<&Sidecar>,
+    contents: &[u8],
+) -> io::Result<()> {
     refuse_gone(photo).inspect_err(|_| {
+        let path = &target.path;
         let mut files = photo.images();
-        if !target.linked
-            && files.all(|file| exists(file).is_ok_and(|there| !there))
-            && let Ok(Some(now)) = read(&target.path)
+        if files.all(|file| exists(file).is_ok_and(|there| !there))
+            && let Ok(Some(now)) = read(path)
             && now.text.as_bytes() == contents
         {
-            let _ = remove(&target.path, &now);
+            // When this fails, the new one stays, which still holds all that other apps saved.
+            let _ = match old {
+                Some(old) => {
+                    file::replace(path, Some(&old.permissions), old.text.as_bytes(), || {
+                        unchanged(path, Some(&now))
+                    })
+                }
+                None if target.linked => Ok(false),
+                None => remove(path, &now),
+            };
         }
     })
 }
@@ -507,6 +524,8 @@ pub(crate) fn remove_when(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
     use crate::preview::tests::{camera_jpeg, solid_jpeg};
     use crate::scan_folder;
@@ -1018,7 +1037,10 @@ pub(crate) mod tests {
             let contents = fs::read(&target.path).unwrap();
             fs::remove_file(&raf).unwrap();
             std::os::unix::fs::symlink(to, &raf).unwrap();
-            assert_eq!(take_back_if_gone(&a, &target, &contents).is_ok(), other);
+            assert_eq!(
+                take_back_if_gone(&a, &target, None, &contents).is_ok(),
+                other
+            );
             assert_eq!(fs::read(&target.path).unwrap(), contents);
         }
     }
@@ -1086,20 +1108,87 @@ pub(crate) mod tests {
         let tmp = folder(&[("a.jpg", ""), ("a.xmp", "mine")]);
         let a = photo(tmp.path(), "a");
         let path = tmp.path().join("a.xmp");
-        take_back_if_gone(&a, &own(&path), b"mine").unwrap();
+        take_back_if_gone(&a, &own(&path), None, b"mine").unwrap();
         assert_eq!(names(tmp.path()), ["a.jpg", "a.xmp"]);
         fs::remove_file(tmp.path().join("a.jpg")).unwrap();
-        take_back_if_gone(&a, &own(&path), b"not what is there").unwrap_err();
+        take_back_if_gone(&a, &own(&path), None, b"not what is there").unwrap_err();
         assert_eq!(names(tmp.path()), ["a.xmp"]);
         // Through a link it may be another photo's.
         let linked = Target {
             linked: true,
             ..own(&path)
         };
-        take_back_if_gone(&a, &linked, b"mine").unwrap_err();
+        take_back_if_gone(&a, &linked, None, b"mine").unwrap_err();
         assert_eq!(names(tmp.path()), ["a.xmp"]);
-        take_back_if_gone(&a, &own(&path), b"mine").unwrap_err();
+        take_back_if_gone(&a, &own(&path), None, b"mine").unwrap_err();
         assert!(names(tmp.path()).is_empty());
+    }
+
+    /// Marks the photo in `tmp` for delete, while another app moves its files away just before the new
+    /// sidecar gets its name. Gives the write's error.
+    fn mark_as_it_goes(tmp: &tempfile::TempDir) -> io::Error {
+        let a = photo(tmp.path(), "a");
+        let files: Vec<PathBuf> = a.images().map(Path::to_owned).collect();
+        let elsewhere = tempfile::tempdir_in(tmp.path()).unwrap();
+        let to = elsewhere.path().to_owned();
+        file::hooks::on_replace(move |_| {
+            for file in &files {
+                let _ = fs::rename(file, to.join(file.file_name().unwrap()));
+            }
+        });
+        write_mark(&a, Some(&Mark::Delete)).unwrap_err()
+    }
+
+    #[test]
+    fn a_sidecar_whose_photo_goes_during_a_write_gets_its_old_text_back() {
+        // Cerno's own as well, since it can hold a crop or stars.
+        let own = xmp::with_mark(None, Some(&moved("./picks"))).unwrap();
+        for old in [OTHER_APP.replace("RATING", "2"), own.unwrap()] {
+            let tmp = folder(&[("a.raf", ""), ("a.jpg", ""), ("a.xmp", &old)]);
+            let path = tmp.path().join("a.xmp");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+            let error = mark_as_it_goes(&tmp);
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+            assert_eq!(error.to_string(), "the photo isn't there any more");
+            assert_eq!(names(tmp.path()), ["a.xmp"]);
+            assert_eq!(fs::read_to_string(&path).unwrap(), old);
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o640);
+        }
+    }
+
+    #[test]
+    fn a_sidecar_made_for_a_photo_that_goes_during_the_write_is_deleted() {
+        let tmp = folder(&[("a.raf", ""), ("a.jpg", "")]);
+        let error = mark_as_it_goes(&tmp);
+        assert_eq!(error.to_string(), "the photo isn't there any more");
+        assert!(names(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn a_sidecar_that_another_app_saves_as_its_photo_goes_is_left_alone() {
+        let old = OTHER_APP.replace("RATING", "2");
+        let tmp = folder(&[("a.xmp", &old), ("a.jpg", "")]);
+        let (a, path) = (photo(tmp.path(), "a"), tmp.path().join("a.xmp"));
+        let was = read(&path).unwrap().unwrap();
+        fs::remove_file(tmp.path().join("a.jpg")).unwrap();
+        fs::write(&path, "theirs").unwrap();
+        take_back_if_gone(&a, &own(&path), Some(&was), b"mine").unwrap_err();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "theirs");
+        fs::write(&path, "mine").unwrap();
+        take_back_if_gone(&a, &own(&path), Some(&was), b"mine").unwrap_err();
+        assert_eq!(fs::read_to_string(&path).unwrap(), old);
+    }
+
+    #[test]
+    fn a_linked_sidecar_whose_photo_goes_during_a_write_gets_its_old_text_back() {
+        let old = OTHER_APP.replace("RATING", "2");
+        let tmp = folder(&[("a.jpg", ""), ("real", &old)]);
+        std::os::unix::fs::symlink("real", tmp.path().join("a.xmp")).unwrap();
+        mark_as_it_goes(&tmp);
+        assert_eq!(names(tmp.path()), ["a.xmp", "real"]);
+        assert_eq!(fs::read_to_string(tmp.path().join("a.xmp")).unwrap(), old);
+        assert!(tmp.path().join("a.xmp").is_symlink());
     }
 
     #[test]
