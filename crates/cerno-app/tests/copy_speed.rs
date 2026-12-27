@@ -128,10 +128,10 @@ fn copying_3000_photos_into_the_open_folder_keeps_up() {
         };
         let view = if grid { "Grid" } else { "Strip" };
         println!(
-            "{view}: {PHOTOS} photos copied in {:.1} s, all shown {:.1} s later. {} frames: median \
+            "{view}: {PHOTOS} photos copied in {:.1} s, all shown {:.0} ms later. {} frames: median \
              {:.1} ms, p99 {:.1} ms, worst {:.1} ms",
             took.as_secs_f64(),
-            shown.saturating_duration_since(copied).as_secs_f64(),
+            shown.saturating_duration_since(copied).as_secs_f64() * 1e3,
             times.len(),
             at(0.5),
             at(0.99),

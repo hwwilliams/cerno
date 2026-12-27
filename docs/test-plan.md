@@ -368,10 +368,12 @@ It builds the speed tests from the commit where the branch left `origin/main`, a
 The times are from the server under [Findings](product.md#findings-from-the-sample-files-x100vi). The first build takes several minutes more.
 
 - **What counts as slower:** a number is slower when every run of the change is worse than every run of the base, and the medians differ by at least 10%. A smaller change doesn't show here. The [benchmarks](#benchmarks) find those in cerno-core.
-- **Other programs:** the script waits until they take under 5% of the processor, and repeats a run that they disturbed. So no other build or test can run at the same time. It gives up after an hour of waiting, and `--wait` changes that.
-- **The limits in the tests:** a test may fail its own time limit on a slower computer, on both sides. The script says so and still compares the numbers. A test that fails in every run of the change and in none of the base counts as slower.
-- **The exit code** is 0 when nothing got slower, 1 when something did, and 2 when the script can't tell.
+- **Other programs:** the script waits until they take under 5% of the processor, and repeats a run that they disturbed. So no other build or test can run at the same time. It doesn't see how busy the disk is, so stop large copies too. It gives up after an hour of waiting, and `--wait` changes that.
+- **The limits in the tests:** a test may fail its own time limit on a slower computer, on both sides. The script says so and still compares the numbers. When a test fails in any other way, on either side, the script can't tell about that test.
+- **The exit code** is 1 when something got slower. Otherwise it's 2 when the script can't tell about some test, and 0 when nothing got slower.
 - **Equal programs:** both sides are built in the same folder, one after the other, so the same code gives the same program. The script skips a test whose two programs are the same. Built in two folders, the same code gave frames up to 14% slower on one side (2026-12-27).
+
+`python3 tools/test_speed.py` tests what the script concludes, with small scripts in place of the speed tests. Run it after a change to the script, because GitHub doesn't.
 
 The `develop_quality` test isn't part of this, because it measures how a developed raw looks and not how fast it's made.
 
