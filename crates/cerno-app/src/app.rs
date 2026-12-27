@@ -8,13 +8,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use cerno_core::border::{BorderWords, WordChoices};
 use cerno_core::{
-    Cache, Change, DeleteMark, ExportFolder, Folder, Kind, Mark, Photo, SavedCrop, Scan, Scanned,
-    Settings, Size, Turn, orient_point,
+    Border, Cache, Change, DeleteMark, ExportFolder, Folder, Kind, Mark, Photo, SavedCrop, Scan,
+    Scanned, Settings, Size, Turn, orient_point,
 };
 use eframe::egui::{self, collapsing_header::CollapsingState, emath::GuiRounding};
 
 use crate::apply_dialog::{ApplyDialog, Window};
+use crate::border_mode::{self, BorderMode};
+use crate::border_preview;
 use crate::browse::{self, Current, Layout, Move};
 use crate::bursts::{Bursts, Line, Place};
 use crate::clear_dialog::ClearDialog;
@@ -35,7 +38,7 @@ use crate::list::{self, Row, TagTexts};
 use crate::logo;
 use crate::look;
 use crate::mark_keys::{self, MarkKeys};
-use crate::marks::{self, HeldKeys, MarkKey, Marks, ToUndo};
+use crate::marks::{self, Bordered, HeldKeys, MarkKey, Marks, ToUndo};
 use crate::notice::Notice;
 use crate::other_apps::{Action, OtherApps};
 use crate::overlay::{self, Tag};
@@ -67,6 +70,12 @@ const LAST_FOLDER: &str = "last_folder";
 
 /// The storage key for how far down that folder's tree was scrolled (#308).
 const TREE_AT: &str = "last_folder_tree_at";
+
+/// The storage key for the border last saved, which a new one starts from.
+const LAST_BORDER: &str = "last_border";
+
+/// How much larger each size is that border mode loads the picture in.
+const PICTURE_STEP: f32 = 1.25;
 
 /// The storage key for the section Settings showed last, so it opens there again (D-54).
 pub const LAST_SECTION: &str = "last_settings_section";
@@ -200,6 +209,10 @@ enum Act {
     Crop,
     /// A button of the crop bar, or its key.
     CropBar(BarButton),
+    /// B: border mode, or out of it.
+    Border,
+    /// A button at the end of the border bar, or its key.
+    BorderBar(border_mode::BarButton),
     /// Opens a dialog, which takes the keys after this one.
     Open(Dialog),
 }
@@ -269,6 +282,15 @@ pub struct App {
     /// Crop mode is on, for the current photo (D-25). The picture zooms as in full view, also in the
     /// browser view.
     crop_mode: Option<CropMode>,
+    /// Border mode on the current photo (D-56). It's never on together with crop mode.
+    border_mode: Option<BorderMode>,
+    /// The border that Save was last pressed for, which a new one starts from. None until the first time.
+    last_border: Option<Border>,
+    /// The last border that a sidecar got, which is there after a restart.
+    kept_border: Option<Border>,
+    /// A button of the border bar whose key came right after one for the bar's slider. It acts once the
+    /// slider has moved.
+    after_bar: Option<border_mode::BarButton>,
     /// The picture shows its clipped highlights in red (D-100). It stays as photos change.
     show_clipped: bool,
     /// The shot details show over the picture. It stays as photos change.
@@ -438,6 +460,10 @@ impl App {
             seen_shape: None,
             zoom_key: false,
             crop_mode: None,
+            border_mode: None,
+            last_border: None,
+            kept_border: None,
+            after_bar: None,
             show_clipped: false,
             show_details: true,
             show_focus: Settings::default().show_focus_point,
@@ -533,6 +559,10 @@ impl App {
             self.settings.section = Section::from_key(&key);
         }
         if let Some(storage) = storage {
+            // One that can't be read counts as none.
+            let border = storage.get_string(LAST_BORDER);
+            self.last_border = border.and_then(|line| Border::from_line(&line));
+            self.kept_border = self.last_border;
             self.updates.load(storage);
         }
         self
@@ -954,6 +984,17 @@ impl App {
         }
     }
 
+    /// Writes the border last kept to the disk when `storage` has another, so a crash doesn't lose it.
+    fn update_last_border(&self, storage: &mut dyn eframe::Storage) {
+        let Some(last) = self.kept_border.map(|border| border.to_line()) else {
+            return;
+        };
+        if storage.get_string(LAST_BORDER).as_ref() != Some(&last) {
+            storage.set_string(LAST_BORDER, last);
+            storage.flush();
+        }
+    }
+
     /// Saves the open folder and how far down its tree is, or removes what was saved.
     fn save_last_folder(&self, storage: &mut dyn eframe::Storage) {
         match self.folder_to_save() {
@@ -1004,16 +1045,21 @@ impl App {
             }
             // The buttons keep their width and their place, and the path gets the rest.
             let gap = ui.spacing().item_spacing.x;
-            let room = (ui.available_width() - tools::width(ui) - gap).max(0.0);
+            let spacing = tools::spacing(ui);
+            let room = (ui.available_width() - tools::width(ui, spacing) - gap).max(0.0);
             let size = egui::vec2(room, ui.available_height());
             let left = egui::Layout::left_to_right(egui::Align::Center);
             ui.allocate_ui_with_layout(size, left, |ui| {
                 ui.set_min_width(room);
                 self.path(ui);
             });
-            let cropping = self.crop_mode.is_some();
-            clicked = tools::show(ui, self.layout, self.scan.is_some(), cropping);
+            let editing = self.editing();
+            clicked = tools::show(ui, spacing, self.layout, self.scan.is_some(), editing);
         });
+        if clicked.is_some() {
+            // Enter pressed the button, so it isn't for the view too.
+            ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        }
         let act = match clicked {
             Some(Tool::Layout(layout)) if layout == self.layout => return,
             Some(Tool::Layout(_)) => Act::Layout,
@@ -1022,6 +1068,7 @@ impl App {
                 Act::FullView
             }
             Some(Tool::Crop) => Act::Crop,
+            Some(Tool::Border) => Act::Border,
             Some(Tool::Export) => Act::Open(Dialog::Export),
             Some(Tool::Settings) => Act::Open(Dialog::Settings),
             Some(Tool::Keys) => Act::Open(Dialog::KeyList),
@@ -1179,8 +1226,8 @@ impl App {
                 show_place(ui, place.as_deref(), slot, font);
                 ui.add_space(AROUND_KEYS);
             }
-            // The keys themselves do nothing in crop mode.
-            let is_on = row.is_some() && self.crop_mode.is_none();
+            // The keys themselves do nothing in crop mode and border mode.
+            let is_on = row.is_some() && !self.is_editing();
             clicked = mark_keys::show(ui, &keys, lit, is_on);
             ui.add_space(AROUND_KEYS);
             // Whether a part is shown, for the dot after it.
@@ -1245,7 +1292,7 @@ impl App {
         // It keeps its space when the filter shows no photo, so the filters stay where they are.
         let has_photos = !self.show.photos().is_empty();
         // Crop mode shows the picture in place of the grid.
-        let has_preview = self.layout == Layout::Grid && self.crop_mode.is_none();
+        let has_preview = self.layout == Layout::Grid && !self.is_editing();
         let preview = (has_preview && has_photos).then(|| {
             let height = (space.width() * 2.0 / 3.0)
                 .min(space.height() / 2.0)
@@ -1362,7 +1409,7 @@ impl App {
         let marked = self.rows.iter().filter(|r| marks.get(&r.key).is_some());
         let marked = marked.count();
         let on = marked > 0 || self.more_marked();
-        match filter_list::buttons(ui, marked, on, self.crop_mode.is_none()) {
+        match filter_list::buttons(ui, marked, on, !self.is_editing()) {
             Some(Pressed::Apply) => self.apply.open(),
             Some(Pressed::Clear) => self.clear.open(),
             None => {}
@@ -1444,8 +1491,7 @@ impl App {
             in_the_middle(ui, text);
             return;
         }
-        if self.crop_mode.is_some() {
-            self.crop_view(ui);
+        if self.edit_view(ui) {
             return;
         }
         if self.layout == Layout::Grid {
@@ -1676,8 +1722,7 @@ impl App {
         if !self.full_view {
             return;
         }
-        if self.crop_mode.is_some() {
-            self.crop_view(ui);
+        if self.edit_view(ui) {
             return;
         }
         let space = ui.max_rect();
@@ -1902,33 +1947,62 @@ impl App {
             self.fit();
             return;
         }
-        let Some(index) = self.current.index() else {
+        let Some(index) = self.row_to_edit("cropped", "crop") else {
             return;
         };
-        let Some(row) = self.rows.get(index) else {
-            return;
-        };
-        if !row.can_be_marked() {
-            return self.refuse(index, "cropped");
-        }
-        let name = row.photo.base().to_string_lossy();
-        // Read now if it hasn't been, so the saved crop shows.
-        self.marks.read_now(row);
-        // Read once more for the reason it can't be.
-        if let Some(Err(_)) = self.marks.known(&row.key)
-            && let Err(error) = marks::try_read(&row.photo)
-        {
-            return self.notice.warn(format!("Can't crop {name}: {error}"));
-        }
+        let row = &self.rows[index];
         if self.marks.crop(&row.key) == Some(SavedCrop::Tilted) {
             return self.notice.warn(tilted_crop(&row.photo));
         }
         self.crop_mode = Some(CropMode::new(&row.key));
+        self.started_editing(index, ctx);
+    }
+
+    /// The index of the current photo, for a mode to open on it. None when the mode can't, with a message that
+    /// says why: the photo can't be `done`, or Cerno can't `edit` it, such as "cropped" and "crop".
+    fn row_to_edit(&mut self, done: &str, edit: &str) -> Option<usize> {
+        let index = self.current.index()?;
+        let row = self.rows.get(index)?;
+        if !row.can_be_marked() {
+            self.refuse(index, done);
+            return None;
+        }
+        // Read now if it hasn't been, so what's saved shows.
+        self.marks.read_now(row);
+        // Read once more for the reason it can't be.
+        if let Some(Err(_)) = self.marks.known(&row.key)
+            && let Err(error) = self.marks.read_again(row)
+        {
+            let name = row.photo.base().to_string_lossy();
+            self.notice.warn(format!("Can't {edit} {name}: {error}"));
+            return None;
+        }
+        self.can_go_on(edit).then_some(index)
+    }
+
+    /// Readies the window for the mode that has opened on the photo at `index`.
+    fn started_editing(&mut self, index: usize, ctx: &egui::Context) {
         self.fit();
         // It stays current, even as a scan brings in photos before it.
         self.current.pick(&self.rows, index);
-        // Enter saves the crop, unless the user moves the focus to a button of the bar.
+        // Enter saves, unless the user moves the focus to a button of the bar.
         give_up_focus(ctx);
+    }
+
+    /// Whether the mode on the current photo can go on. It can't when the picture failed, and a message says
+    /// so, since Cerno can't `edit` the photo then.
+    fn can_go_on(&mut self, edit: &str) -> bool {
+        let Some(row) = self.current_row().filter(|row| row.can_be_marked()) else {
+            return false;
+        };
+        let has_failed = matches!(self.picture.get(&row.key), Shown::Failed);
+        if has_failed && !self.changed.contains(&row.key) {
+            let name = row.photo.base().to_string_lossy();
+            let text = format!("Can't {edit} {name}: its picture can't be shown.");
+            self.notice.warn(text);
+            return false;
+        }
+        true
     }
 
     /// Does what a button of the crop bar does.
@@ -1982,16 +2056,11 @@ impl App {
         let Some(mode) = &self.crop_mode else {
             return;
         };
-        let row = self.current_row();
-        let Some(row) = row.filter(|row| mode.is_on(&row.key) && row.can_be_marked()) else {
+        let is_on = self.current_row().is_some_and(|row| mode.is_on(&row.key));
+        let can_go_on = is_on && self.can_go_on("crop");
+        let Some(row) = self.current_row().filter(|_| can_go_on) else {
             return self.leave_crop_mode(ctx);
         };
-        if matches!(self.picture.get(&row.key), Shown::Failed) && !self.changed.contains(&row.key) {
-            let name = row.photo.base().to_string_lossy();
-            let text = format!("Can't crop {name}: its picture can't be shown.");
-            self.notice.warn(text);
-            return self.leave_crop_mode(ctx);
-        }
         if self.marks.crop(&row.key) == Some(SavedCrop::Tilted) {
             let text = tilted_crop(&row.photo);
             self.notice.warn(text);
@@ -2003,26 +2072,224 @@ impl App {
         }
     }
 
+    /// Border mode, in the browser view and in full view: the photo inside its border as export makes it, and
+    /// the border bar under it, in place of the strip or the grid (D-113). Nothing else is drawn over the
+    /// photo.
+    fn border_view(&mut self, ui: &mut egui::Ui) {
+        let Some(row) = self.current_row() else {
+            return;
+        };
+        let (key, photo, name) = (row.key.clone(), row.photo.clone(), row.name.clone());
+        let photos = self.to_border().count();
+        let Some(mode) = &self.border_mode else {
+            return;
+        };
+        // To the panel's edges, past its margin.
+        let (view, around_bar, bar) = mode.split(ui, ui.clip_rect(), photos);
+        let space = view.shrink(border_mode::AROUND.min(view.size().min_elem() / 2.0));
+        // The photo and its border together, for the size that the picture is loaded in.
+        let photo_long = mode.preview.photo_long();
+        let border = mode.border();
+        let response = ui.interact(
+            view,
+            ui.make_persistent_id("border view"),
+            egui::Sense::CLICK,
+        );
+        self.menu.open_on(&response, &photo);
+        let ppp = ui.ctx().pixels_per_point();
+        let has_room = space.size().min_elem() * ppp >= 1.0;
+        let crop = self.marks.applied_crop(&key);
+        let shape = self.picture.shape(&key);
+        let kept = shape.map(|shape| crop_mode::kept(crop, shape));
+        if has_room {
+            let scale = (photo_long.zip(kept))
+                .map(|(long, (size, _))| long as f32 / size.0.max(size.1) as f32)
+                .map(|scale| {
+                    let full = shape.map_or(0, |((width, height), _)| width.max(height));
+                    let preview = self.picture.preview(&key);
+                    stepped(scale, preview.map(|preview| preview as f32 / full as f32))
+                });
+            self.want_near_with(space, ppp, scale);
+        }
+        // Not until its details are there, or the border would show without its text first.
+        let words = self.details.is_done(&key).then(|| {
+            let choices = WordChoices::from_settings(&self.settings.in_use);
+            let details = self.details.get(&key).cloned().unwrap_or_default();
+            let name = photo.base().to_string_lossy();
+            BorderWords::new(border.text, &details, &name, &choices)
+        });
+        let shown = picture_of(&self.picture, self.changing(), &key, &photo);
+        self.drawn = (!matches!(shown, Shown::Loading)).then(|| key.clone());
+        let label = match shown {
+            Shown::Ready(_) => format!("Picture of {name}"),
+            _ => format!("Loading the picture of {name}"),
+        };
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
+        let Some(mode) = &mut self.border_mode else {
+            return;
+        };
+        match (shown, kept) {
+            (Shown::Ready(texture), Some((size, part))) if has_room => {
+                if let Some(words) = words {
+                    let wanted = border_preview::Wanted {
+                        border,
+                        words,
+                        photo: size,
+                        within: [space.width(), space.height()].map(|side| (side * ppp) as u32),
+                    };
+                    mode.preview.update(ui.ctx(), &wanted);
+                }
+                let painter = ui.painter().with_clip_rect(view);
+                if let Some(whole) = mode.preview.show(&painter, space, &texture, part)
+                    && let Some((width, height)) = mode.preview.full()
+                {
+                    let id = ui.make_persistent_id("photo and border");
+                    let whole = ui.interact(whole, id, egui::Sense::hover());
+                    let label = format!("Photo and border, {width} × {height} pixels");
+                    whole
+                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
+                } else {
+                    let size = egui::vec2(size.0 as f32, size.1 as f32);
+                    texture.paint_part(&painter, self.zoom.rect(size, space, ppp), part);
+                }
+            }
+            // A picture that failed ends border mode in the next frame (`check_border_mode`).
+            _ => self.stand_in(ui, &key, &photo, space),
+        }
+        let has_saved = self.marks.border(&key).is_some();
+        let Some(mode) = &mut self.border_mode else {
+            return;
+        };
+        mode.bar_at = Some(around_bar.y_range());
+        ui.painter()
+            .rect_filled(around_bar, 0.0, ui.visuals().panel_fill);
+        let bar = egui::UiBuilder::new().max_rect(bar);
+        let pressed = ui.scope_builder(bar, |ui| mode.bar(ui, has_saved, photos));
+        if let Some(pressed) = self.after_bar.take().or(pressed.inner) {
+            self.act(Act::BorderBar(pressed), &ui.ctx().clone());
+            ui.ctx()
+                .request_discard("a button in the border bar was clicked");
+        }
+    }
+
+    /// The photos that Save gives the border in border mode: the current one, which shows it, and the
+    /// selected ones (D-57). Those that can't have one are left out.
+    fn to_border(&self) -> impl Iterator<Item = &Row> {
+        let current = self.current.index();
+        let is_in = move |i, row: &Row| Some(i) == current || self.selection.contains(&row.key);
+        let rows = self.rows.iter().enumerate();
+        // Most often there's no selection to look through all the photos for.
+        let (skip, take) = match current {
+            Some(i) if self.selection.is_empty() => (i, 1),
+            _ => (0, usize::MAX),
+        };
+        rows.skip(skip)
+            .take(take)
+            .filter(move |(i, row)| is_in(*i, row) && row.can_be_marked())
+            .map(|(_, row)| row)
+    }
+
+    /// Starts border mode on the current photo, or leaves it as Cancel does. A photo that can't have a border
+    /// gets a message that says why.
+    fn border_key(&mut self, ctx: &egui::Context) {
+        if self.border_mode.is_some() {
+            return self.leave_border_mode(ctx);
+        }
+        let Some(index) = self.row_to_edit("given a border", "add a border to") else {
+            return;
+        };
+        let row = &self.rows[index];
+        let saved = self.marks.border(&row.key);
+        let new = self.last_border.unwrap_or_default();
+        self.border_mode = Some(BorderMode::new(&row.key, saved, new));
+        self.started_editing(index, ctx);
+    }
+
+    /// Does what a button at the end of the border bar does.
+    fn border_bar(&mut self, pressed: border_mode::BarButton, ctx: &egui::Context) {
+        let Some(row) = self.current.index().and_then(|i| self.rows.get(i)) else {
+            return;
+        };
+        // A filter picked in this frame can have changed the current photo already.
+        let Some(mode) = (self.border_mode.as_ref()).filter(|mode| mode.is_on(&row.key)) else {
+            return;
+        };
+        let saved = self.marks.border(&row.key);
+        match pressed {
+            border_mode::BarButton::Save => {
+                let border = mode.border();
+                let rows: Vec<_> = self.to_border().cloned().collect();
+                let selected = self.selection.len();
+                let has_current = self.selection.contains(&row.key);
+                let left_out = (selected + usize::from(!has_current)) - rows.len();
+                if rows.len() == 1 && saved == Some(border) {
+                    let text = "The border hasn't changed.".to_owned();
+                    self.notice.say(text + &cant_have_one(left_out));
+                } else {
+                    self.last_border = Some(border);
+                    // `poll_marks` says when it's saved.
+                    self.marks.set_borders(&rows, Some(border), left_out);
+                }
+            }
+            border_mode::BarButton::Cancel => {}
+            // Its button isn't there.
+            border_mode::BarButton::Remove if saved.is_none() => return,
+            border_mode::BarButton::Remove => self.marks.set_borders([row], None, 0),
+        }
+        self.leave_border_mode(ctx);
+    }
+
+    fn leave_border_mode(&mut self, ctx: &egui::Context) {
+        self.border_mode = None;
+        // In full view, the way out shows at first.
+        self.moved_at = ctx.input(|i| i.time);
+    }
+
+    /// Ends border mode when its photo isn't the current one any more or turns out to have no picture. The
+    /// changes made in it are dropped, as with Cancel. Otherwise the mode takes in the border that's saved now.
+    fn check_border_mode(&mut self, ctx: &egui::Context) {
+        let Some(mode) = &self.border_mode else {
+            return;
+        };
+        let is_on = self.current_row().is_some_and(|row| mode.is_on(&row.key));
+        let can_go_on = is_on && self.can_go_on("add a border to");
+        let Some(row) = self.current_row().filter(|_| can_go_on) else {
+            return self.leave_border_mode(ctx);
+        };
+        let saved = self.marks.border(&row.key);
+        if let Some(mode) = &mut self.border_mode {
+            mode.take_saved(saved);
+        }
+    }
+
     /// Asks for the picture of the current photo, shown in `space`, and of those that may show
     /// next. In full view, the one on each side loads at the same zoom as the current photo. The
     /// others load at fit (D-107).
     fn want_near(&mut self, space: egui::Rect, ppp: f32) {
+        self.want_near_with(space, ppp, None);
+    }
+
+    /// Does what `want_near` does, with the current photo at `scale` of 100% when that's given.
+    fn want_near_with(&mut self, space: egui::Rect, ppp: f32, scale: Option<f32>) {
         // In pixels, not points, so the picture is sharp on a high-density screen.
         let fit = Size {
             within: [space.width(), space.height()].map(|side| (side * ppp).ceil() as u32),
             scale: 1.0,
         };
         // Zoomed past 100%, no bigger than at 100%, which is all the detail there is.
-        let zoomed = self.zoom.scale().map_or(fit, |scale| Size {
+        let at_scale = |scale: f32| Size {
             within: [u32::MAX; 2],
             scale: scale.min(1.0),
-        });
+        };
+        let zoomed = self.zoom.scale().map_or(fit, at_scale);
+        let current = scale.map_or(zoomed, at_scale);
         let near = self.current.near(self.rows.len()).map(|(i, steps)| {
             let Row { key, photo, .. } = &self.rows[i];
             let size = match steps {
                 // The current photo loads at fit first, since that shows soonest.
                 0 if self.picture.full(key).is_none() => fit,
-                0 | 1 => zoomed,
+                0 => current,
+                1 => zoomed,
                 _ => fit,
             };
             Wanted { key, photo, size }
@@ -2281,10 +2548,10 @@ impl App {
 
     /// Whether Enter with `modifiers` is a key of the window, rather than a click on the control with
     /// the focus. Alone, it switches full view, which has nothing to show with no folder open. With
-    /// Ctrl or Cmd, it opens Apply marks. In crop mode, a control with the focus keeps Enter, and
-    /// `keys` saves the crop with it when there's none.
+    /// Ctrl or Cmd, it opens Apply marks. In crop mode and border mode, a control with the focus keeps
+    /// Enter, and `keys` saves with it when there's none.
     fn takes_enter(&self, modifiers: egui::Modifiers) -> bool {
-        modifiers.is_none() && self.scan.is_some() && self.crop_mode.is_none()
+        modifiers.is_none() && self.scan.is_some() && !self.is_editing()
             || modifiers.matches_exact(egui::Modifiers::COMMAND)
     }
 
@@ -2296,7 +2563,7 @@ impl App {
     /// keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay free for other commands.
     /// The exceptions are ? and U, which count with Shift too, [ and ], which count with Option on
     /// a Mac, Shift+Z, and Z and Enter, which count with Ctrl or Cmd. None acts while a dialog is
-    /// open. In crop mode, only the keys in `crop_mode_key` act. With no folder open, Enter is for the
+    /// open. In crop mode and border mode, only the keys in `edit_key` act. With no folder open, Enter is for the
     /// control with the focus. Gives whether any key acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
         // Even when the keys go elsewhere, or one let go of then would stay down.
@@ -2308,6 +2575,8 @@ impl App {
         let mut events = ctx.input_mut(|input| std::mem::take(&mut input.events));
         let mut acted = false;
         let mut arrows = false;
+        // An arrow has gone to the border bar's slider, which moves once the bar is drawn.
+        let mut has_slid = false;
         events.retain(|event| {
             let egui::Event::Key {
                 key,
@@ -2333,24 +2602,37 @@ impl App {
             if self.dialog_open() || !plain && !undo && !apply {
                 return true;
             }
+            let has_focus = ctx.memory(|memory| memory.focused().is_some());
+            let is_on_slider = (self.border_mode.as_ref()).is_some_and(BorderMode::is_on_slider);
             if *key == egui::Key::Enter && !self.takes_enter(*modifiers) {
-                let has_focus = ctx.memory(|memory| memory.focused().is_some());
-                if self.crop_mode.is_none() || has_focus {
+                // A slider does nothing with it.
+                if !self.is_editing() || has_focus && !is_on_slider {
                     return true;
                 }
             }
             // Held down, these act once, rather than back and forth, or past fit and out.
             let once = |act| (!*repeat).then_some(act);
-            if self.crop_mode.is_some() {
-                let act = self.crop_mode_key(*key, *modifiers);
+            if self.is_editing() {
+                let act = self.edit_key(*key, *modifiers);
                 // Not ?, for the same reason as below.
                 let is_list = *key == egui::Key::Questionmark;
-                if let Some(act) = act.filter(|_| is_list || !*repeat) {
+                if let Some(Act::BorderBar(button)) = act
+                    && has_slid
+                {
+                    self.after_bar = Some(button);
+                    acted = true;
+                } else if let Some(act) = act.filter(|_| is_list || !*repeat) {
                     self.act(act, ctx);
                     acted = true;
                 }
-                arrows |= Move::for_key(*key, Layout::Grid).is_some();
-                // Every other key of the window does nothing in crop mode. These two are egui's.
+                let is_arrow = Move::for_key(*key, Layout::Grid).is_some();
+                // These move the slider with the focus.
+                if matches!(key, egui::Key::ArrowLeft | egui::Key::ArrowRight) && is_on_slider {
+                    has_slid = true;
+                    return true;
+                }
+                arrows |= is_arrow;
+                // Every other key of the window does nothing in these modes. These two are egui's.
                 return matches!(key, egui::Key::Tab | egui::Key::Space);
             }
             if *key == egui::Key::U && !*repeat {
@@ -2374,6 +2656,7 @@ impl App {
                 egui::Key::I => once(Act::Details),
                 egui::Key::F => once(Act::FocusPoint),
                 egui::Key::C => once(Act::Crop),
+                egui::Key::B => once(Act::Border),
                 egui::Key::OpenBracket => once(Act::Turn(Turn::Left)),
                 egui::Key::CloseBracket => once(Act::Turn(Turn::Right)),
                 egui::Key::Comma => once(Act::Open(Dialog::Settings)),
@@ -2410,6 +2693,7 @@ impl App {
                         | egui::Key::I
                         | egui::Key::F
                         | egui::Key::C
+                        | egui::Key::B
                         | egui::Key::OpenBracket
                         | egui::Key::CloseBracket
                 );
@@ -2427,13 +2711,48 @@ impl App {
         acted
     }
 
-    /// What `key` does in crop mode. The keys that would change the photo, its mark, its turn or the view do
-    /// nothing.
-    fn crop_mode_key(&self, key: egui::Key, modifiers: egui::Modifiers) -> Option<Act> {
+    /// The button of the mode that's on, crop mode or border mode.
+    fn editing(&self) -> Option<Tool> {
+        match (&self.crop_mode, &self.border_mode) {
+            (Some(_), _) => Some(Tool::Crop),
+            (_, Some(_)) => Some(Tool::Border),
+            _ => None,
+        }
+    }
+
+    fn is_editing(&self) -> bool {
+        self.editing().is_some()
+    }
+
+    /// Shows crop mode or border mode, and gives whether one is on.
+    fn edit_view(&mut self, ui: &mut egui::Ui) -> bool {
+        match self.editing() {
+            Some(Tool::Crop) => self.crop_view(ui),
+            Some(_) => self.border_view(ui),
+            None => return false,
+        }
+        true
+    }
+
+    /// What `key` does in crop mode and in border mode. The keys that would change the photo, its mark, its
+    /// turn or the view do nothing there.
+    fn edit_key(&self, key: egui::Key, modifiers: egui::Modifiers) -> Option<Act> {
         let command = modifiers.command;
         Some(match key {
             egui::Key::Enter if command => Act::Open(Dialog::Apply),
             egui::Key::Z if command => return None,
+            egui::Key::Comma => Act::Open(Dialog::Settings),
+            egui::Key::E => Act::Open(Dialog::Export),
+            egui::Key::Questionmark => Act::Open(Dialog::KeyList),
+            _ => match &self.border_mode {
+                Some(mode) => return border_mode_key(mode, key),
+                None => return self.crop_mode_key(key, modifiers),
+            },
+        })
+    }
+
+    fn crop_mode_key(&self, key: egui::Key, modifiers: egui::Modifiers) -> Option<Act> {
+        Some(match key {
             egui::Key::C => Act::Crop,
             egui::Key::Enter => Act::CropBar(BarButton::Save),
             // Esc leaves zoom first.
@@ -2442,9 +2761,6 @@ impl App {
             egui::Key::Backspace => Act::CropBar(BarButton::Remove),
             egui::Key::Z if modifiers.shift => Act::ZoomToFocus,
             egui::Key::Z => Act::Zoom,
-            egui::Key::Comma => Act::Open(Dialog::Settings),
-            egui::Key::E => Act::Open(Dialog::Export),
-            egui::Key::Questionmark => Act::Open(Dialog::KeyList),
             _ => return None,
         })
     }
@@ -2452,7 +2768,7 @@ impl App {
     /// Does what one key does.
     fn act(&mut self, act: Act, ctx: &egui::Context) {
         // A key that leaves the photo where it is still brings it back into view. Opening a dialog
-        // leaves the view as it is, and so do H, I, F and C, which change only the picture, and Esc
+        // leaves the view as it is, and so do H, I, F, C and B, which change only the picture, and Esc
         // when it only selects no photo. U moves the view only when it finds a photo.
         self.reveal |= !matches!(
             act,
@@ -2461,6 +2777,7 @@ impl App {
                 | Act::Details
                 | Act::FocusPoint
                 | Act::Crop
+                | Act::Border
                 | Act::Deselect
                 | Act::Unmarked { .. }
         );
@@ -2509,6 +2826,8 @@ impl App {
             Act::FocusPoint => self.show_focus = !self.show_focus,
             Act::Crop => self.crop_key(ctx),
             Act::CropBar(pressed) => self.crop_bar(pressed, ctx),
+            Act::Border => self.border_key(ctx),
+            Act::BorderBar(pressed) => self.border_bar(pressed, ctx),
             Act::Open(Dialog::Settings) => self.settings.open(),
             Act::Open(Dialog::KeyList) => self.key_list.open(),
             Act::Open(Dialog::Apply) => self.apply.open(),
@@ -2705,6 +3024,20 @@ impl App {
                 None => "Crop removed.",
             });
         }
+        for bordered in self.marks.take_bordered() {
+            let Bordered {
+                border,
+                photos,
+                left_out,
+            } = bordered;
+            let text = match (border, photos) {
+                (None, _) => "Border removed.".to_owned(),
+                (Some(_), 1) => "Border saved. Export adds it.".to_owned(),
+                (Some(_), photos) => format!("Border saved to {photos} photos. Export adds it."),
+            };
+            self.kept_border = border.or(self.kept_border);
+            self.notice.say(text + &cant_have_one(left_out));
+        }
         for key in self.marks.take_turned() {
             self.picture.renew(&key);
             self.thumbs.renew(&key);
@@ -2824,10 +3157,12 @@ impl App {
                 Entry::OtherApp(action) => self.other_apps.start(ctx, action, file),
             }
         }
-        // These have buttons and stay until they're closed, so they wait until crop mode ends (D-113). A
-        // short message shows over the crop bar.
-        if let Some(mode) = &self.crop_mode {
-            return self.notice.show(ctx, 0.0, mode.bar_at);
+        // These have buttons and stay until they're closed, so they wait until crop mode or border mode ends
+        // (D-113). A short message shows over the bar.
+        let crop_bar = self.crop_mode.as_ref().map(|mode| mode.bar_at);
+        let border_bar = self.border_mode.as_ref().map(|mode| mode.bar_at);
+        if let Some(bar_at) = crop_bar.or(border_bar) {
+            return self.notice.show(ctx, 0.0, bar_at);
         }
         let (report, mut room) = self.crash_warning.show(ctx);
         if let Some(report) = report {
@@ -3238,6 +3573,7 @@ impl eframe::App for App {
         self.thumbs.poll();
         self.poll_picture();
         self.check_crop_mode(&ui.ctx().clone());
+        self.check_border_mode(&ui.ctx().clone());
         self.copy_system_info(ui.ctx(), frame);
         self.copy_image.poll(ui.ctx(), &mut self.notice);
         for failure in self.other_apps.poll() {
@@ -3252,6 +3588,7 @@ impl eframe::App for App {
         self.details.want(near);
         if let Some(storage) = frame.storage_mut() {
             self.update_last_folder(storage);
+            self.update_last_border(storage);
         }
         self.update_window_title(&ui.ctx().clone());
         // egui also takes Enter as a click on the widget with keyboard focus, such as Open folder, so
@@ -3309,6 +3646,7 @@ impl eframe::App for App {
         storage.set_string(LAST_SECTION, self.settings.section.key().to_owned());
         self.updates.save(storage);
         self.save_last_folder(storage);
+        self.update_last_border(storage);
     }
 }
 
@@ -3908,6 +4246,39 @@ fn tilted_crop(photo: &Photo) -> String {
     format!(
         "Can't crop {name}: another app tilted its crop, and Cerno leaves a tilted crop as it is."
     )
+}
+
+/// The scale to load a picture at that shows at `scale`. It goes up in steps, so the picture isn't loaded
+/// again for each step of a border's width. `preview` is the scale of the preview in the photo's RAF. While
+/// that's enough, it isn't passed, since the raw looks different and an export of this size doesn't use it.
+fn stepped(scale: f32, preview: Option<f32>) -> f32 {
+    let step = PICTURE_STEP.powf(scale.log(PICTURE_STEP).ceil());
+    match preview {
+        Some(preview) if scale <= preview => step.min(preview),
+        _ => step,
+    }
+}
+
+/// What the message for a saved border ends with when some of the selected photos were left out.
+fn cant_have_one(left_out: usize) -> String {
+    match left_out {
+        0 => String::new(),
+        _ => format!(" {left_out} of the selected files can't have one."),
+    }
+}
+
+/// What `key` does in border `mode`, which has no zoom.
+fn border_mode_key(mode: &BorderMode, key: egui::Key) -> Option<Act> {
+    use border_mode::BarButton;
+    Some(match key {
+        egui::Key::B => Act::Border,
+        egui::Key::Enter => Act::BorderBar(BarButton::Save),
+        // It leaves the field for the colour's code first.
+        egui::Key::Escape if mode.was_typing() => return None,
+        egui::Key::Escape => Act::BorderBar(BarButton::Cancel),
+        egui::Key::Backspace => Act::BorderBar(BarButton::Remove),
+        _ => return None,
+    })
 }
 
 /// Takes the keyboard focus from the control that has it.
@@ -8306,6 +8677,73 @@ mod tests {
             let count = self.get_string("flushes");
             count.map_or(0, |count| count.parse().unwrap())
         }
+    }
+
+    #[test]
+    fn a_picture_in_a_border_loads_in_steps_up_to_the_raws_preview() {
+        assert_eq!(stepped(1.0, None), 1.0);
+        for scale in [0.3, 0.52, 0.57, 0.6, 0.9] {
+            let step = stepped(scale, None);
+            assert!(step >= scale && step < scale * 1.2501, "{scale}: {step}");
+            assert_eq!(stepped(step * 0.99, None), step);
+        }
+        // An X100VI's preview is 4416 of the 7728 pixels.
+        let preview = 4416.0 / 7728.0;
+        assert_eq!(stepped(0.52, Some(preview)), preview);
+        assert_eq!(stepped(0.3, Some(preview)), stepped(0.3, None));
+        assert_eq!(stepped(0.6, Some(preview)), stepped(0.6, None));
+        let size = Size {
+            within: [u32::MAX; 2],
+            scale: preview,
+        };
+        assert_eq!(size.long((7728, 5152)), 4416);
+    }
+
+    #[test]
+    fn a_border_that_no_sidecar_got_is_gone_after_a_restart() {
+        let tmp = shoot(&["a.jpg"]);
+        let sidecar = tmp.path().join("a.xmp");
+        std::fs::write(&sidecar, crate::marks::tests::RATED_BETWEEN).unwrap();
+        let read_only = |is_on| {
+            let mut permissions = std::fs::metadata(&sidecar).unwrap().permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(is_on);
+            std::fs::set_permissions(&sidecar, permissions).unwrap();
+        };
+        let mut harness = started(&Memory::default(), &Settings::default(), Some(tmp.path()));
+        step_until(&mut harness, |h| h.state().current_row().is_some());
+        settle(harness.state_mut());
+        for (is_read_only, kept) in [(true, None), (false, Some(Border::default().to_line()))] {
+            read_only(is_read_only);
+            let app = harness.state_mut();
+            let rows = app.rows.clone();
+            app.last_border = Some(Border::default());
+            app.marks.set_borders(&rows, app.last_border, 0);
+            (app.marks.when_written())
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            harness.run_steps(2);
+            assert_eq!(closed(&mut harness).get_string(LAST_BORDER), kept);
+        }
+    }
+
+    #[test]
+    fn a_new_border_starts_from_the_last_one_saved_also_after_a_restart() {
+        let tmp = shoot(&["a.jpg"]);
+        let line = "#336699 0.02 1:1 columns camera date";
+        let next = |storage: &Memory| {
+            let mut harness = started(storage, &Settings::default(), Some(tmp.path()));
+            let last = harness.state().last_border.map(|border| border.to_line());
+            (last, closed(&mut harness).get_string(LAST_BORDER))
+        };
+        let mut storage = Memory::default();
+        assert_eq!(next(&storage), (None, None));
+        storage.set_string(LAST_BORDER, line.into());
+        let same = Some(line.to_owned());
+        assert_eq!(next(&storage), (same.clone(), same));
+        // A line that isn't a border counts as none saved.
+        storage.set_string(LAST_BORDER, "#336699 wide".into());
+        assert_eq!(next(&storage), (None, None));
     }
 
     #[test]
