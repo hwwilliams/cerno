@@ -152,6 +152,9 @@ pub struct Marks {
     turned: Vec<PathBuf>,
     /// The crops written since `take_cropped` last gave them.
     cropped: Vec<Option<Crop>>,
+    /// The borders set since their photos' sidecars were read, by the keys of the photos' rows. They're
+    /// kept apart from what was read, since a photo can get one before that.
+    bordering: HashMap<OsString, Bordering>,
     /// The batches of borders written since `take_bordered` last gave them.
     bordered: Vec<Bordered>,
     /// The last write before the window last started over. Undo doesn't go back past it.
@@ -184,8 +187,6 @@ struct Held {
     /// The number of the last write of its crop, until the worker says what came of it.
     cropping: Option<u64>,
     border: Option<Border>,
-    /// The number of the last write of its border, until the worker says what came of it.
-    bordering: Option<u64>,
     /// When the sidecar was last written or put there (`touched`). The time it was read when it came or
     /// went after the scan. None when there never was one.
     written: Option<SystemTime>,
@@ -201,7 +202,6 @@ impl Held {
             crop: None,
             cropping: None,
             border: None,
-            bordering: None,
             written: None,
         }
     }
@@ -407,6 +407,13 @@ impl fmt::Display for Failed {
     }
 }
 
+/// A border that was set since the photo's sidecar was read.
+struct Bordering {
+    /// The number of its write. None once that's done, while the sidecar hasn't been read at all.
+    writing: Option<u64>,
+    border: Option<Border>,
+}
+
 /// The writes of a clearing, its undo, or a change of borders.
 struct Batch {
     /// What its photos get, when it's a batch of borders.
@@ -446,6 +453,7 @@ impl Marks {
             turning: Vec::new(),
             turned: Vec::new(),
             cropped: Vec::new(),
+            bordering: HashMap::new(),
             bordered: Vec::new(),
             old_writes: 0,
             generation: 0,
@@ -554,12 +562,20 @@ impl Marks {
                     result,
                     holds,
                 } => {
-                    // Not when it was changed again since. A photo whose sidecar was read just before this
-                    // write has the old one until now.
-                    if let Some(held) = self.marks.get_mut(key.as_os_str())
-                        && held.bordering.is_none_or(|newest| newest == number)
+                    let key = key.as_os_str();
+                    let held = self.marks.get_mut(key);
+                    // Not when it was changed again since.
+                    if let Some(newest) = self.bordering.get_mut(key)
+                        && newest.writing == Some(number)
                     {
-                        held.bordering = None;
+                        if held.is_none() && result.is_ok() {
+                            newest.writing = None;
+                        } else {
+                            self.bordering.remove(key);
+                        }
+                    }
+                    // Its sidecar may have been read before this write.
+                    if let Some(held) = held {
                         held.border = holds;
                     }
                     let failed = result.err().map(|error| Failed {
@@ -598,9 +614,12 @@ impl Marks {
         self.in_flight.remove(&batch)
     }
 
-    /// Takes in what was `read` for a photo. A mark, crop or border made since stays, as it's about
-    /// to be written.
+    /// Takes in what was `read` for a photo. A mark or a crop made since stays, as it's about to be
+    /// written.
     fn take_in(&mut self, key: PathBuf, read: Held) {
+        if (self.bordering.get(key.as_os_str())).is_some_and(|set| set.writing.is_none()) {
+            self.bordering.remove(key.as_os_str());
+        }
         let Some(held) = self.marks.get_mut(key.as_os_str()) else {
             // Its picture may have loaded before that, and nothing else would tell that it turned.
             if (read.written).is_some_and(|written| written + CLOCK_SLACK >= self.began) {
@@ -617,9 +636,7 @@ impl Marks {
         if held.cropping.is_none() {
             held.crop = read.crop;
         }
-        if held.bordering.is_none() {
-            held.border = read.border;
-        }
+        held.border = read.border;
         if std::mem::replace(&mut held.orientation, read.orientation) != read.orientation {
             self.turned.push(key);
         }
@@ -648,6 +665,7 @@ impl Marks {
     pub fn forget<'a>(&mut self, keys: impl IntoIterator<Item = &'a PathBuf>) {
         let mut queue = lock(&self.shared);
         for key in keys {
+            self.bordering.remove(key.as_os_str());
             let was_asked = self.asked.remove(key.as_os_str()).is_some();
             let was_known = self.marks.remove(key.as_os_str()).is_some();
             if was_asked || was_known {
@@ -809,8 +827,7 @@ impl Marks {
         std::mem::take(&mut self.cropped)
     }
 
-    /// Gives these photos this border, or none. It shows at once on photos already read, and is
-    /// written in the background. `take_bordered` gives the batch once it's done, and `poll` gives
+    /// Gives these photos this border, or none. It shows at once, and is written in the background. `take_bordered` gives the batch once it's done, and `poll` gives
     /// any failure.
     pub fn set_borders<'a>(
         &mut self,
@@ -826,12 +843,11 @@ impl Marks {
         for row in rows {
             self.writes += 1;
             let number = self.writes;
-            // A photo that hasn't been read stays unread, or it would count as one without a mark. The edit
-            // is done before its sidecar is read, so it then has this border.
-            if let Some(held) = self.marks.get_mut(row.key.as_os_str()) {
-                held.border = border;
-                held.bordering = Some(number);
-            }
+            let set = Bordering {
+                writing: Some(number),
+                border,
+            };
+            self.bordering.insert(row.key.clone().into(), set);
             queue.edits.push_back(Edit::Border {
                 number,
                 batch,
@@ -845,7 +861,7 @@ impl Marks {
 
     /// Whether the last border of the photo is still to be written, by its row's key.
     pub fn is_bordering(&self, key: &Path) -> bool {
-        (self.marks.get(key.as_os_str())).is_some_and(|held| held.bordering.is_some())
+        (self.bordering.get(key.as_os_str())).is_some_and(|set| set.writing.is_some())
     }
 
     /// The batches of borders written since the last call.
@@ -941,9 +957,13 @@ impl Marks {
         self.crop(key).and_then(SavedCrop::applied)
     }
 
-    /// The border in the photo's sidecar, by its row's key, as `crop` gives the crop.
+    /// The border in the photo's sidecar, by its row's key, as `crop` gives the crop. One that was just set
+    /// counts already, also on a photo that hasn't been read.
     pub fn border(&self, key: &Path) -> Option<Border> {
-        self.marks.get(key.as_os_str())?.border
+        match self.bordering.get(key.as_os_str()) {
+            Some(set) => set.border,
+            None => self.marks.get(key.as_os_str())?.border,
+        }
     }
 
     /// What the photo's sidecar holds, by its row's key: its mark, none, or that it can't be read.
@@ -986,6 +1006,7 @@ impl Marks {
         self.changes.clear();
         self.asked.clear();
         self.marks.retain(|_, held| held.writing.is_some());
+        self.bordering.retain(|_, set| set.writing.is_some());
         self.old_writes = self.writes;
         self.generation += 1;
         self.began = SystemTime::now();
@@ -1260,7 +1281,6 @@ fn read(photo: &Photo) -> Held {
         crop,
         cropping: None,
         border,
-        bordering: None,
         written: match photo.sidecar() {
             Some(path) => {
                 let written = cerno_core::touched(path);
@@ -1324,7 +1344,6 @@ pub(crate) mod tests {
             crop: None,
             cropping: None,
             border: None,
-            bordering: None,
             written: None,
         }
     }
@@ -1768,7 +1787,8 @@ pub(crate) mod tests {
         marks.set_borders(&rows, border);
         assert_eq!(marks.border(&rows[0].key), border);
         assert!(!marks.is_known(&unread.key));
-        assert_eq!(marks.border(&unread.key), None);
+        assert_eq!(marks.border(&unread.key), border);
+        assert!(marks.is_bordering(&unread.key));
         assert_eq!(
             written_borders(&mut marks),
             (vec![Bordered { border, photos: 3 }], vec![])
@@ -1778,10 +1798,31 @@ pub(crate) mod tests {
             assert!(!marks.is_bordering(&row.key));
         }
         assert!(!marks.is_known(&unread.key));
+        assert_eq!(marks.border(&unread.key), border);
+        // Another app takes it off before the first read.
+        write_border(&unread.photo, None).unwrap();
         marks.want(std::slice::from_ref(unread));
         settle(&mut marks, &rows, 1);
         assert!(marks.is_known(&unread.key));
-        assert_eq!(marks.border(&unread.key), border);
+        assert_eq!(marks.border(&unread.key), None);
+    }
+
+    #[test]
+    fn a_border_on_its_way_stays_when_the_window_starts_over_or_reads_the_photo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let row = &rows(tmp.path(), &["a"])[0];
+        // Nothing is written, as in the middle of a large batch.
+        let (mut marks, _send) = Marks::without_worker();
+        let border = Some(Border::default());
+        marks.set_borders([row], border);
+        marks.read_now(row);
+        assert_eq!(marks.border(&row.key), border);
+        marks.clear();
+        assert!(!marks.is_known(&row.key));
+        assert_eq!(marks.border(&row.key), border);
+        assert!(marks.is_bordering(&row.key));
+        marks.forget([&row.key]);
+        assert_eq!(marks.border(&row.key), None);
     }
 
     #[test]
