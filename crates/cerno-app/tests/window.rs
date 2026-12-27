@@ -600,7 +600,7 @@ fn a_folder_that_goes_while_it_shows_says_so() {
 }
 
 #[test]
-fn a_folder_that_goes_says_so_in_full_view_too_and_when_its_the_one_opened() {
+fn a_folder_that_goes_says_so_in_full_view_too_until_its_back_and_when_its_the_one_opened() {
     for gone in ["", "x"] {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("open");
@@ -617,6 +617,11 @@ fn a_folder_that_goes_says_so_in_full_view_too_and_when_its_the_one_opened() {
         press(&mut harness, egui::Key::Enter);
         wait_for_text(&mut harness, "This folder isn't there any more.");
         assert!(harness.query_by_label_contains("Can't read").is_none());
+        // Its photos show by themselves once it's back.
+        fs::create_dir_all(root.join("x")).unwrap();
+        put(&root, "x/b.jpg", &jpeg(30, 20, RED));
+        wait_for_text(&mut harness, "b  ·");
+        assert!(harness.query_by_label_contains("isn't there").is_none());
     }
 }
 
