@@ -98,8 +98,6 @@ fn scrolling_3000_thumbnails_keeps_up() {
         harness.query_by_label(first).is_none(),
         "the grid did not scroll"
     );
-    let (loaded, visible) =
-        thumbnail_coverage(&harness, "  ·  JPG only").expect("the last frame shows thumbnails");
     times.sort_unstable();
     let median = (times[times.len() / 2 - 1] + times[times.len() / 2]) / 2;
     let p99 = times[(times.len() * 99).div_ceil(100) - 1];
@@ -112,6 +110,8 @@ fn scrolling_3000_thumbnails_keeps_up() {
         ms(p99),
         ms(worst),
     );
+    let (loaded, visible) =
+        thumbnail_coverage(&harness, "  ·  JPG only").expect("the last frame shows thumbnails");
     println!(
         "Last frame: {loaded}/{visible} visible cells had thumbnails ({:.1}%)",
         loaded as f64 / visible as f64 * 100.0,

@@ -14,11 +14,11 @@ run, and repeats a run that other work disturbed. A test stops early once more r
 result.
 
 A number counts as slower when it's worse in every run of this checkout than in every run of the
-base, and the medians differ by 10% or more. So does a test that fails in every run of this checkout
-and in none of the base. A test may fail its own time limit on a slow computer, on both sides, and
-its numbers still count.
+base, and the medians differ by 10% or more. A test may miss its own time limit on a slow computer,
+and its numbers still count. When it fails in any other way, the script can't tell.
 
-The exit code is 0 when nothing got slower, 1 when something did, and 2 when it can't tell.
+The exit code is 1 when something got slower. Otherwise it's 2 when the script can't tell about some
+test, and 0 when nothing got slower.
 """
 
 import argparse
@@ -32,8 +32,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import tempfile
 import time
+import traceback
 from pathlib import Path
 from statistics import median
 
@@ -44,16 +44,31 @@ TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
 SOURCE = TARGET / "speed" / "source"
 BUILD = TARGET / "speed" / "build"
 PROGRAMS = TARGET / "speed" / "programs"
+# What each run printed.
+OUTPUT = TARGET / "speed" / "output.txt"
+# Files that Cargo and rustup also look for in the folders above the source folder. This checkout's
+# would then hold for the base too.
+SETTINGS = [".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"]
 
 # How much of the whole computer's processor time other programs may take during a run, in percent.
 MOST_OTHERS = 5
 QUIET_SECONDS = 3
 TRIES = 4
+# No test takes this long, so one that does hangs.
+MOST_SECONDS = 1800
 # A smaller change than this in a median, in percent, is within what chance gives.
 MARGIN = 10
 
 NUMBER = r"([\d.]+)"
-TIME = r"([\d.]+(?:µs|ms|s))"
+TIME = r"([\d.]+ ?(?:µs|ms|s))"
+
+
+# How the tests say that they missed a time limit. Any other failure means that the test didn't do
+# what it measures.
+MISSED_LIMIT = re.compile(
+    r"p99 was |(the )?worst frame |too slow in: "
+    r"|.*: only \d+/\d+ showed at once|.*: worst picture wait was "
+)
 
 
 def frames(line, name):
@@ -61,6 +76,10 @@ def frames(line, name):
     varies by a third from run to run."""
     pattern = rf"^{line}.*frames: median {NUMBER} ms, p99 {NUMBER} ms"
     return pattern, [f"{name}, median, ms", f"{name}, 99%, ms"]
+
+
+def joined(line, name):
+    return rf"^{line}.* all shown {TIME} later", [f"{name}, all shown after the copy, ms"]
 
 
 def pace(line):
@@ -104,7 +123,12 @@ TESTS = {
         pace("100% zoom, H off"),
     ],
     "scroll_speed": [frames("", "Scroll")],
-    "copy_speed": [frames("Strip:", "Strip"), frames("Grid:", "Grid")],
+    "copy_speed": [
+        frames("Strip:", "Strip"),
+        joined("Strip:", "Strip"),
+        frames("Grid:", "Grid"),
+        joined("Grid:", "Grid"),
+    ],
     "export_speed": [
         frames("", "Export"),
         (rf"exported in .*\({NUMBER} a second\)", ["Export, photos a second"]),
@@ -114,6 +138,14 @@ TESTS = {
 }
 # These are examples of cerno-core. The others are tests of cerno-app.
 EXAMPLES = {"thumb_speed", "develop_speed"}
+
+
+class CantTell(Exception):
+    """One test gave no result."""
+
+
+class NeverQuiet(CantTell):
+    """The computer was too busy for any test."""
 
 
 def give_up(why):
@@ -151,21 +183,6 @@ def write_change():
         if (ROOT / name).is_file():
             (SOURCE / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, SOURCE / name)
-
-
-def build_base(commit, names):
-    """The base's programs. They're kept from the last time when the commit, the tests and Rust are
-    the same."""
-    rust = subprocess.run(["rustc", "-vV"], capture_output=True, text=True, check=True).stdout
-    folder = PROGRAMS / "base"
-    made_from = folder / "made-from.json"
-    wanted = [commit, rust, sorted(names)]
-    if made_from.is_file() and json.loads(made_from.read_text(encoding="utf-8")) == wanted:
-        return {name: folder / name for name in names}
-    shutil.rmtree(folder, ignore_errors=True)
-    programs = build("base", lambda: write_base(commit), names)
-    made_from.write_text(json.dumps(wanted), encoding="utf-8")
-    return programs
 
 
 def build(side, write, names):
@@ -233,14 +250,14 @@ def wait_for_quiet(minutes):
         if quiet == 0 and not said:
             print(f"  Waiting: other programs take {others:.0f}% of the processor.", flush=True)
             said = True
-        if time.monotonic() > deadline:
-            give_up(f"Can't tell: the computer was never quiet for {minutes} minutes.")
+        if quiet == 0 and time.monotonic() > deadline:
+            raise NeverQuiet(f"the computer was never quiet in {minutes} minutes")
 
 
 def number(text):
     """A number that a test printed, in milliseconds when it's a time with its unit."""
     value, unit = re.fullmatch(r"([\d.]+)(\D*)", text).groups()
-    return float(value) * {"µs": 0.001, "s": 1000}.get(unit, 1)
+    return float(value) * {"µs": 0.001, "s": 1000}.get(unit.strip(), 1)
 
 
 def read(name, output):
@@ -248,15 +265,17 @@ def read(name, output):
     median."""
     numbers = {}
     for pattern, names in TESTS[name]:
-        for match in re.finditer(pattern, output, re.MULTILINE):
-            for what, value in zip(names, match.groups()):
-                numbers.setdefault(what, []).append(number(value))
-    return {what: median(values) for what, values in numbers.items()}
+        matches = re.findall(pattern, output, re.MULTILINE)
+        if not matches:
+            raise CantTell(f"a run gave no number for {names[0]}")
+        for what, *found in zip(names, *(m if isinstance(m, tuple) else (m,) for m in matches)):
+            numbers[what] = median(map(number, found))
+    return numbers
 
 
-def run(name, program, samples):
-    """Runs one test. Gives its numbers, what made it fail, and how much of the processor other
-    programs took, in percent."""
+def run(side, name, program, samples):
+    """Runs one test. Gives its numbers, the time limit it missed, and how much of the processor
+    other programs took, in percent."""
     # What the run before wrote reaches the disk now, and not during this run. Then the samples are
     # read once, so that no run waits for one that has dropped out of memory.
     os.sync()
@@ -266,51 +285,46 @@ def run(name, program, samples):
     command = [program, str(samples)] if name in EXAMPLES else [program, "--ignored", "--nocapture"]
     environment = os.environ | {"CERNO_SAMPLES": str(samples)}
     busy, own, start = busy_seconds(), own_seconds(), time.monotonic()
-    done = subprocess.run(
-        command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
-    )
+    try:
+        done = subprocess.run(
+            command,
+            env=environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            timeout=MOST_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        raise CantTell(f"the {side} didn't end in {MOST_SECONDS // 60} minutes") from None
     elapsed = time.monotonic() - start
     others = share(busy_seconds() - busy - (own_seconds() - own), elapsed)
-    with (TARGET / "speed-output.txt").open("a", encoding="utf-8") as output:
-        print(f"== {program}, others {others:.1f}%", done.stdout, sep="\n", file=output)
-    failure = None
+    with OUTPUT.open("a", encoding="utf-8") as output:
+        print(f"== {side}, {name}, others {others:.1f}%", done.stdout, sep="\n", file=output)
+    missed = None
     if done.returncode:
         said = re.search(r"panicked at .*:\n(.*)", done.stdout)
-        failure = said[1] if said else f"it ended with exit code {done.returncode}"
-    return read(name, done.stdout), failure, others
+        failure = said[1] if said else f"exit code {done.returncode}"
+        if not MISSED_LIMIT.match(failure):
+            raise CantTell(f"the {side} failed: {failure}")
+        missed = failure
+    return read(name, done.stdout), missed, others
 
 
-def quiet_run(name, program, samples, minutes):
+def quiet_run(side, name, program, samples, minutes):
     """Runs one test until other work leaves a run alone."""
     for _ in range(TRIES):
         wait_for_quiet(minutes)
-        numbers, failure, others = run(name, program, samples)
+        numbers, missed, others = run(side, name, program, samples)
         if others < MOST_OTHERS:
-            return numbers, failure
+            return numbers, missed
         print(f"  Left out a run: other programs took {others:.0f}% of the processor.", flush=True)
-    give_up(f"Can't tell: other programs disturbed {TRIES} runs of {name} one after another.")
+    raise NeverQuiet(f"other programs disturbed {TRIES} runs one after another")
 
 
 def overlap(base, change):
     """Whether some run of the change was no worse, and some run no better, than one of the base."""
     return max(base) >= min(change) and max(change) >= min(base)
-
-
-def is_settled(numbers, failures, runs):
-    """Whether more runs can't change the result: no number has all its runs on one side of the
-    other's, and the change isn't alone in failing every run."""
-    if len(failures["change"]) == runs and not failures["base"]:
-        return False
-    for what in numbers["base"][0].keys() & numbers["change"][0].keys():
-        base, change = values(numbers, what)
-        if not overlap(base, change):
-            return False
-    return True
-
-
-def values(numbers, what):
-    """What each run of the base gave for one number, and each run of the change."""
-    return [[run[what] for run in runs if what in run] for runs in numbers.values()]
 
 
 def verdict(what, base, change):
@@ -324,6 +338,34 @@ def verdict(what, base, change):
     if overlap(base, change):
         return percent, "same"
     return percent, "SLOWER" if (new > old) == less_is_better else "faster"
+
+
+def compare(name, programs, samples, given):
+    """Runs one test on both sides in turn, and prints its numbers. Gives those that got slower."""
+    numbers = {side: {} for side in programs}
+    missed = {side: [] for side in programs}
+    for turn in range(given.runs):
+        # Each side goes first in turn, so a computer that warms up slows both the same.
+        for side in list(programs)[:: 1 if turn % 2 == 0 else -1]:
+            found, limit = quiet_run(side, name, programs[side][name], samples, given.wait)
+            for what, value in found.items():
+                numbers[side].setdefault(what, []).append(value)
+            if limit:
+                missed[side].append(limit)
+        pairs = {what: (base, numbers["change"][what]) for what, base in numbers["base"].items()}
+        # Once a number's runs overlap, more runs can't put all of one side's past the other's.
+        if turn > 0 and all(overlap(*pair) for pair in pairs.values()):
+            break
+    for side, limits in missed.items():
+        if limits:
+            print(f"  {side}: {len(limits)} of {turn + 1} runs missed a time limit. {limits[0]}")
+    slower = []
+    for what, (base, change) in pairs.items():
+        percent, result = verdict(what, base, change)
+        print(f"  {what}: {spread(base)} -> {spread(change)}, {percent:+.1f}%  {result}")
+        if result == "SLOWER":
+            slower.append(f"{name}: {what}")
+    return slower
 
 
 def spread(values):
@@ -353,9 +395,12 @@ def main():
         commit = git("rev-parse", "--verify", f"{given.base}^{{commit}}")
     else:
         commit = git("merge-base", "origin/main", "HEAD")
+    new = git("ls-files", "--others", "--", *SETTINGS)
+    if changed := new or git("diff", "--name-only", commit, "--", *SETTINGS):
+        give_up(f"Can't tell: the base would be built with this checkout's {changed} too.")
 
     # Two of these scripts at once would disturb each other for good.
-    lock = open(Path(tempfile.gettempdir()) / f"cerno-speed-{os.getuid()}.lock", "w")
+    lock = open(f"/tmp/cerno-speed-{os.getuid()}.lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -364,51 +409,38 @@ def main():
 
     print(f"Building the base, {commit[:12]}, and this checkout.", flush=True)
     sides = {
-        "base": build_base(commit, names),
+        "base": build("base", lambda: write_base(commit), names),
         "change": build("change", write_change, names),
     }
-    (TARGET / "speed-output.txt").unlink(missing_ok=True)
+    OUTPUT.unlink(missing_ok=True)
     slower, unknown = [], []
-    for name in names:
+    for position, name in enumerate(names):
         print(f"\n{name}", flush=True)
         if filecmp.cmp(sides["base"][name], sides["change"][name], shallow=False):
             print("  Both sides are the same program, so there's nothing to compare.")
             continue
-        numbers = {side: [] for side in sides}
-        failures = {side: [] for side in sides}
-        for turn in range(given.runs):
-            # Each side goes first in turn, so a computer that warms up slows both the same.
-            for side in list(sides)[:: 1 if turn % 2 == 0 else -1]:
-                found, failure = quiet_run(name, sides[side][name], samples, given.wait)
-                numbers[side].append(found)
-                if failure:
-                    failures[side].append(failure)
-            if turn > 0 and is_settled(numbers, failures, turn + 1):
-                break
-        for side, said in failures.items():
-            if said:
-                print(f"  {side}: failed {len(said)} of {len(numbers[side])} runs. {said[0]}")
-        if len(failures["change"]) == len(numbers["change"]) and not failures["base"]:
-            slower.append(f"{name} fails in every run now")
-        for what in [what for _, whats in TESTS[name] for what in whats]:
-            base, change = values(numbers, what)
-            if not base or not change:
-                unknown.append(f"{name}: {what}")
-                continue
-            percent, result = verdict(what, base, change)
-            print(f"  {what}: {spread(base)} -> {spread(change)}, {percent:+.1f}%  {result}")
-            if result == "SLOWER":
-                slower.append(f"{name}: {what}")
+        try:
+            slower += compare(name, sides, samples, given)
+        except NeverQuiet as why:
+            unknown.append(f"{', '.join(names[position:])}: {why}")
+            break
+        except CantTell as why:
+            unknown.append(f"{name}: {why}")
     print()
-    if unknown:
-        print("Can't tell, because a side gave no number: " + "; ".join(unknown))
-        print(f"What each run printed is in {TARGET}/speed-output.txt.")
     if slower:
         print("Slower: " + "; ".join(slower))
-    elif not unknown:
+    if unknown:
+        print("Can't tell: " + "; ".join(unknown))
+        print(f"What each run printed is in {OUTPUT}.")
+    if not slower and not unknown:
         print("Nothing got slower.")
     sys.exit(1 if slower else 2 if unknown else 0)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        # Python's own exit code would be 1, which says that something got slower.
+        traceback.print_exc()
+        sys.exit(2)
