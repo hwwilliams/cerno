@@ -35,6 +35,9 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
   - A burst from continuous shooting, to check that its frames form one group and that `ImageCount` goes up by one with each (D-99). If it goes up by more, Cerno leaves the first frame out of the group.
   - HEIFs from the X100VI: one alone, one with its RAF, and one of a portrait photo (D-196). They also show whether the focus point, the film recipe and the burst numbers can be read from a HEIF.
   - A HEIC photo and a Display P3 JPEG from an iPhone, to check their colors (D-194, D-198).
+  - A DNG edited in Lightroom Classic, to check that it keeps its edits there after Cerno marks it (D-201).
+  - A JPEG, a TIFF, a PNG, a WebP and a DNG cropped in Lightroom without a tilt, each with its metadata saved to the file and with its export. Also a JPEG with a tilted crop, and its export. They show how to tell a crop that still has to be applied from one that already was (D-202).
+  - Raw files from other cameras and DNG files, from the public-domain files on [raw.pixls.us](https://raw.pixls.us) (D-200, D-201).
   - Sidecars written by Adobe Bridge, digiKam and darktable, to test that Cerno keeps their fields.
 
 ## Automated tests
