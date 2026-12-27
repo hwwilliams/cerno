@@ -1763,7 +1763,7 @@ impl App {
                 _ => None,
             };
             if let Some(step) = step {
-                self.current.go(&self.rows, step, 1);
+                self.current.go(&self.rows, step, 1, None);
                 ui.ctx().request_discard("a click stepped to another photo");
                 return;
             }
@@ -2279,7 +2279,7 @@ impl App {
         };
         let zoomed = self.zoom.scale().map_or(fit, at_scale);
         let current = scale.map_or(zoomed, at_scale);
-        let near = self.current.near(self.rows.len()).map(|(i, steps)| {
+        let near = self.current.near(self.rows.len(), None).map(|(i, steps)| {
             let Row { key, photo, .. } = &self.rows[i];
             let size = match steps {
                 // The current photo loads at fit first, since that shows soonest.
@@ -2834,7 +2834,7 @@ impl App {
                 } else {
                     1
                 };
-                self.current.go(&self.rows, step, columns);
+                self.current.go(&self.rows, step, columns, None);
             }
         }
     }
@@ -2918,7 +2918,7 @@ impl App {
         let marked = mark.is_some();
         self.marks.set(row, mark);
         if marked && settings.go_to_next {
-            self.current.go(&self.rows, Move::Next, 1);
+            self.current.go(&self.rows, Move::Next, 1, None);
         } else {
             // It stays current, even as a scan brings in photos before it.
             self.current.pick(&self.rows, index);
@@ -3579,7 +3579,7 @@ impl eframe::App for App {
         self.update_bursts();
         let check = self.settings.in_use.check_for_updates;
         self.updates.update(ui.ctx(), check);
-        let near = self.current.near(self.rows.len());
+        let near = self.current.near(self.rows.len(), None);
         let near = near.map(|(i, _)| (self.rows[i].key.as_path(), &self.rows[i].photo));
         self.details.want(near);
         if let Some(storage) = frame.storage_mut() {
@@ -6941,7 +6941,7 @@ mod tests {
         app.last_photos.set(&x, &x.join("c.jpg"));
         app.select_folder(x);
         // The new folder's rows come in the next pass.
-        app.current.go(&app.rows, Move::Next, 1);
+        app.current.go(&app.rows, Move::Next, 1, None);
         app.keep_viewed();
         app.refresh();
         assert_eq!(app.current_row().unwrap().name, "c");
@@ -7086,7 +7086,7 @@ mod tests {
         wait(&mut app, [whole, whole, whole, fit, fit, None]);
         // Going back, the photos before the current one matter more.
         app.current.pick(&app.rows, 5);
-        app.current.go(&app.rows, Move::Previous, 1);
+        app.current.go(&app.rows, Move::Previous, 1, None);
         wait(&mut app, [None, fit, fit, whole, whole, whole]);
     }
 
@@ -8643,7 +8643,7 @@ mod tests {
                 cache.last_photos().unwrap().is_empty()
             });
             let app = harness.state_mut();
-            app.current.go(&app.rows, Move::Last, 1);
+            app.current.go(&app.rows, Move::Last, 1, None);
             app.keep_viewed();
             drop(harness);
             assert_eq!(cache.folder(), if button == "Save" { new } else { old });
