@@ -565,16 +565,20 @@ fn each_side_shows_the_outline_of_its_saved_crop() {
 
 #[test]
 fn full_view_stays_zoomed_as_one_side_goes_before_its_picture_has_loaded() {
-    let photo = || solid_jpeg(3000, 2000, RED);
-    let tmp = folder(&[("a.jpg", photo()), ("b.jpg", photo()), ("c.jpg", photo())]);
+    // The last one is too far off to load ahead.
+    let photo = solid_jpeg(3000, 2000, RED);
+    let names = [
+        "a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg", "g.jpg", "h.jpg",
+    ];
+    let tmp = folder(&names.map(|name| (name, photo.clone())));
     let mut h = open(tmp.path(), Settings::default());
     press(&mut h, Key::Enter);
     press(&mut h, Key::S);
     pair(&mut h, ["a", "b"], 0);
     press(&mut h, Key::Z);
     zoomed(&mut h, "100%");
-    together(&mut h, None, &[Key::D, Key::S]);
-    alone(&mut h, "c");
+    together(&mut h, None, &[Key::End, Key::S]);
+    alone(&mut h, "h");
     wait_for(&mut h, "Zoomed to 100%");
 }
 
