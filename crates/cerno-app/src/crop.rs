@@ -83,6 +83,20 @@ pub fn badge(painter: &egui::Painter, line: egui::Rect, left: f32, colour: egui:
     }
 }
 
+pub const BORDER_BADGE_WIDTH: f32 = 10.0;
+
+pub fn border_badge(painter: &egui::Painter, line: egui::Rect, left: f32, colour: egui::Color32) {
+    let top = (line.center().y - BORDER_BADGE_WIDTH / 2.0).round();
+    let square =
+        egui::Rect::from_min_size(egui::pos2(left, top), egui::Vec2::splat(BORDER_BADGE_WIDTH));
+    painter.rect_stroke(
+        square,
+        0.0,
+        egui::Stroke::new(2.0, colour),
+        egui::StrokeKind::Inside,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
