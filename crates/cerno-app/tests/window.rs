@@ -2526,7 +2526,8 @@ fn a_filter_shows_its_photos_and_the_bars_name_it() {
         assert_eq!(pictured(&harness), "p0003");
         press(&mut harness, egui::Key::Enter);
         press(&mut harness, egui::Key::A);
-        harness.get_by_label("Can't show p0001");
+        // Cerno says so only once the file has been left alone for a second.
+        wait_for_label(&mut harness, "Can't show p0001");
         press(&mut harness, egui::Key::Enter);
         // Another mark changes the counts, and leaves the photo where it is.
         press(&mut harness, egui::Key::Num1);
@@ -4554,6 +4555,7 @@ fn enter_with_a_folder_focused_opens_full_view_and_leaves_the_folder() {
     enter_full_view(&mut harness);
     assert!(harness.query_by_label("Open folder").is_none());
     // Still the whole folder's first photo, not x's. Its file isn't a real JPEG.
+    wait_for_label(&mut harness, "Can't show a");
     let picture = the_picture(&harness);
     assert_eq!(
         picture.accesskit_node().label().as_deref(),
