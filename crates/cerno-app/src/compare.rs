@@ -159,26 +159,12 @@ mod tests {
     use eframe::egui::vec2;
 
     use super::*;
+    use crate::browse::tests::rows;
     use crate::slots::tests::in_a_window;
-
-    fn rows(names: &str) -> Vec<Row> {
-        let row = |name: char| {
-            let key = PathBuf::from(format!("/s/{name}.jpg"));
-            Row {
-                photo: cerno_core::pair([key.clone()]).remove(0),
-                key,
-                name: name.to_string(),
-                kind: cerno_core::Kind::Jpg,
-                subfolder: None,
-                duplicate: false,
-            }
-        };
-        names.chars().map(row).collect()
-    }
 
     /// Starts on photo `current` of a to e with these selected.
     fn start(current: usize, selected: &str) -> (Vec<Row>, Current, Option<Compare>) {
-        let rows = rows("abcde");
+        let rows = rows(&["a", "b", "c", "d", "e"]);
         let mut now = Current::default();
         now.pick(&rows, current);
         let mut selection = Selection::default();
@@ -240,11 +226,12 @@ mod tests {
     fn the_other_photo_is_found_again_until_it_goes() {
         let (before, mut now, compare) = start(1, "");
         let mut compare = compare.unwrap();
-        let more = rows("0abcde");
+        let more = rows(&["0", "a", "b", "c", "d", "e"]);
         assert!(compare.rebuilt(&before, &more) && now.rebuilt(&before, &more));
         assert_eq!(sides(&more, &now, &compare), "Bc");
-        assert!(!compare.rebuilt(&more, &rows("0abde")));
-        assert!(!compare.rebuilt(&rows("0abde"), &[]));
+        let without = rows(&["0", "a", "b", "d", "e"]);
+        assert!(!compare.rebuilt(&more, &without));
+        assert!(!compare.rebuilt(&without, &[]));
     }
 
     #[test]
