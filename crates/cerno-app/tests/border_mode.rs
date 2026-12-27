@@ -399,6 +399,10 @@ fn the_picture_is_the_one_that_export_makes() {
                 "{line}: {most} apart, {mean} on average"
             );
             harness.step();
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "it compares two pictures until they match, and says how far apart they are"
+            )]
             std::thread::sleep(Duration::from_millis(5));
         }
         // It says the size of a full-size export.

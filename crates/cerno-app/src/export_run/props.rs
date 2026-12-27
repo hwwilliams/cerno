@@ -377,7 +377,7 @@ proptest! {
     #![proptest_config(ProptestConfig {
         cases: 128,
         max_shrink_iters: 512,
-        // In milliseconds. A case that waits in vain takes a minute, so shrinking could go on for hours.
+        // In milliseconds. A case that waits in vain takes two minutes, so shrinking could go on for hours.
         max_shrink_time: 300_000,
         ..ProptestConfig::default()
     })]

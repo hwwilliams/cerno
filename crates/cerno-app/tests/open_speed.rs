@@ -73,6 +73,7 @@ fn is_screen_full(harness: &Harness<'_, App>) -> bool {
 /// A check for a newer version that waits as long as one with no network may, and then fails.
 fn hanging() -> Checker {
     Arc::new(|| {
+        #[expect(clippy::disallowed_methods, reason = "it stands in for a slow network")]
         thread::sleep(Duration::from_secs(60));
         Err(cerno_update::Error::Unreachable("no network".into()))
     })
@@ -105,6 +106,10 @@ fn open(folder: &Path, cache: &Path, checker: Option<Checker>) -> [Duration; 2] 
         if screen.is_none() && is_screen_full(&harness) {
             screen = Some(start.elapsed());
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "it times two things as they come"
+        )]
         thread::sleep(Duration::from_millis(1));
     }
     [screen.unwrap(), details.unwrap()]

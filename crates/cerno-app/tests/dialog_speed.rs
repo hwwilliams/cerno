@@ -98,6 +98,10 @@ impl Window {
         self.harness.input_mut().time = Some(clock);
         self.harness.step();
         let took = began.elapsed();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "it draws at the pace of a real window"
+        )]
         thread::sleep(Duration::from_secs_f64(1.0 / f64::from(FPS)).saturating_sub(took));
         took
     }

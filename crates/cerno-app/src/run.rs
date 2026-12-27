@@ -426,6 +426,7 @@ mod tests {
         let (tell, written) = mpsc::channel();
         let ctx = egui::Context::default();
         let mut run = Run::start(&ctx, &plan, places(tmp.path()), written);
+        #[expect(clippy::disallowed_methods, reason = "nothing may happen meanwhile")]
         thread::sleep(Duration::from_millis(50));
         assert!(run.poll().is_none());
         assert!(tmp.path().join("shoot/a.jpg").exists());
