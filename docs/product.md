@@ -213,6 +213,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-196 | Cerno decodes HEIF photos with what the system has, and ships no decoder of its own (user, 2026-12-27). HEIF photos are compressed with HEVC. A company that licenses many of its patents says that HEVC software downloaded by users generally needs a license. On macOS, the system decodes them. On Linux, Cerno looks for the libheif library while it runs. The `.deb` and the `.rpm` recommend the packages it needs, and the Arch package lists them as optional. Fedora's own packages have no HEVC decoder, so a Fedora user needs a package from RPM Fusion. The decoding runs in a helper, as an SVG's drawing does (D-182), so a damaged file can't close Cerno. The code that calls these libraries needs unsafe code, so it lives in a crate of its own (D-160). |
 | D-197 | A RAF+HEIF pair works as a RAF+JPEG pair does (user, 2026-12-27). The RAF's preview shows while stepping (D-97), the HEIF shows at 100%, and an export starts from the HEIF (D-23). When the system has no decoder, a photo with only a HEIF still shows in the strip and the grid, with a placeholder for its picture. It can be marked, moved and deleted, but not exported. A RAF+HEIF pair then works as a photo with only a RAF does, at 100% and for an export too (D-67). A message names the package to install. It shows once for each folder. |
 | D-198 | A HEIF photo shows and exports with 8 bits in the standard range at first (user, 2026-12-27). An iPhone's extra HDR map is left out, and a picture stored only as HDR is converted to the standard range. Showing HDR comes later, for HEIFs and for JPEGs with such a map, because it changes how the window draws every photo. |
+| D-199 | PNG and WebP files are view-only for now (D-180). Later, they can be marked, turned, cropped, given a border and exported (user, 2026-12-27). TIFF files come after them. All three then count as unmarked photos until they're marked, and Apply marks can move or delete them. They show and export in 8 bits, with white in place of transparent areas. A TIFF with several pages uses the first one, and an animated file uses the still picture that D-180 describes. A TIFF in CMYK, a kind of color used for printing, shows a message that Cerno can't show it. Stars that another app saved inside one of these files show as the camera's do (D-188). The system offers Cerno for all three, as it does for a JPEG (D-176). |
 
 ## Scope
 
@@ -252,9 +253,9 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Later | Refine the border text layouts |
 | Later | Export in Adobe RGB or Display P3 (D-51) |
 | Later | Windows support, with an installer |
-| Later | Photos in more formats: HEIF (D-196 to D-198), other cameras' raw files, DNG and TIFF (D-192, D-193) |
+| Later | Photos in more formats: HEIF (D-196 to D-198), other cameras' raw files, DNG and TIFF (D-192, D-193, D-199) |
 | Later | Show HDR photos in HDR (D-198) |
-| Later | Mark and export PNG and WebP files (D-193) |
+| Later | Mark and export PNG and WebP files (D-193, D-199) |
 | Later | Play animated GIFs |
 | Later | Show the focus point, and zoom to it (D-98) |
 | Later | Group bursts and brackets in the strip and grid (D-99, D-131) |
