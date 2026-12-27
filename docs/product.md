@@ -217,6 +217,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-200 | Cerno shows the raw files of other cameras as it shows a RAF (user, 2026-12-27). The first formats are CR2, CR3, NEF, ARW, PEF, RW2, ORF and SRW. Cerno finds the largest JPEG inside the raw file. This preview shows while stepping. It also shows at 100% when it has the photo's full size, and an export starts from it when it's big enough. Otherwise Cerno develops the raw with the tone curve it uses for a RAF (D-67, D-106). When Cerno can't develop the raw files of a camera, the preview still shows, and a message says so. These photos have no focus point (D-98) and no burst numbers (D-99), because Cerno reads both from Fujifilm's own data. |
 | D-201 | The sidecar of a photo whose raw file is a DNG has the DNG's whole file name, such as `IMG_1.dng.xmp`, also when a JPEG is paired with it (user, 2026-12-27). Lightroom Classic saves its edits inside the DNG. Users have reported that it drops those edits when it finds a newer `IMG_1.xmp`, and that it ignores the longer name. When `IMG_1.xmp` is already there, Cerno uses that file instead. |
 | D-202 | A DNG without a preview is developed in the background for its thumbnail, one DNG at a time (user, 2026-12-27). Stars saved inside a DNG show as the camera's do (D-188). A crop that Lightroom saved inside a photo's file doesn't show for now, whatever the format. Reading it comes later, once there are sample files. An exported photo must never be cropped twice. |
+| D-203 | More formats come in two steps (user, 2026-12-27). One adds picture formats that take little work, such as TGA, QOI and OpenEXR. They're view-only, as a GIF is (D-180). The other adds raw files from more cameras, such as Hasselblad, Leaf and Phase One, after the first eight formats (D-200). Formats that take a lot of work wait until there is a real file to open. Cerno won't show formats that have no known open decoder, or that need their maker's software or LibreOffice. It also won't show those where only the metadata can be read. These formats are BRAW, R3D, N-RAW, X-OCN, Canon's RMF, PDN, CLIP, Affinity files, CorelDRAW, ODG and Visio files, CS1 and RWZ. |
 
 ## Scope
 
@@ -257,6 +258,8 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Later | Export in Adobe RGB or Display P3 (D-51) |
 | Later | Windows support, with an installer |
 | Later | Photos in more formats: HEIF (D-196 to D-198), other cameras' raw files (D-200), DNG (D-201, D-202) and TIFF (D-193, D-199) |
+| Later | View-only pictures in more formats, such as TGA, QOI and OpenEXR (D-203) |
+| Later | Raw files from more cameras, such as Hasselblad and Phase One (D-203) |
 | Later | Show a crop that Lightroom saved inside a photo's file (D-202) |
 | Later | Show HDR photos in HDR (D-198) |
 | Later | Mark and export PNG and WebP files (D-193, D-199) |
@@ -271,7 +274,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Later | Turn a photo 90° (D-105) |
 | Later | Sharpen developed raws (D-108) |
 | Later | Show Cerno in other languages (D-126, D-133) |
-| Out of scope | Library-wide catalog and search; raw editing beyond conversion; card import (D-11); AVIF and JPEG XL photos; an AppImage for ARM64 Linux |
+| Out of scope | Library-wide catalog and search; raw editing beyond conversion; card import (D-11); AVIF and JPEG XL photos; the formats that D-203 rules out; an AppImage for ARM64 Linux |
 
 ## Open decisions
 
