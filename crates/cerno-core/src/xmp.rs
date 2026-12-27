@@ -10,7 +10,7 @@ use quick_xml::escape::{escape, unescape};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 
-use crate::border::{Border, BorderLayout, BorderShape, BorderText};
+use crate::border::Border;
 use crate::crop::{Crop, SavedCrop};
 
 /// The `cerno:` namespace (D-83).
@@ -254,19 +254,9 @@ impl Doc {
     }
 
     fn border(&self) -> Option<Border> {
-        let get = |field| self.get(field).map(str::trim);
-        let hex = get(Field::BorderColour)?.strip_prefix('#')?;
-        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
-        let [_, red, green, blue] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
-        Border::new(
-            [red, green, blue],
-            get(Field::BorderWidth)?.parse().ok()?,
-            BorderShape::from_name(get(Field::BorderShape)?)?,
-            BorderLayout::from_name(get(Field::BorderLayout)?)?,
-            BorderText::from_words(get(Field::BorderText)?)?,
-        )
+        let [colour, width, shape, layout, text] =
+            Field::BORDER.map(|field| self.get(field).map(str::trim));
+        Border::from_values([colour?, width?, shape?, layout?, text?])
     }
 
     fn fields(&self) -> Fields {
@@ -853,20 +843,7 @@ fn crop_values(doc: &Doc, crop: Option<Crop>) -> Vec<(Field, Option<String>)> {
 
 /// The fields a border changes, and what each holds after. None takes the field out.
 fn border_values(border: Option<Border>) -> Vec<(Field, Option<String>)> {
-    let values = match border {
-        Some(border) => {
-            let [r, g, b] = border.colour;
-            [
-                format!("#{r:02x}{g:02x}{b:02x}"),
-                border.width().to_string(),
-                border.shape.name().to_owned(),
-                border.layout.name().to_owned(),
-                border.text.to_words(),
-            ]
-            .map(Some)
-        }
-        None => Default::default(),
-    };
+    let values = border.map_or_else(Default::default, |border| border.values().map(Some));
     Field::BORDER.into_iter().zip(values).collect()
 }
 
@@ -1028,6 +1005,7 @@ fn prefix_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::border::{BorderLayout, BorderShape, BorderText};
 
     /// Shaped like a sidecar from Adobe Bridge: a packet wrapper, attributes on separate lines,
     /// and structured values, one with a description of its own.

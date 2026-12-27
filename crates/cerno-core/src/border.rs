@@ -5,7 +5,7 @@ mod layout;
 mod letters;
 mod words;
 
-pub use frame::{BorderFrame, Placed};
+pub use frame::{BorderFrame, DrawnText, Placed};
 pub use words::{BorderWords, WordChoices};
 #[cfg(test)]
 pub(crate) use {frame::tests::bounds, words::tests::choices};
@@ -50,6 +50,55 @@ impl Border {
     pub fn width(&self) -> f64 {
         self.width
     }
+
+    /// The values of the sidecar's fields: the colour, the width, the shape, the layout and the text.
+    pub(crate) fn values(&self) -> [String; 5] {
+        [
+            colour_text(self.colour),
+            self.width.to_string(),
+            self.shape.name().to_owned(),
+            self.layout.name().to_owned(),
+            self.text.to_words(),
+        ]
+    }
+
+    /// The border with these `values`. None when one of them can't be read.
+    pub(crate) fn from_values([colour, width, shape, layout, text]: [&str; 5]) -> Option<Border> {
+        Border::new(
+            colour_from_text(colour)?,
+            width.parse().ok()?,
+            BorderShape::from_name(shape)?,
+            BorderLayout::from_name(layout)?,
+            BorderText::from_words(text)?,
+        )
+    }
+
+    /// The border on one line, for `from_line` to read. It has the sidecar's words.
+    pub fn to_line(&self) -> String {
+        self.values().join(" ")
+    }
+
+    /// The border that `to_line` wrote. None when the line can't be read.
+    pub fn from_line(line: &str) -> Option<Border> {
+        let mut parts = line.splitn(5, ' ');
+        let mut next = || parts.next();
+        Border::from_values([next()?, next()?, next()?, next()?, next()?])
+    }
+}
+
+/// A colour as `#` and six hexadecimal digits.
+pub fn colour_text([red, green, blue]: [u8; 3]) -> String {
+    format!("#{red:02x}{green:02x}{blue:02x}")
+}
+
+/// The colour that `colour_text` wrote. None when `text` isn't one.
+pub fn colour_from_text(text: &str) -> Option<[u8; 3]> {
+    let hex = text.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let [_, red, green, blue] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+    Some([red, green, blue])
 }
 
 impl Default for Border {
@@ -222,6 +271,29 @@ mod tests {
         assert_eq!(width(1.0), Some(0.12));
         for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(width(invalid), None);
+        }
+    }
+
+    #[test]
+    fn a_line_holds_every_border_and_a_damaged_one_gives_none() {
+        for text in [BorderText::default(), BorderText::ALL] {
+            for (shape, layout) in BorderShape::ALL.into_iter().zip(BorderLayout::ALL) {
+                let border = Border::new([0x0a, 0xff, 0x30], 0.035, shape, layout, text).unwrap();
+                assert_eq!(Border::from_line(&border.to_line()), Some(border));
+            }
+        }
+        let line = Border::default().to_line();
+        assert_eq!(line, "#ffffff 0.04 even tiers camera exposure recipe film");
+        for damaged in [
+            "",
+            "#ffffff 0.04 even tiers",
+            "#fffff 0.04 even tiers camera",
+            "#ffffff wide even tiers camera",
+            "#ffffff NaN even tiers camera",
+            "#ffffff 0.04 round tiers camera",
+            "#ffffff 0.04 even tiers lens",
+        ] {
+            assert_eq!(Border::from_line(damaged), None, "{damaged}");
         }
     }
 
