@@ -5,7 +5,7 @@ mod layout;
 mod letters;
 mod words;
 
-pub use frame::{Frame, Placed};
+pub use frame::{BorderFrame, Placed};
 pub use words::BorderWords;
 
 use crate::crop::STEPS;

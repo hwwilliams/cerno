@@ -4,6 +4,7 @@ use super::layout::{Caption, caption};
 use super::letters::draw;
 use super::{Border, BorderWords};
 use crate::picture::MOST_EXPORT_PIXELS;
+use crate::sharpen::brightness;
 use crate::thumb::{Rgb, fit};
 
 /// The long side of the photo, in the units that the frame is measured in.
@@ -37,7 +38,7 @@ pub struct Placed {
 /// A border around a photo, measured in units of which the photo's long side has 1000. So one frame fits
 /// the photo at every size.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Frame {
+pub struct BorderFrame {
     /// The photo's own size, in pixels.
     full: (u32, u32),
     colour: [u8; 3],
@@ -49,10 +50,10 @@ pub struct Frame {
     caption: Option<Caption>,
 }
 
-impl Frame {
+impl BorderFrame {
     /// The frame that `border` puts around a photo with these sides, which are what's left of a photo
     /// with a crop. `words` is its text.
-    pub fn new(border: &Border, words: &BorderWords, full: (u32, u32)) -> Frame {
+    pub fn new(border: &Border, words: &BorderWords, full: (u32, u32)) -> BorderFrame {
         let sides = [full.0, full.1].map(|side| f64::from(side.max(1)));
         let unit = LONG / sides[0].max(sides[1]);
         let [width, height] = sides.map(|side| side * unit);
@@ -80,7 +81,7 @@ impl Frame {
         if let Some(text) = &mut caption {
             text.move_by(left + beside, top + height + (below - text.height) / 2.0);
         }
-        Frame {
+        BorderFrame {
             full,
             colour: border.colour,
             size,
@@ -98,6 +99,11 @@ impl Frame {
             .min(most / width.max(height))
             .min((MOST_PIXELS / (width * height)).sqrt());
         self.around(fit(self.full.0, self.full.1, long_side(scale)), scale)
+    }
+
+    /// Where a picture of the photo goes that already has this size, such as one made for the window.
+    pub fn placed_around(&self, picture: (u32, u32)) -> Placed {
+        self.around(picture, f64::from(picture.0.max(picture.1)) / LONG)
     }
 
     /// Where a photo of this size goes, with a border that's `scale` times as large as the frame's units.
@@ -123,7 +129,7 @@ impl Frame {
         let sides = (picture.width, picture.height);
         let Placed { size, photo, scale } = match placed.photo {
             [_, _, width, height] if (width, height) == sides => *placed,
-            _ => self.around(sides, f64::from(sides.0.max(sides.1)) / LONG),
+            _ => self.placed_around(sides),
         };
         let mut whole = Rgb {
             width: size.0,
@@ -159,8 +165,7 @@ impl Frame {
 
     /// The text's colour, which shows on the border's.
     fn ink(&self) -> [u8; 3] {
-        let [red, green, blue] = self.colour.map(f64::from);
-        if 0.299 * red + 0.587 * green + 0.114 * blue > 127.5 {
+        if brightness(&self.colour) > 127.5 {
             DARK_INK
         } else {
             LIGHT_INK
@@ -175,7 +180,7 @@ fn long_side(scale: f64) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::layout::tests::mockup_words;
     use super::super::{BorderLayout, BorderShape, BorderText};
     use super::*;
@@ -190,7 +195,7 @@ mod tests {
     const CROP: (u32, u32) = (3750, 4000);
 
     /// The text's place, by its left and by the top of its letters.
-    fn place(frame: &Frame, text: &str) -> [f64; 2] {
+    fn place(frame: &BorderFrame, text: &str) -> [f64; 2] {
         let runs = &frame.caption.as_ref().unwrap().runs;
         let run = runs.iter().find(|run| run.text == text);
         let run = run.unwrap_or_else(|| panic!("{text} in {runs:?}"));
@@ -307,7 +312,7 @@ mod tests {
             ),
         ] {
             let border = border(0.04, BorderShape::Even, layout);
-            let frame = Frame::new(&border, &mockup_words(), photo);
+            let frame = BorderFrame::new(&border, &mockup_words(), photo);
             let near = |a: [f64; 2], b: [f64; 2], [x, y]: [f64; 2]| {
                 (a[0] - b[0]).abs() < x && (a[1] - b[1]).abs() < y
             };
@@ -329,22 +334,22 @@ mod tests {
     fn a_shape_is_filled_evenly_and_the_text_stays_below_the_photo() {
         let words = mockup_words();
         let layout = BorderLayout::Tiers;
-        let even = Frame::new(&border(0.04, BorderShape::Even, layout), &words, LANDSCAPE);
+        let even = BorderFrame::new(&border(0.04, BorderShape::Even, layout), &words, LANDSCAPE);
         for (shape, ratio) in [
             (BorderShape::Square, 1.0),
             (BorderShape::FourByFive, 0.8),
             (BorderShape::ThreeByFour, 0.75),
         ] {
             for photo in [LANDSCAPE, PORTRAIT, CROP, (6000, 100), (100, 6000)] {
-                let frame = Frame::new(&border(0.04, shape, layout), &words, photo);
+                let frame = BorderFrame::new(&border(0.04, shape, layout), &words, photo);
                 let [width, height] = frame.size;
                 assert!((width / height - ratio).abs() < 1e-9, "{shape:?} {photo:?}");
                 let [left, _, wide, _] = frame.photo;
                 assert!((left - (width - left - wide)).abs() < 1e-9);
                 assert!(left > 39.9 && frame.photo[1] > 39.9);
             }
-            let frame = Frame::new(&border(0.04, shape, layout), &words, LANDSCAPE);
-            let below = |frame: &Frame| {
+            let frame = BorderFrame::new(&border(0.04, shape, layout), &words, LANDSCAPE);
+            let below = |frame: &BorderFrame| {
                 let [left, top] = place(frame, "2026-12-20");
                 [left - frame.photo[0], top - frame.photo[1]]
             };
@@ -357,8 +362,9 @@ mod tests {
     fn a_border_is_as_wide_as_it_is_set_and_grows_below_for_text() {
         let layout = BorderLayout::BottomBar;
         let none = BorderWords::default();
-        let frame =
-            |width, words| Frame::new(&border(width, BorderShape::Even, layout), words, (100, 50));
+        let frame = |width, words| {
+            BorderFrame::new(&border(width, BorderShape::Even, layout), words, (100, 50))
+        };
         assert_eq!(frame(0.0, &none).size, [1000.0, 500.0]);
         assert_eq!(frame(0.12, &none).size, [1240.0, 740.0]);
         assert_eq!(frame(0.12, &none).photo, [120.0, 120.0, 1000.0, 500.0]);
@@ -378,7 +384,7 @@ mod tests {
         let ink = |colour| {
             let mut border = border(0.04, BorderShape::Even, BorderLayout::Tiers);
             border.colour = colour;
-            Frame::new(&border, &BorderWords::default(), (3, 2)).ink()
+            BorderFrame::new(&border, &BorderWords::default(), (3, 2)).ink()
         };
         assert_eq!(ink([255; 3]), DARK_INK);
         assert_eq!(ink([0; 3]), LIGHT_INK);
@@ -394,7 +400,7 @@ mod tests {
             for shape in BorderShape::ALL {
                 for photo in [LANDSCAPE, PORTRAIT, CROP, (6000, 90), (3, 6000)] {
                     let border = border(width, shape, BorderLayout::Tiers);
-                    let frame = Frame::new(&border, &words, photo);
+                    let frame = BorderFrame::new(&border, &words, photo);
                     for long in [1440, 1080, 997, 100] {
                         let placed = frame.placed(Some(long));
                         let (w, h) = placed.size;
@@ -422,7 +428,7 @@ mod tests {
         let words = BorderWords::default();
         let square = border(0.12, BorderShape::Square, BorderLayout::Tiers);
         for photo in [(60_000, 10), (16_384, 8192)] {
-            let placed = Frame::new(&square, &words, photo).placed(None);
+            let placed = BorderFrame::new(&square, &words, photo).placed(None);
             let (width, height) = placed.size;
             assert_eq!(width, height);
             assert!(f64::from(width) * f64::from(height) < MOST_PIXELS * 1.001);
@@ -440,7 +446,7 @@ mod tests {
     }
 
     /// The rows and columns of `drawn` that hold a pixel which `is`: the first and last of each.
-    fn bounds(drawn: &Rgb, is: impl Fn([u8; 3]) -> bool) -> [u32; 4] {
+    pub(crate) fn bounds(drawn: &Rgb, is: impl Fn([u8; 3]) -> bool) -> [u32; 4] {
         let mut found = [u32::MAX, u32::MAX, 0, 0];
         for (i, px) in drawn.pixels.as_chunks::<3>().0.iter().enumerate() {
             let (x, y) = (i as u32 % drawn.width, i as u32 / drawn.width);
@@ -459,7 +465,7 @@ mod tests {
     #[test]
     fn the_photo_is_whole_and_the_text_is_the_same_part_of_it_at_every_size() {
         for layout in BorderLayout::ALL {
-            let frame = Frame::new(
+            let frame = BorderFrame::new(
                 &border(0.04, BorderShape::Square, layout),
                 &mockup_words(),
                 CROP,
@@ -487,7 +493,7 @@ mod tests {
     #[test]
     fn a_picture_of_another_size_gets_a_border_that_fits_it() {
         let border = border(0.1, BorderShape::Even, BorderLayout::Tiers);
-        let frame = Frame::new(&border, &BorderWords::default(), (4000, 2000));
+        let frame = BorderFrame::new(&border, &BorderWords::default(), (4000, 2000));
         let drawn = frame.draw(&red(1000, 500), &frame.placed(None));
         assert_eq!((drawn.width, drawn.height), (1200, 700));
         assert_eq!(
@@ -495,7 +501,7 @@ mod tests {
             [100, 100, 1099, 599]
         );
         // The smallest there is, with text.
-        let frame = Frame::new(&border, &mockup_words(), (1, 1));
+        let frame = BorderFrame::new(&border, &mockup_words(), (1, 1));
         let drawn = frame.draw(&red(1, 1), &frame.placed(Some(1)));
         assert_eq!((drawn.width, drawn.height), (1, 1));
     }
