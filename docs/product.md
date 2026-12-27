@@ -35,7 +35,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-15 | macOS support is Apple Silicon only. |
 | D-16 | One sidecar per pair, named `DSCF1234.xmp` (Adobe's naming). A delete mark is `xmp:Rating -1` (rejected). Move marks go in a `cerno:` namespace. Crops use Lightroom's `crs:Crop*` fields. Cerno never writes into the JPEG itself. darktable won't pick these up without a manual import, which is accepted. [XMP sidecars](xmp.md) has the details. |
 | D-17 | Move targets use number keys 1–9. Each key points at a folder set in Settings, either inside the shoot (`./picks`) or a fixed path. |
-| D-18 | After you mark a photo, Cerno moves to the next one. This is on by default, with a setting to turn it off. |
+| D-18 | After you mark a photo, Cerno moves to the next one. This is on by default, with a setting to turn it off (D-191). |
 | D-19 | The UI toolkit is chosen by a spike that runs egui and iced on the same test: scroll 3,000 thumbnails, then step through full-size frames. egui won (D-68). |
 | D-20 | Sample files live in `test-photos/`, which git ignores. |
 | D-21 | Applying marks covers the photos in view, which includes subfolders (D-31). A checkbox in the apply dialog adds the marks in other folders. |
@@ -201,6 +201,11 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-184 | Cerno's own crops are straight, but Lightroom can tilt one. Cerno leaves a tilted crop in the sidecar as it is and exports the whole photo, and the export says so (user, 2026-12-25). Cerno never writes over the tilted crop, so such a photo can't be cropped in Cerno. |
 | D-185 | The long side of a size preset includes the border (user, 2026-12-26). A 1440 px export of a photo with a border is 1440 px on its long side, and the photo inside is smaller. |
 | D-186 | The shutter speed in a border's text has the unit chosen in Settings under Viewing (D-178), as everywhere else in Cerno (user, 2026-12-26). |
+| D-187 | A photo can have one to five stars, kept in `xmp:Rating` (user, 2026-12-26). Alt+1–5 rate it. Alt+0 takes the stars off, and so does the key for the stars it already has. Stars say how good a photo is, while a mark says what to do with it. So a photo can have both, and Clear all and Apply marks leave the stars alone. A photo marked for delete keeps its stars in `cerno:RatingBefore` (D-84). Rating it then changes the stars kept there, and the delete mark stays. Color labels are left for later, because Cerno's own colors already have meanings (D-109). |
+| D-188 | The stars that the camera saved in a photo's files show until the sidecar holds stars or a 0 (user, 2026-12-26). The -1 of a delete mark doesn't count, so the camera's stars still show on a photo marked for delete. In a pair, the JPEG's stars count, and the RAF's count when the JPEG has none. Cerno never changes the photo's files, so taking the camera's stars off writes `xmp:Rating 0` to the sidecar. |
+| D-189 | The Show section filters by stars on top of marks (user, 2026-12-26). A row of five stars sits under the list of marks. A click on the third one shows the photos with three stars or more, out of those that the chosen mark shows. Another click on it turns the stars filter off. |
+| D-190 | With photos selected, a mark or a rating goes to each of them and to no other photo (user, 2026-12-26). The current photo changes only when it's selected too. In full view, a mark or a rating goes only to the photo shown, because the selection can't be seen there. In side by side, it goes only to the active side's photo. One undo takes back the change to all of them. |
+| D-191 | Settings has a checkbox for each action that can go on to the next photo: a mark, a rating, saving a crop and saving a border (user, 2026-12-26). Only the one for a mark is ticked by default (D-18). Saving a crop or a border closes its mode first. When the box is ticked and the action gave the selected photos a mark, stars or a border, Cerno goes to the photo after the last of them and selects none. With the box off, it stays on the current photo and keeps the selection. Clearing or removing something does the same, whatever is ticked. |
 
 ## Scope
 
@@ -229,15 +234,16 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Next | Open a photo in Cerno from the file manager (D-176) |
 | Next | GIF, PNG, WebP, SVG, BMP and ICO files as still pictures, to look at only (D-180) |
 | Next | JPEGs whose names end in `.jfif` or `.jpe` (D-70) |
-| Later | Ratings and color labels |
+| Next | Marks and ratings for all the selected photos at once (D-190) |
+| Next | Choose which actions go on to the next photo (D-191) |
+| Next | Star ratings, with a filter (D-187 to D-189) |
+| Later | Color labels |
 | Later | Collage: combine the selected photos into one image |
 | Later | Border text beside the photo, in a wide left or right border |
 | Later | Refine the border text layouts |
-| Later | Card import |
 | Later | Export in Adobe RGB or Display P3 (D-51) |
-| Later | An AppImage for ARM64 Linux |
 | Later | Windows support, with an installer |
-| Later | Photos in more formats: HEIF, other cameras' raw files, DNG, TIFF, AVIF and JPEG XL |
+| Later | Photos in more formats: HEIF, other cameras' raw files, DNG and TIFF |
 | Later | Mark and export PNG and WebP files |
 | Later | Play animated GIFs |
 | Later | Show the focus point, and zoom to it (D-98) |
@@ -250,7 +256,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Later | Turn a photo 90° (D-105) |
 | Later | Sharpen developed raws (D-108) |
 | Later | Show Cerno in other languages (D-126, D-133) |
-| Out of scope | Library-wide catalog and search; raw editing beyond conversion |
+| Out of scope | Library-wide catalog and search; raw editing beyond conversion; card import (D-11); AVIF and JPEG XL photos; an AppImage for ARM64 Linux |
 
 ## Open decisions
 

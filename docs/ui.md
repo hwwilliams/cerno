@@ -87,6 +87,8 @@ The Show section sits under the folder tree. It filters the strip or grid by mar
 
 **Apply marks** and **Clear all** sit under the list (D-112). The Apply button counts the marks it will act on, such as "Apply 10 marks", and opens the plan. In a panel too narrow for that, it reads "Apply 10". Both buttons are off only when no photo shown and no photo in another folder has a mark. Until Cerno has read the marks in the other folders, the buttons stay on.
 
+- A row of five stars sits under the list (D-189). A click on a star shows the photos with that many stars or more, out of those that the chosen mark shows. Another click on it turns the stars filter off. The counts beside the marks then count only the photos with enough stars.
+- The stars filter keeps to the same rules as the filter by mark, which are below.
 - The top bar and the status bar name the filter while it's on.
 - The filter stays on when you pick another folder (D-127).
 - Picking a filter keeps the current photo when the filter shows it. Otherwise the first photo shown becomes the current one.
@@ -144,7 +146,7 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 └───────────────────────────────────────────────────────┘
 ```
 
-A line under each thumbnail holds the last four characters of the file name (D-111). It also holds a badge for a view-only file (D-180), such as "PNG", and for a photo with only a RAF or only a JPEG, and one each for a crop and a border. A photo marked for a move shows the target's key and name there, such as "2 Family". When no target in Settings has the mark's folder, it shows that folder instead (D-121). A target's name too long for the line is cut at its end, after the key. A folder too long for the line shows only its end, such as "…/picks".
+A line under each thumbnail holds the last four characters of the file name (D-111). It also holds a badge for a view-only file (D-180), such as "PNG", and for a photo with only a RAF or only a JPEG, and one each for a crop and a border. A photo with stars shows how many there, such as "★3" (D-187). A photo marked for a move shows the target's key and name there, such as "2 Family". When no target in Settings has the mark's folder, it shows that folder instead (D-121). A target's name too long for the line is cut at its end, after the key. A folder too long for the line shows only its end, such as "…/picks".
 
 A photo marked for delete shows dimmed, with a red dot in its corner that holds a ✕. The dot has a thin white ring. Settings can show a red cross over the whole photo instead (D-111). The cross has a thin dark edge, so it shows on a white photo too.
 
@@ -201,12 +203,17 @@ Ctrl/Cmd+click selects a photo in the strip or the grid, or takes it out of the 
 - Picking another folder or another filter selects no photo. So does undo when it picks another folder.
 - A photo that leaves the view leaves the selection. One that gets or loses its JPEG stays selected.
 - The selection stays when the layout changes.
-- Marks go to the current photo only.
+- In the strip and the grid, a mark or a rating goes to every selected photo and to no other (D-190). The current photo changes only when it's selected too.
+  - When every selected photo already has the mark, its key clears it from all of them. Otherwise, the key gives it to all of them. Ratings work the same way.
+  - A message says how many photos changed. Photos that can't be marked are left out, and the message counts them too.
+  - Ctrl/Cmd+Z takes back the change to all of them in one step.
+  - When Settings says to go on after a mark or a rating, Cerno goes to the photo after the last selected one and selects none (D-191). Otherwise, it stays on the current photo and keeps the selection. Clearing always stays.
+- In full view, a mark or a rating goes only to the photo shown, because the selection can't be seen there.
 - Screen readers say that a photo is selected.
 
 ### Marking
 
-X marks the current photo for delete, and 1–9 mark it for a move target. Cerno then goes to the next photo, unless Settings turn that off (D-18). The key for the mark the photo already has clears it, and so does 0. Clearing a mark stays on the photo.
+X marks the current photo for delete, and 1–9 mark it for a move target. Cerno then goes to the next photo, unless Settings turn that off (D-18, D-191). With photos selected, the keys act on [the selected photos](#selecting-photos). The key for the mark the photo already has clears it, and so does 0. Clearing a mark stays on the photo.
 
 - The mark shows for a moment in the middle of the picture, in its own colour. Full view has no thumbnails, so this is what shows there that the key worked.
 - A key held down marks one photo.
@@ -218,6 +225,18 @@ X marks the current photo for delete, and 1–9 mark it for a move target. Cerno
 - A key with no target says so. So does one whose target can't be used, such as two targets with the same folder.
 
 A message like these shows near the bottom of the window and goes away by itself. A warning has the warning triangle and stays longer. A later message doesn't replace it, and up to three warnings show at once. When the window has no room for them all, the older ones wait until there is.
+
+### Rating
+
+Alt+1–5 give the current photo one to five stars (D-187). With photos selected, the keys act on [the selected photos](#selecting-photos). Alt+0 takes them off, and so does the key for the stars the photo already has. Cerno stays on the photo, unless Settings says to go on after a rating (D-191). Taking stars off always stays on the photo.
+
+- The stars show for a moment in the middle of the picture, as a mark does.
+- They also show under the thumbnail and in the shot details. A photo with no stars shows nothing there.
+- Stars and marks don't change each other. A photo marked for delete still shows its stars and can be rated.
+- The stars given in the camera show until the photo is rated in Cerno or another app (D-188).
+- Ctrl/Cmd+Z takes back a rating in the same way as a mark.
+- Clear all and Apply marks leave the stars alone. A photo that Apply moves keeps them.
+- A photo that can't be marked can't be rated either, and a message says why.
 
 ### Right-click menu
 
@@ -260,7 +279,7 @@ The shot details are the one place that shows the current photo's file name and 
 - The recipe name shows when the photo's settings match a film recipe saved in Settings (D-58).
 - All of the details, the file name included, have the same font, size and color (#377).
 - The shutter speed shows with its unit, such as "1/250 s" or "2.5 s". Settings can write it in two other ways (D-178).
-- The photo's mark sits at the right end of the last line.
+- The photo's mark sits at the right end of the last line, with its stars before it (D-187).
 - In full view, the photo's place in the view comes after the mark, such as "31 of 48" (#339). Its text is dimmer than the details, as in the status bar. Full view has no status bar, so the overlay shows the place there. It counts the photos as [the status bar does](#browser-view-grid-layout-faststone-style). It stays where it is while stepping, whether the photo has a mark or not. It gets a line of its own when it has no room beside the details.
 - The mark and the place show even when Settings has no detail picked.
 - The text is smaller on a narrow picture, such as the preview in the grid layout. Lines that don't fit in the picture's height are left out.
@@ -278,7 +297,7 @@ These work in the browser view and in full view.
 - The view stays on the photo. The picture and the thumbnail show the photo as it was until the turned ones load. The focus point turns with them, and Shift+Z does nothing until the turned picture is there.
 - In full view, a zoomed photo goes back to fit as it turns.
 - On a Mac, the keys also work with Option held, since many keyboards need it to type [ and ].
-- Undo takes back marks only. The other key turns the photo back.
+- Undo takes back marks and ratings only. The other key turns the photo back.
 - When the turn can't be written, Cerno says why, and the photo stays as it was. A duplicate or a view-only file can't be turned, and Cerno says so (D-86, D-180).
 
 ### Side by side
@@ -287,7 +306,7 @@ S shows two photos next to each other (D-26, D-29). If exactly two photos are se
 
 - One side is active, with a colored outline. Tab or a click switches sides.
 - The arrow keys, A and D step the active side through the shoot. The other side stays put.
-- Marks go to the active side's photo. After a mark, the active side steps to the next photo.
+- Marks and ratings go only to the active side's photo, also when both photos are selected (D-190). After a mark, the active side steps to the next photo, unless Settings turn that off (D-191).
 - Zoom and pan stay in step on both sides.
 - In the strip or grid, the active photo has a solid outline and the other photo a dashed one.
 - A caption under each side shows the file name, its mark, and its shutter, aperture and ISO (D-60). A value that differs from the other side is underlined, so a change of exposure stands out. In full view, the captions replace the shot details overlay.
@@ -310,7 +329,7 @@ C starts crop mode (D-25). Crop mode has two kinds of crop, and both show the sa
 In both kinds, the mouse wheel, a pinch and Z zoom, and a middle-button drag pans (D-36). Esc leaves zoom first, then crop mode.
 
 The crop bar takes the place of the strip, or of the grid, while crop mode is on (D-113). It has the ratios and three buttons:
-- **Save** (Enter) writes the crop to the sidecar and leaves crop mode.
+- **Save** (Enter) writes the crop to the sidecar and leaves crop mode. Settings can then have Cerno go to the next photo (D-191).
 - **Cancel** (Esc) leaves crop mode and drops the changes made since C was pressed. A crop saved earlier stays as it was.
 - **Remove crop** (Backspace) deletes the crop saved in the sidecar, so the photo goes back to its full frame. The button shows only when the photo has a saved crop.
 
@@ -318,7 +337,7 @@ The bar also says what a drag does, and how far the photo is zoomed in. When the
 
 - **A saved crop opens as a free crop**, with its box and its handles, whichever kind it was made with.
 - **Nothing else is drawn over the photo.** The shot details, the focus point, the clipped highlights and full view's buttons are hidden until crop mode ends. A message shows over the crop bar, and goes away by itself. The warnings that stay until you close them wait until crop mode ends.
-- **Only the crop's own keys and the zoom keys act on the photo.** Marking, Clear all, turning, undo and moving to another photo wait until crop mode ends. Settings, the key list, Export and Apply marks still open.
+- **Only the crop's own keys and the zoom keys act on the photo.** Marking, rating, Clear all, turning, undo and moving to another photo wait until crop mode ends. Settings, the key list, Export and Apply marks still open.
 - **Crop mode ends when another photo becomes the current one**, such as after a click on a folder. The changes are dropped, as with Cancel. The same happens when another app tilts the photo's crop, and a warning says so.
 - **When another app changes the saved crop** while crop mode is open, the box changes with it, unless you have changed the box.
 - **Saving with no box** leaves the saved crop as it is. A box that holds the whole photo is the same as no crop, so saving it removes the saved crop. A message says so when there was none.
@@ -349,7 +368,7 @@ The border bar takes the same place as the crop bar. It holds (D-57):
   - **Recipe card:** like Tiers, but the recipe settings sit in a grid of label and value, two pairs to a row, with white balance on a row of its own.
   - **Bottom bar:** one bar of two lines under the photo, in the style of the Leica frames on Xiaomi phones. On the left, the camera name sits over the date and file name. On the right, after a thin line, the exposure sits over the recipe name and film. The bar never grows. The recipe settings don't fit, so their button is turned off in this layout. On a narrow photo the text shrinks until both sides fit on one line.
   - The recipe settings grid has a fixed slot for each setting. Its columns fit the longest value each slot can hold, so the grid keeps the same shape on every photo.
-- **Save** (Enter), **Cancel** (Esc) and **Remove border** (Backspace) work as they do in crop mode. With photos selected, Save gives every selected photo the same border.
+- **Save** (Enter), **Cancel** (Esc) and **Remove border** (Backspace) work as they do in crop mode. With photos selected, Save gives every selected photo the same border. Settings can have Cerno go to the next photo after Save (D-191).
 
 A new border starts from the last one saved. A photo with a border has a small square badge under its thumbnail.
 
@@ -408,7 +427,7 @@ The dialog keeps its size while it's open, and its buttons stay in place, whatev
 
 ### Clear marks (dialog)
 
-The Clear all button in the Show section removes every mark from the photos in view, after a confirmation (D-30). Crops stay. Ctrl/Cmd+Z brings the cleared marks back (D-132).
+The Clear all button in the Show section removes every mark from the photos in view, after a confirmation (D-30). Crops and stars stay. Ctrl/Cmd+Z brings the cleared marks back (D-132).
 
 - The dialog says how many marks it clears. A checkbox adds the marks in other folders, with their count.
 - When the filter is on, it clears only the photos shown, and says so with the filter's name (D-38). The photos it clears stay in view until the filter or the folder changes.
@@ -455,9 +474,11 @@ When a newer version is out, an "Update to 0.2.0" button shows at the right end 
 | X | Mark for delete (press again to clear) |
 | 1–9 | Mark for move target 1–9 (press again to clear) |
 | 0 | Clear the mark |
+| Alt+1–5 | Give one to five stars (press again to take them off) (D-187) |
+| Alt+0 | Take the stars off |
 | U / Shift+U | Next / previous unmarked photo, passing over duplicates and view-only files, which can't be marked (D-101) |
 | [ / ] | Turn the photo 90° left / right (D-105) |
-| Ctrl/Cmd+Z | Undo the last mark |
+| Ctrl/Cmd+Z | Undo the last mark or rating |
 | Ctrl/Cmd+Enter | Review and apply marks |
 | B | Border (see [Border](#border)) |
 | C | Crop. In crop mode, step through Free, 3:2, 1:1, 4:5, 3:4 and 16:9 (see [Crop](#crop)) |
@@ -477,7 +498,7 @@ A dialog that asks before it acts has one button that finishes it, such as Apply
 
 Holding a step key steps again and again. In the strip and in full view each step waits until the current photo's picture shows (D-107).
 
-When ratings arrive (later tier), they use Alt+1–5, because 1–9 are taken by move targets.
+Ratings use Alt+1–5 because 1–9 are taken by move targets.
 
 ## Settings
 
@@ -485,7 +506,7 @@ Settings opens on the section used last. A list on the left switches between sev
 
 | Section | What it holds |
 |---|---|
-| Marking | Move targets 1–9, each with a name and a folder (D-41). The folder is typed, or picked with a Browse button. Empty targets after the last one in use stay hidden until "Add a target". Whether to go to the next photo after marking. How a photo marked for delete shows: a red dot in its corner, which is the default, or a red cross over the photo (D-111). |
+| Marking | Move targets 1–9, each with a name and a folder (D-41). The folder is typed, or picked with a Browse button. Empty targets after the last one in use stay hidden until "Add a target". Whether to go to the next photo after a mark, after a rating, after saving a crop and after saving a border, with a checkbox for each. Only the one for a mark is ticked by default (D-191). How a photo marked for delete shows: a red dot in its corner, which is the default, or a red cross over the photo (D-111). |
 | Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, lens, recipe name, film simulation, and capture date and time. The file name, shutter, aperture and ISO show by default (D-117). How shutter speeds are written: "1/250 s" and "2.5 s", which is the default, "1/250 sec" and "2.5 sec", or `1/250` and `2.5"` (D-178). Whether the focus point shows when Cerno starts, on by default (D-98). Whether to sharpen developed raws, on by default (D-108). Whether to show edited copies as part of a burst, off by default (D-131). Whether Cerno opens the last folder when it starts, off by default (D-77). The language of Cerno's text, which is the system's by default (D-133). |
 | Export | Size presets, each with a name, a long side in pixels, a JPEG quality and an optional maximum file size (D-48, D-49). The default output folder and file-name pattern, which the export dialog starts from. Whether to add a number to the end when file names repeat, on by default (D-46). |
 | Metadata | What to remove from exported files: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes (D-12). An artist name and a copyright line to add (D-52). Export refuses either one when it's longer than 1,000 characters (D-139). |
