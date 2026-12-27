@@ -154,7 +154,7 @@ pub fn home() -> Option<&'static Path> {
 /// first that fits. None for a mark that isn't a move. Each is made only when it's asked for, since
 /// the first one mostly fits.
 ///
-/// They hold the key and name of the target with the mark's folder (D-111), such as "2 Family", and
+/// They hold the key and name of the target with the mark's folder, such as "2 Family", and
 /// end with the key alone. When no target has it, they hold the folder as it was saved (D-121).
 pub fn tag_texts<'a>(mark: &'a Mark, targets: &'a [MoveTarget]) -> Option<TagTexts<'a>> {
     let Mark::Move(folder) = mark else {
@@ -162,6 +162,18 @@ pub fn tag_texts<'a>(mark: &'a Mark, targets: &'a [MoveTarget]) -> Option<TagTex
     };
     Some(match target_for(targets, folder) {
         Some((key, target)) => target_texts(key, target),
+        None => folder_texts(folder),
+    })
+}
+
+/// The texts for the tag under a thumbnail, as `tag_texts` gives them. A target shows only its key
+/// (D-111).
+pub fn short_tag_texts<'a>(mark: &'a Mark, targets: &[MoveTarget]) -> Option<TagTexts<'a>> {
+    let Mark::Move(folder) = mark else {
+        return None;
+    };
+    Some(match target_for(targets, folder) {
+        Some((key, _)) => Box::new(std::iter::once(key.to_string())),
         None => folder_texts(folder),
     })
 }
@@ -520,6 +532,15 @@ mod tests {
         assert_eq!(first("./gone"), "./gone");
         assert_eq!(first(""), "");
         assert!(tag_texts(&Mark::Delete, &all).is_none());
+
+        // Under a thumbnail, a target has only its key.
+        let short = |folder: &str| {
+            let mark = Mark::Move(folder.into());
+            short_tag_texts(&mark, &all).unwrap().collect::<Vec<_>>()
+        };
+        assert_eq!(short("/mnt/family"), ["3"]);
+        assert_eq!(short("./gone")[..2], ["./gone", "…/gone"]);
+        assert!(short_tag_texts(&Mark::Delete, &all).is_none());
     }
 
     #[test]
