@@ -24,9 +24,10 @@ This page lists what changed in each version of Cerno, with the newest version f
 - Turn a photo by 90°.
 - Crop a photo with C or the Crop button. Draw the crop by hand, or pick 3:2, 1:1, 4:5, 3:4 or 16:9 and move it into place. The photo's own files never change, and the crop is applied when you export. A setting decides how dark the outside of the crop shows.
 - A crop saved in a photo's XMP sidecar, such as one from Lightroom, shows as a dashed outline over the picture and as a badge under the thumbnail. Export applies it, unless you turn off Apply crops. A tilted crop isn't applied.
+- Add a border to a photo with B or the Border button. Pick its colour, width and shape, and the shot details it shows as text, in one of four layouts. The picture shows the photo as it will be exported. With photos selected, Save gives each one the same border, with its own shot details.
 - A border saved in a photo's XMP sidecar shows as a badge under the thumbnail. At export, it goes around the photo or its crop and shows the shot details as text. Turn off Add borders to export without it.
 - The top bar shows Cerno's logo, and the path of the open folder with your home folder as `~`. Point at the path to see all of it.
-- Buttons in the top bar for the strip, the grid, full view, cropping, export, Settings and the key list. Point at one to see its key.
+- Buttons in the top bar for the strip, the grid, full view, cropping, borders, export, Settings and the key list. Point at one to see its key.
 - Export photos as JPEGs at a size you choose, and leave out the location and the serial numbers of the camera and lens.
 - The window opens at the size it was closed at, and maximized if it was. When that size doesn't fit on the screen, it opens smaller. It also opens in the same place, except on Wayland, where the system places it.
 - Save the film recipe of a Fujifilm photo in Settings, under a name you type. A switch in Settings then shows that name in the shot details of every photo with the same recipe settings.

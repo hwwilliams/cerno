@@ -35,6 +35,7 @@ The top bar has Cerno's logo at its left end, and then the Open folder button. T
 | Strip, Grid | Switches to that layout. The one in use is lit. | G |
 | Full view | Opens full view | Enter |
 | Crop | Starts crop mode. In crop mode, goes on to the next ratio. | C |
+| Border | Opens border mode. In border mode, leaves it as Cancel does. | B |
 | Export | Opens the export dialog | E |
 | Settings | Opens Settings | , |
 | Keys | Opens the key list | ? |
@@ -42,9 +43,10 @@ The top bar has Cerno's logo at its left end, and then the Open folder button. T
 - The logo is the C and its blue dot, without the icon's square (D-96). The dot is part of the logo, so its blue doesn't show where you are. The logo is drawn at the screen's own pixel size, so it's sharp at any display scale. Screen readers call it "Cerno".
 - The home folder shows as `~` in the path, such as `~/Pictures/Iceland`. Pointing at such a path shows all of it, with the home folder written out.
 - Each button does what its key does. Pointing at the button shows the key.
-- Full view, Crop and Export are off while no folder is open, because their keys do nothing then.
-- In crop mode, Crop is lit. Strip, Grid and Full view are off, because the view stays as it is until crop mode ends.
+- Full view, Crop, Border and Export are off while no folder is open, because their keys do nothing then.
+- In crop mode, Crop is lit. In border mode, Border is lit. Strip, Grid and Full view are off in both modes, and so is the other mode's button, because the view stays as it is until the mode ends.
 - The buttons keep their place whatever the path is. In a narrow window, the path is cut short first, and then the name of the filter. Pointing at a cut path shows all of it.
+- In a narrow window, the buttons stand closer together, which leaves the path some room.
 - The window gets no smaller than 720 × 480, so every button fits. Where the system makes it narrower anyway, or Ctrl/Cmd and + make everything bigger, the buttons scroll sideways.
 - Full view has no top bar.
 
@@ -193,7 +195,7 @@ Frames from one burst or bracket share a line under their thumbnails, in both la
 
 ### Selecting photos
 
-Ctrl/Cmd+click selects a photo in the strip or the grid, or takes it out of the selection. The current photo stays where it is. The export dialog offers the selected photos (D-44), and side by side and borders use them (D-26, D-57).
+Ctrl/Cmd+click selects a photo in the strip or the grid, or takes it out of the selection. The current photo stays where it is. The export dialog offers the selected photos (D-44), and side by side uses them (D-26). Save in border mode gives them the border (D-57).
 
 - The status bar says how many photos are selected, such as "2 selected".
 - A click without Ctrl/Cmd makes the photo current and selects no photo.
@@ -328,11 +330,11 @@ Outside crop mode, a saved crop shows as a dashed outline when shot details are 
 
 ### Border
 
-B opens border mode (D-56). The picture shows the photo as it will be exported: cropped if it has a crop, inside the border.
+B opens border mode (D-56). The picture shows the photo as it will be exported: cropped if it has a crop, inside the border. It fits the room above the bar and follows each change at once. Border mode has no zoom.
 
-The border bar takes the same place as the crop bar. It holds (D-57):
-- **Colour:** White, Black, or any colour from the colour picker. The text turns dark on a light border and light on a dark one.
-- **Width:** from 0% to 12% of the photo's long side. The default is 4%.
+The border bar takes the place of the strip, or of the grid, while border mode is on (D-113). It holds (D-57):
+- **Colour:** White, Black or Other colour. Other colour opens a colour picker in the bar, with a slider each for the hue, the saturation and the brightness. It also has a field for the colour's code, such as `#204060`. The text turns dark on a light border and light on a dark one.
+- **Width:** a slider from 0% to 12% of the photo's long side. The default is 4%.
 - **Shape:** Even keeps the same width on every side. 1:1, 4:5 and 3:4 pad the border out to that shape, for posting to Instagram.
 - **Text:** any of camera, exposure, recipe name, film simulation, recipe settings, date and file name.
   - The recipe name shows only when the photo matches a recipe saved in Settings (D-58). The recipe settings are dynamic range, highlight, shadow, colour, sharpness, clarity, noise reduction, grain, colour chrome, FX blue and white balance. When D-Range Priority is on, it shows in place of dynamic range.
@@ -347,11 +349,22 @@ The border bar takes the same place as the crop bar. It holds (D-57):
   - **Tiers:** each group starts its own centred line, in this order: camera, exposure, recipe name and film, then recipe settings. The date sits in the bottom-left corner and the file name in the bottom-right, small and light.
   - **Two columns:** camera, exposure, date and file name on the left. Recipe name and film on the right, with the recipe settings in a grid under them. The left column is as wide as its longest line. When the recipe doesn't fit beside it, as on a portrait photo, the exposure wraps two pieces to a line. If the recipe still doesn't fit, the text shrinks until it does.
   - **Recipe card:** like Tiers, but the recipe settings sit in a grid of label and value, two pairs to a row, with white balance on a row of its own.
-  - **Bottom bar:** one bar of two lines under the photo, in the style of the Leica frames on Xiaomi phones. On the left, the camera name sits over the date and file name. On the right, after a thin line, the exposure sits over the recipe name and film. The bar never grows. The recipe settings don't fit, so their button is turned off in this layout. On a narrow photo the text shrinks until both sides fit on one line.
+  - **Bottom bar:** one bar of two lines under the photo, in the style of the Leica frames on Xiaomi phones. On the left, the camera name sits over the date and file name. On the right, after a thin line, the exposure sits over the recipe name and film. The bar never grows. The recipe settings don't fit, so their button is turned off in this layout. Cerno remembers whether they were on for when another layout is picked. On a narrow photo the text shrinks until both sides fit on one line.
   - The recipe settings grid has a fixed slot for each setting. Its columns fit the longest value each slot can hold, so the grid keeps the same shape on every photo.
-- **Save** (Enter), **Cancel** (Esc) and **Remove border** (Backspace) work as they do in crop mode. With photos selected, Save gives every selected photo the same border.
+- **Save** (Enter), **Cancel** (Esc) and **Remove border** (Backspace) work as they do in crop mode. Remove border takes the border off the current photo only.
 
-A new border starts from the last one saved. A photo with a border has a small square badge under its thumbnail.
+When the bar is too narrow for one row, its buttons wrap onto more rows. In a low window, the settings in the bar scroll, so the picture keeps its room and the three buttons at the end always show.
+
+- **With photos selected, Save gives all of them and the current photo the same border.** Each photo gets its own shot details as text. The bar says how many photos Save changes. Photos that can't have a border are left out, and a message says how many.
+- **A new border starts from the last one saved**, also after Cerno is closed and opened again. The first one is a white border of 4% with Tiers.
+- **Nothing is drawn over the photo.** The shot details, the focus point, the clipped highlights and full view's buttons are hidden until border mode ends. Messages show over the border bar.
+- **Only the border's own keys act on the photo.** Marking, Clear all, turning, undo, zooming, cropping and moving to another photo wait until border mode ends. Settings, the key list, Export and Apply marks still open.
+- **In the field for the colour's code**, the keys type. Esc leaves the field first, and then border mode.
+- **Border mode ends when another photo becomes the current one**, as crop mode does. The changes are dropped, as with Cancel.
+- **When another app changes the saved border** while border mode is open, the border changes with it, unless you have changed it.
+- **A photo that can't have a border** gets a message that says why, and border mode doesn't open. This holds for a duplicate (D-86), a view-only file (D-180), a photo whose picture can't be shown and one whose sidecar can't be read.
+
+A photo with a border has a small square badge under its thumbnail.
 
 ### After a crash
 
@@ -438,9 +451,9 @@ When a newer version is out, an "Update to 0.2.0" button shows at the right end 
 | ← / → or A / D | Previous / next photo |
 | ↑ / ↓ | Previous / next row (grid) |
 | Home / End | First / last photo |
-| Enter | Switch between browser view and full view. In crop mode, save the crop |
-| Esc | Leave zoom, crop mode, side by side, the selection or full view, in that order |
-| Backspace | In crop mode, remove the saved crop |
+| Enter | Switch between browser view and full view. In crop mode or border mode, save the crop or the border |
+| Esc | Leave zoom, crop mode or border mode, side by side, the selection or full view, in that order |
+| Backspace | In crop mode or border mode, remove the saved crop or border |
 | Ctrl/Cmd+click | Select photos in the strip or grid |
 | G | Switch between the strip and grid layouts |
 | Z | Switch between fit and 100% zoom, centered on the mouse |
@@ -450,7 +463,7 @@ When a newer version is out, an "Update to 0.2.0" button shows at the right end 
 | Mouse wheel / drag | Zoom / pan when zoomed in. Panning stops at the photo's edges (D-35) |
 | Pinch, or Ctrl/Cmd+scroll | Zoom around the pointer in full view (D-122) |
 | Two-finger swipe | On a Mac's trackpad, pan when zoomed in. On Linux, zoom (D-122) |
-| Middle-button drag | Pan when zoomed in, in any mode, including crop mode |
+| Middle-button drag | Pan when zoomed in, also in crop mode |
 | I | Show or hide the shot details overlay |
 | X | Mark for delete (press again to clear) |
 | 1–9 | Mark for move target 1–9 (press again to clear) |
@@ -459,7 +472,7 @@ When a newer version is out, an "Update to 0.2.0" button shows at the right end 
 | [ / ] | Turn the photo 90° left / right (D-105) |
 | Ctrl/Cmd+Z | Undo the last mark |
 | Ctrl/Cmd+Enter | Review and apply marks |
-| B | Border (see [Border](#border)) |
+| B | Border. In border mode, leave it without saving (see [Border](#border)) |
 | C | Crop. In crop mode, step through Free, 3:2, 1:1, 4:5, 3:4 and 16:9 (see [Crop](#crop)) |
 | S | Side by side |
 | Tab | Switch the active side in side by side |
