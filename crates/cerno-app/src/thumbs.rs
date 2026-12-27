@@ -623,11 +623,13 @@ pub(crate) mod tests {
         // Another app replaces the file, which is gone for a moment.
         std::fs::remove_file(key(&p)).unwrap();
         thumbs.renew(key(&p));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !matches!(thumbs.get(key(&p)), Thumb::Failed) {
-            assert!(Instant::now() < deadline, "it never failed");
+        crate::waits::until_true("the failed thumbnail", || {
+            if matches!(thumbs.get(key(&p)), Thumb::Failed) {
+                return true;
+            }
             load(&mut thumbs, &[&p]);
-        }
+            false
+        });
         let unmade = lock(&thumbs.shared).generations.is_unmade(key(&p));
         assert!(unmade, "nothing was made from the new file");
         std::fs::write(key(&p), tall).unwrap();
