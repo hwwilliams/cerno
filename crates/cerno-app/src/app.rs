@@ -1983,7 +1983,7 @@ impl App {
         let area = egui::ScrollArea::vertical().id_salt("crop bar");
         let bar = egui::UiBuilder::new().max_rect(bar);
         let pressed = ui.scope_builder(bar, |ui| {
-            area.show(ui, |ui| mode.bar(ui, saved.is_some(), zoom))
+            area.show(ui, |ui| mode.bar(ui, self.marks.crop(&key), zoom))
                 .inner
         });
         if let Some(pressed) = pressed.inner {
@@ -2071,6 +2071,7 @@ impl App {
             return;
         };
         let saved = self.marks.applied_crop(&row.key);
+        let is_removable = (self.marks.crop(&row.key)).is_some_and(SavedCrop::is_removable);
         match pressed {
             BarButton::Kind(kind) => {
                 mode.pick(kind);
@@ -2081,7 +2082,7 @@ impl App {
                     None => return self.notice.say("The picture is still loading."),
                     Some(ToSave::NoBox) => self.notice.say("No crop drawn."),
                     Some(ToSave::Same) => self.notice.say("The crop hasn't changed."),
-                    Some(ToSave::Whole) if saved.is_some() => self.marks.set_crop(row, None),
+                    Some(ToSave::Whole) if is_removable => self.marks.set_crop(row, None),
                     Some(ToSave::Whole) => {
                         self.notice
                             .say("No crop saved, since the whole photo is in it.");
@@ -2092,7 +2093,7 @@ impl App {
             }
             BarButton::Cancel => {}
             // Its button isn't there.
-            BarButton::Remove if saved.is_none() => return,
+            BarButton::Remove if !is_removable => return,
             BarButton::Remove => self.marks.set_crop(row, None),
         }
         self.leave_crop_mode(ctx);

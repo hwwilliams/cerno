@@ -135,6 +135,9 @@ pub enum SavedCrop {
     /// Another app turned the crop by an angle, which Cerno's crops can't be. Cerno leaves it as it is
     /// and doesn't apply it (D-184).
     Tilted,
+    /// It can't be read, as with a missing edge. Cerno doesn't apply it either, and leaves it as it is until
+    /// the user saves a new crop or removes this one.
+    Damaged,
 }
 
 impl SavedCrop {
@@ -144,8 +147,13 @@ impl SavedCrop {
             SavedCrop::Straight(crop) => {
                 Some(crop).filter(|crop| crop.edges() != [0.0, 0.0, 1.0, 1.0])
             }
-            SavedCrop::Tilted => None,
+            SavedCrop::Tilted | SavedCrop::Damaged => None,
         }
+    }
+
+    /// Whether the user can remove it in crop mode. One that keeps the whole photo looks like none there.
+    pub fn is_removable(self) -> bool {
+        self == SavedCrop::Damaged || self.applied().is_some()
     }
 }
 

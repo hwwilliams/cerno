@@ -244,8 +244,16 @@ impl Doc {
         (1..=8).contains(&value).then_some(value)
     }
 
-    /// The crop. A tilted one comes back as `Tilted`, which Cerno leaves as it is and doesn't apply (D-184).
+    /// The crop. One that another app has switched off counts as none.
     fn crop(&self) -> Option<SavedCrop> {
+        let is_off = self.get(Field::HasCrop).map(str::trim) == Some("False");
+        let is_there = !is_off && self.has_any(&Field::CROP);
+        is_there.then(|| self.readable_crop().unwrap_or(SavedCrop::Damaged))
+    }
+
+    /// The crop, when it can be read. A tilted one comes back as `Tilted`, which Cerno leaves as it is and
+    /// doesn't apply (D-184).
+    fn readable_crop(&self) -> Option<SavedCrop> {
         if !self.flag(Field::HasCrop) {
             return None;
         }
@@ -261,13 +269,6 @@ impl Doc {
             return Some(SavedCrop::Tilted);
         }
         Crop::new(edges).map(SavedCrop::Straight)
-    }
-
-    /// Whether it has a crop that can't be read. One that another app has switched off can be, and it
-    /// counts as no crop.
-    fn has_damaged_crop(&self) -> bool {
-        let is_off = self.get(Field::HasCrop).map(str::trim) == Some("False");
-        !is_off && self.crop().is_none() && self.has_any(&Field::CROP)
     }
 
     /// Whether the sidecar holds something in these fields, whatever it is.
@@ -904,13 +905,13 @@ fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> String {
         }
     };
     // Cerno's own fields stay while the photo has a mark, a turn, a crop or a border. They also stay
-    // while it has one that can't be read, so clearing that one can delete the sidecar.
+    // while it has one that can't be read, so clearing that one can delete the sidecar. A crop that can't be
+    // read is already in the fields.
     let stays = {
         let left = |field: Field| is_left(&values, doc, field);
         after != Fields::default()
             || left(Field::Orientation)
             || Field::BORDER.into_iter().any(left)
-            || doc.has_damaged_crop() && Field::CROP.into_iter().any(left)
     };
     values.insert(0, (Field::Created, flag(created && stays)));
     if !stays {
@@ -1808,7 +1809,7 @@ mod tests {
     }
 
     #[test]
-    fn a_crop_that_is_off_or_has_no_usable_edges_is_none() {
+    fn a_crop_that_is_off_is_none_and_one_that_cant_be_read_can_be_removed() {
         let theirs = lightroom("0");
         for (from, to) in [
             (r#"crs:HasCrop="True""#, r#"crs:HasCrop="False""#),
@@ -1822,9 +1823,17 @@ mod tests {
         ] {
             let off = theirs.replacen(from, to, 1);
             assert_ne!(off, theirs);
-            assert_eq!(crop_of(&off), None, "{to}");
-            // There is nothing to clear, and a new crop can take its place.
-            assert_eq!(cropped(&off, None).as_ref(), Some(&off));
+            let cleared = cropped(&off, None).unwrap();
+            if to.contains("False") {
+                // There's nothing to clear.
+                assert_eq!(crop_of(&off), None);
+                assert_eq!(cleared, off);
+            } else {
+                assert_eq!(crop_of(&off), Some(SavedCrop::Damaged), "{to}");
+                // The rest stays as it was, as it does when a crop that can be read is cleared.
+                assert_eq!(Some(cleared), cropped(&theirs, None), "{to}");
+            }
+            // A new crop can take its place.
             let new = crop([0.2, 0.3, 0.4, 0.5]);
             let again = cropped(&off, Some(new)).unwrap();
             assert_eq!(crop_of(&again), Some(SavedCrop::Straight(new)), "{to}");
@@ -1833,7 +1842,7 @@ mod tests {
         let tilted = lightroom("40");
         for (from, to, is) in [
             (r#"crs:HasCrop="True""#, r#"crs:HasCrop="False""#, None),
-            (r#"crs:CropLeft="0.125""#, "", None),
+            (r#"crs:CropLeft="0.125""#, "", Some(SavedCrop::Damaged)),
             (
                 r#"crs:CropLeft="0.125""#,
                 r#"crs:CropLeft="0.99""#,
@@ -1844,7 +1853,7 @@ mod tests {
             assert_ne!(changed, tilted);
             assert_eq!(crop_of(&changed), is, "{to}");
             let new = with_crop(Some(&changed), Some(crop([0.2, 0.3, 0.4, 0.5])));
-            assert_eq!(new.is_err(), is.is_some(), "{to}");
+            assert_eq!(new.is_err(), is == Some(SavedCrop::Tilted), "{to}");
         }
     }
 
@@ -2093,7 +2102,8 @@ mod tests {
         ];
         for (xml, clear) in cases {
             let read = fields(&xml).unwrap();
-            assert_eq!((read.crop, read.orientation), (None, None), "{xml}");
+            let crop = matches!(clear, Change::Crop(_)).then_some(SavedCrop::Damaged);
+            assert_eq!((read.crop, read.orientation), (crop, None), "{xml}");
             // Clearing any of the others keeps the marker, and what can't be read.
             let mut left = xml;
             for change in [
@@ -2115,17 +2125,25 @@ mod tests {
     }
 
     #[test]
-    fn another_apps_damaged_crop_keeps_the_marker_through_every_clear() {
+    fn another_apps_damaged_crop_keeps_the_marker_until_its_removed() {
         let marked = with_mark(None, Some(&Mark::Delete)).unwrap().unwrap();
         let mut left = marked.replace(
             r#"rdf:about="""#,
             r#"rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:HasCrop="True" crs:CropLeft="far left""#,
         );
-        for clear in [Change::Mark(None), Change::Crop(None)] {
+        for clear in [
+            Change::Mark(None),
+            Change::Orientation(None),
+            Change::Border(None),
+        ] {
             left = with_change(Some(&left), clear).unwrap().unwrap();
             assert!(left.contains("far left"), "{left}");
             assert!(left.contains(r#"cerno:Created="True""#), "{left}");
         }
+        // The namespace that the other app declared keeps the file.
+        let cleared = with_crop(Some(&left), None).unwrap().unwrap();
+        assert!(!cleared.contains("far left"), "{cleared}");
+        assert!(!cleared.contains("cerno:Created"), "{cleared}");
     }
 
     #[test]
