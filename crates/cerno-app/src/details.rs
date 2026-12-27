@@ -237,7 +237,6 @@ fn read(cache: Option<&Cache>, photo: &Photo, changed: bool) -> Option<ShotDetai
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
 
     use super::*;
 
@@ -254,12 +253,12 @@ mod tests {
 
     /// Polls until the photo being read is done.
     fn finish(details: &mut Details) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while details.loading.is_some() {
-            assert!(Instant::now() < deadline, "the details never came");
-            details.poll();
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        crate::waits::until_true("the details", || {
+            if details.loading.is_some() {
+                details.poll();
+            }
+            details.loading.is_none()
+        });
     }
 
     #[test]
@@ -295,12 +294,11 @@ mod tests {
         finish(&mut details);
         assert!(details.get(key(c)).is_some());
         assert_eq!(details.frame(key(a)), None);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !photos.iter().all(|p| details.is_done(key(p))) {
-            assert!(Instant::now() < deadline, "the rest never came");
+        crate::waits::until_true("the rest", || {
             details.want(near);
             finish(&mut details);
-        }
+            photos.iter().all(|p| details.is_done(key(p)))
+        });
         // One that can't be read has no number, rather than one to wait for.
         assert_eq!(details.get(key(d)), None);
         assert_eq!(details.frame(key(d)), Some(None));
