@@ -47,8 +47,19 @@ impl SeeThrough<'_> {
     }
 
     /// Paints a `part` of the picture as it is over all of `rect`. The part goes from (0, 0) at the
-    /// picture's top left to (1, 1) at its bottom right.
-    pub fn paint_part(&self, painter: &egui::Painter, rect: egui::Rect, part: egui::Rect) {
+    /// picture's top left to (1, 1) at its bottom right. Nothing around the part shows at its edges.
+    pub fn paint_part(&self, painter: &egui::Painter, rect: egui::Rect, mut part: egui::Rect) {
+        // A sample at the edge of a pixel is half its neighbour's colour, so the part starts and ends in
+        // the middle of one.
+        let half = egui::Vec2::splat(0.5) / self.0.resolution_vec2();
+        for axis in 0..2 {
+            if part.min[axis] > 0.0 {
+                part.min[axis] += half[axis];
+            }
+            if part.max[axis] < 1.0 {
+                part.max[axis] -= half[axis];
+            }
+        }
         self.paint_over(painter, rect, part, Color32::WHITE);
     }
 

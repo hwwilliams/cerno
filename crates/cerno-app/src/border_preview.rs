@@ -62,8 +62,11 @@ impl Preview {
     /// being made. So a slider that is dragged leaves out the borders that there's no time for.
     pub fn update(&mut self, ctx: &egui::Context, wanted: &Wanted) {
         if let Some(done) = (self.making.as_mut()).and_then(|(_, task)| task.poll())
-            && let Some((wanted, _)) = self.making.take()
+            && let Some((made, _)) = self.making.take()
+            // Not one from in between, when the border that shows is wanted again.
+            && !self.shows(wanted)
         {
+            let wanted = made;
             // A text that can't be drawn doesn't take the rest of the border with it.
             let drawn = done.unwrap_or_else(|_| Drawn::new(&wanted, &BorderWords::default()));
             let text = drawn.text.map(|text| {
@@ -79,12 +82,16 @@ impl Preview {
                 text,
             });
         }
-        if self.making.is_none() && (self.made.as_ref()).is_none_or(|made| made.wanted != *wanted) {
+        if self.making.is_none() && !self.shows(wanted) {
             let next = wanted.clone();
             // Not waited for when border mode ends, since it holds nothing and may look for fonts.
             let task = Task::start_detached(ctx, "border", move || Drawn::new(&next, &next.words));
             self.making = Some((wanted.clone(), task));
         }
+    }
+
+    fn shows(&self, wanted: &Wanted) -> bool {
+        (self.made.as_ref()).is_some_and(|made| made.wanted == *wanted)
     }
 
     /// The width and height of the photo and its border at 100%, for the border that shows.
@@ -99,7 +106,7 @@ impl Preview {
     }
 
     /// Draws the border in the middle of `space` with the `part` of `picture` that the crop keeps inside
-    /// it. Gives where the two are, or None until the first border is made.
+    /// it. One made for a bigger space is drawn smaller, until the next is there. Gives where the two are, or None until the first border is made.
     pub fn show(
         &self,
         painter: &egui::Painter,
@@ -111,12 +118,16 @@ impl Preview {
         let ppp = painter.pixels_per_point();
         let size = |[width, height]: [u32; 2]| egui::vec2(width as f32, height as f32);
         let whole = size(made.placed.size.into());
+        let room = space.size() * ppp / whole;
+        let scale = room.min_elem().min(1.0);
+        let whole = whole * scale;
         // On whole pixels, so the text is as sharp as in an export.
         let corner = (space.center().to_vec2() * ppp - whole / 2.0).round();
         let on_screen = |at: egui::Vec2, size: egui::Vec2| {
-            egui::Rect::from_min_size(((corner + at) / ppp).to_pos2(), size / ppp)
+            let corner = (corner + at * scale) / ppp;
+            egui::Rect::from_min_size(corner.to_pos2(), size * scale / ppp)
         };
-        let border = on_screen(egui::Vec2::ZERO, whole);
+        let border = on_screen(egui::Vec2::ZERO, size(made.placed.size.into()));
         let [red, green, blue] = made.wanted.border.colour;
         // A mesh, since egui softens the edges of a filled rect.
         let mut mesh = egui::Mesh::default();
@@ -205,6 +216,89 @@ mod tests {
         }
         harness.step();
         harness
+    }
+
+    /// Waits until the thread has nothing more to make for `wanted`.
+    fn settle(ctx: &egui::Context, preview: &mut Preview, wanted: &Wanted) {
+        let start = std::time::Instant::now();
+        loop {
+            preview.update(ctx, wanted);
+            if preview.making.is_none() {
+                break;
+            }
+            assert!(start.elapsed().as_secs() < 30, "no border");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_border_wanted_again_stays_when_the_one_in_between_is_done() {
+        let ctx = egui::Context::default();
+        let mut preview = Preview::default();
+        let first = wanted(BorderLayout::Tiers, (600, 400));
+        settle(&ctx, &mut preview, &first);
+        let mut between = first.clone();
+        between.border.colour = [0; 3];
+        preview.update(&ctx, &between);
+        assert!(preview.making.is_some());
+        let start = std::time::Instant::now();
+        while preview.making.is_some() {
+            preview.update(&ctx, &first);
+            assert!(preview.shows(&first));
+            assert!(start.elapsed().as_secs() < 30, "no border");
+        }
+        settle(&ctx, &mut preview, &between);
+        assert!(preview.shows(&between));
+    }
+
+    #[test]
+    fn a_border_made_for_a_bigger_space_fits_a_smaller_one() {
+        let photo = picture(300, 200);
+        let mut harness = shown(wanted(BorderLayout::Tiers, (600, 400)), &photo);
+        let preview = std::mem::take(harness.state_mut());
+        let image = see_through([300, 200], &photo.pixels);
+        for (width, height) in [(200.0, 280.0), (380.0, 120.0), (400.0, 300.0)] {
+            let space = egui::Rect::from_min_size(egui::pos2(7.0, 5.0), egui::vec2(width, height));
+            let texture = (harness.ctx).load_texture("photo", image.clone(), Default::default());
+            let painter = harness.ctx.debug_painter();
+            let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+            let at = (preview.show(&painter, space, &SeeThrough(&texture), whole)).unwrap();
+            assert!(space.expand(0.5).contains_rect(at), "{at} in {space}");
+            // As big as it can be there, but never bigger than it was made.
+            let made = preview.made.as_ref().unwrap().placed.size;
+            let room = space.size() / at.size();
+            let is_full = (at.width() - made.0 as f32).abs() < 0.01;
+            assert!(room.min_elem() < 1.01 || is_full, "{at} in {space}");
+        }
+    }
+
+    #[test]
+    fn nothing_around_the_crop_shows_at_its_edges() {
+        // Red, with a green part that the crop keeps.
+        let size = [40_usize, 20];
+        let pixels = (0..size[1]).flat_map(|y| {
+            (0..size[0]).flat_map(move |x| {
+                let is_kept = (10..30).contains(&x) && (5..15).contains(&y);
+                if is_kept { [0, 200, 0] } else { [255, 0, 0] }
+            })
+        });
+        let image = see_through(size, &pixels.collect::<Vec<u8>>());
+        let part = egui::Rect::from_min_max(egui::pos2(0.25, 0.25), egui::pos2(0.75, 0.75));
+        let mut texture = None;
+        let mut harness = crate::one_device::builder()
+            .with_size(WINDOW.map(|side| side as f32))
+            .build_ui(move |ui| {
+                let texture = texture.get_or_insert_with(|| {
+                    let options = egui::TextureOptions::LINEAR;
+                    (ui.ctx()).load_texture("photo", image.clone(), options)
+                });
+                let rect = ui.ctx().content_rect();
+                SeeThrough(texture).paint_part(ui.painter(), rect, part);
+            });
+        let window = harness.render().unwrap();
+        for (x, y, pixel) in window.enumerate_pixels() {
+            assert!(pixel.0[0] <= 2, "{:?} at {x}, {y}", pixel.0);
+        }
     }
 
     #[test]
