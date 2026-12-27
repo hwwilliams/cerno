@@ -154,6 +154,17 @@ pub struct BorderText {
 }
 
 impl BorderText {
+    /// Every detail that a border can show.
+    pub const ALL: BorderText = BorderText {
+        camera: true,
+        exposure: true,
+        recipe_name: true,
+        film: true,
+        recipe_settings: true,
+        date: true,
+        file_name: true,
+    };
+
     /// The sidecar's words, in the order they go in it, and the field each sets.
     fn words(&mut self) -> [(&'static str, &mut bool); 7] {
         [
