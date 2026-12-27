@@ -375,10 +375,12 @@ pub(crate) fn spellings(folder: &Path, base: &OsStr, ext: &str) -> impl Iterator
 /// letter case, `DSCF0001.xmp` is also `dscf0001.xmp`, so two photos whose base names differ
 /// only in case would share one sidecar. A link to nothing is refused too (`on_disk`).
 fn sidecar_for_write(photo: &Photo) -> io::Result<PathBuf> {
-    if let Some(path) = photo.sidecar()
-        && path.is_file()
-    {
-        return Ok(path.to_owned());
+    if let Some(path) = photo.sidecar() {
+        // A link to nothing gives NotFound too.
+        let gone = fs::metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+        if !gone {
+            return Ok(path.to_owned());
+        }
     }
     if let Some(path) = on_disk(photo)? {
         return Ok(path);
@@ -1660,6 +1662,18 @@ pub(crate) mod tests {
         write_mark(&a, Some(&moved("./picks"))).unwrap();
         assert_eq!(read_mark(&a).unwrap(), Some(moved("./picks")));
         assert!(link.is_symlink());
+    }
+
+    #[test]
+    fn a_folder_that_took_the_sidecars_place_refuses_the_write() {
+        let tmp = folder(&[("a.jpg", ""), ("a.XMP", &OTHER_APP.replace("RATING", "2"))]);
+        let a = photo(tmp.path(), "a");
+        let path = tmp.path().join("a.XMP");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        write_mark(&a, Some(&Mark::Delete)).unwrap_err();
+        let names = fs::read_dir(tmp.path()).unwrap().count();
+        assert_eq!(names, 2, "a second sidecar was made beside the folder");
     }
 
     #[cfg(unix)]
