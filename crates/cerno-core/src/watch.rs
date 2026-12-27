@@ -43,6 +43,10 @@ const RETRY: Duration = Duration::from_secs(1);
 /// long.
 const RETRY_MOST: Duration = Duration::from_secs(30);
 
+/// How long until Cerno looks again whether the open folder's path still leads to the same folder.
+/// It's longer after a look that took long, as on a network drive that stopped answering.
+const CHECK: Duration = Duration::from_secs(5);
+
 /// How far the clock of a file system may be behind, for telling what changed since the scan began.
 const CLOCK_SLACK: Duration = Duration::from_secs(2);
 
@@ -65,8 +69,10 @@ pub struct Change {
 pub enum Unwatched {
     /// The tree is on a network drive. The system tells only what this computer changes there.
     Network,
-    /// The system won't watch some or all of the folders, and why.
+    /// The system won't watch some or all of the folders, and why. Cerno tries them again by itself.
     Failed(String),
+    /// The system won't watch some or all of the folders, and why. Cerno doesn't try them again.
+    GaveUp(String),
 }
 
 /// What the thread that follows the tree hears.
@@ -102,8 +108,10 @@ fn run_with(watching: Watching, root: &Path, out: &Out, heard: &Receiver<Message
 struct Watching {
     root: PathBuf,
     watcher: Option<Box<dyn Watcher + Send>>,
-    /// Why the first folder that failed can't be watched, or none can.
-    failed: Option<String>,
+    /// Why the first folder that failed can't be watched, or why Cerno tries none again.
+    failed: Option<Unwatched>,
+    /// The top folder is watched.
+    has_root: bool,
     /// The system's limit is reached, so no other folder can be watched either.
     full: bool,
     /// The folders that can't be watched, each for a reason of its own.
@@ -138,19 +146,20 @@ impl Watching {
         };
         match RecommendedWatcher::new(hear, config) {
             Ok(watcher) => Watching::with(root, Some(Box::new(watcher)), None),
-            Err(e) => Watching::with(root, None, failure(&e)),
+            Err(e) => Watching::with(root, None, failure(&e).map(Unwatched::GaveUp)),
         }
     }
 
     fn with(
         root: PathBuf,
         watcher: Option<Box<dyn Watcher + Send>>,
-        failed: Option<String>,
+        failed: Option<Unwatched>,
     ) -> Watching {
         Watching {
             root,
             watcher,
             failed,
+            has_root: false,
             full: false,
             unwatched: Failing::new(),
             ids: HashMap::new(),
@@ -172,12 +181,14 @@ impl Watching {
     /// On macOS, a watch on the top folder covers the whole tree. Asking for it again changes nothing
     /// while it's the same folder.
     fn add(&mut self, folder: &Path) -> bool {
+        // Before the watch. If another folder takes its place in between, `check_root` finds that.
+        let id = Id::of(folder);
         let covered = cfg!(target_os = "macos") && folder != self.root;
         // One that failed waits for `try_again`, which says that its changes have to be looked for.
         if !covered && !self.unwatched.folders.contains_key(folder) {
             self.watch(folder);
         }
-        let Some(id) = Id::of(folder) else {
+        let Some(id) = id else {
             return false;
         };
         if self.drives.insert(id.drive) {
@@ -198,15 +209,19 @@ impl Watching {
             false => RecursiveMode::NonRecursive,
         };
         let error = watcher.watch(folder, mode).err();
+        if folder == self.root {
+            self.has_root = error.is_none();
+        }
         let Some((why, is_limit)) = error.and_then(|e| Some((failure(&e)?, is_limit(&e)))) else {
             self.unwatched.remove(folder);
             return true;
         };
-        self.failed.get_or_insert_with(|| why.clone());
         if is_limit {
             self.full = true;
             self.unwatched = Failing::new();
+            self.failed = Some(Unwatched::GaveUp(why));
         } else {
+            (self.failed).get_or_insert_with(|| Unwatched::Failed(why.clone()));
             self.unwatched.insert(folder, why);
         }
         false
@@ -228,10 +243,17 @@ impl Watching {
     fn remove(&mut self, folder: &Path) {
         self.ids.remove(folder);
         self.unwatched.remove(folder);
-        let is_top = folder == self.root;
-        if is_top {
+        if folder == self.root {
             // The whole tree went, and its watches with it.
             self.full = false;
+        }
+        self.unwatch(folder);
+    }
+
+    fn unwatch(&mut self, folder: &Path) {
+        let is_top = folder == self.root;
+        if is_top {
+            self.has_root = false;
         }
         if let Some(watcher) = &mut self.watcher
             && (is_top || !cfg!(target_os = "macos"))
@@ -239,6 +261,33 @@ impl Watching {
             // It fails when the watch went with its folder.
             let _ = watcher.unwatch(folder);
         }
+    }
+
+    /// Stops watching `folders`, the whole tree, since its path leads to another place now. They're
+    /// still known, so that `add` can tell the folders there from them.
+    fn let_go<'a>(&mut self, folders: impl Iterator<Item = &'a PathBuf>) {
+        folders.for_each(|folder| self.unwatch(folder));
+        self.full = false;
+        self.unwatched = Failing::new();
+    }
+
+    /// Whether the top folder's path leads to another folder than when it was last listed, or to none.
+    /// When that can't be told, as on a drive that doesn't answer, it's the same one.
+    fn is_root_other(&self) -> bool {
+        let Some(now) = Id::of(&self.root) else {
+            let is_gone = |e: io::Error| {
+                matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                )
+            };
+            return std::fs::metadata(&self.root).is_err_and(is_gone);
+        };
+        // Some file systems number a folder anew once the system has forgotten it. It never forgets one
+        // that's watched, but a network drive may still do so.
+        let keeps_number = self.has_root && !self.network;
+        (self.ids.get(&self.root))
+            .is_none_or(|old| old.drive != now.drive || keeps_number && *old != now)
     }
 }
 
@@ -483,11 +532,13 @@ struct Follower<'a> {
     dirty: BTreeSet<PathBuf>,
     /// The folders that can't be read, and why, as sent.
     unread: Failing,
+    /// When to look again whether the top folder's path leads to the same folder.
+    check_at: Instant,
     files: Files,
     /// The photos whose sort times have been sent, by their keys.
     timed: HashSet<PathBuf>,
-    /// The window knows that not every change can be seen.
-    said: bool,
+    /// What the window was last told about changes that can't be seen.
+    said: Option<Unwatched>,
 }
 
 impl<'a> Follower<'a> {
@@ -503,9 +554,10 @@ impl<'a> Follower<'a> {
             again: HashSet::new(),
             dirty: BTreeSet::new(),
             unread: Failing::new(),
+            check_at: Instant::now() + CHECK,
             files: Files::default(),
             timed: HashSet::new(),
-            said: false,
+            said: None,
         }
     }
 
@@ -547,9 +599,13 @@ impl<'a> Follower<'a> {
         let mut gather = GATHER;
         loop {
             // With no file to look at again, nothing needs doing until something happens, or until
-            // it's time to try the folders that can't be read or watched.
+            // it's time to try the folders that can't be read or watched, or to check the top folder.
             if self.files.held.is_empty() {
-                let due = [self.unread.due(), self.watching.unwatched.due()];
+                let due = [
+                    self.unread.due(),
+                    self.watching.unwatched.due(),
+                    self.check_due(),
+                ];
                 match next(heard, due.into_iter().flatten().min(), &mut gather) {
                     Ok(message) => {
                         if !self.hear(message) {
@@ -597,6 +653,7 @@ impl<'a> Follower<'a> {
 
     /// Looks at what was heard of, and sends what changed. Returns false when the scan was cancelled.
     fn pass(&mut self) -> bool {
+        self.check_root();
         self.sort_seen();
         for (path, file) in &mut self.files.held {
             file.look(path);
@@ -657,6 +714,27 @@ impl<'a> Follower<'a> {
         (nothing_new || self.send_times() && self.out.send(Update::Changed(read_again, changes)))
             && self.files.send(self.out)
             && self.say_unwatched()
+    }
+
+    /// When to check the top folder. None while it can't be read, since it's tried again then anyway.
+    fn check_due(&self) -> Option<Instant> {
+        (!self.unread.folders.contains_key(self.root)).then_some(self.check_at)
+    }
+
+    /// Looks, when it's time, whether the top folder's path still leads to the same folder, and has the
+    /// whole tree read again when it doesn't. The system doesn't say when a drive is mounted over the
+    /// folder, or when a folder above it is renamed.
+    fn check_root(&mut self) {
+        if self.check_due().is_none_or(|at| at > Instant::now()) {
+            return;
+        }
+        let began = Instant::now();
+        let is_other = self.watching.is_root_other();
+        self.check_at = Instant::now() + CHECK.max(4 * began.elapsed());
+        if is_other {
+            self.watching.let_go(self.folders.keys());
+            self.dirty.extend(self.folders.keys().cloned());
+        }
     }
 
     /// Finds what changed in the folders where it wasn't heard: all of them when the system lost
@@ -887,14 +965,15 @@ impl<'a> Follower<'a> {
         send_times(&photos, self.out)
     }
 
-    /// Says, once, that not every change can be seen.
+    /// Says that not every change can be seen, once for each reason to say so.
     fn say_unwatched(&mut self) -> bool {
-        let failed = self.watching.failed.clone().map(Unwatched::Failed);
-        let network = self.watching.network;
-        let Some(why) = failed.or(network.then_some(Unwatched::Network)) else {
+        let network = self.watching.network.then_some(Unwatched::Network);
+        let why = self.watching.failed.clone().or(network);
+        if why == self.said {
             return true;
-        };
-        std::mem::replace(&mut self.said, true) || self.out.send(Update::Unwatched(why))
+        }
+        self.said.clone_from(&why);
+        why.is_none_or(|why| self.out.send(Update::Unwatched(why)))
     }
 }
 
@@ -1225,7 +1304,7 @@ mod tests {
     fn unwatched(root: &Path, test: impl FnOnce(&mut Follower, &Receiver<Update>)) {
         let (tx, sent) = mpsc::channel();
         let out = Out::new(tx, || {}, Arc::new(AtomicBool::new(false)));
-        let failed = Some("no more".to_owned());
+        let failed = Some(Unwatched::GaveUp("no more".to_owned()));
         let watching = Watching::with(root.to_path_buf(), None, failed);
         let mut follower = Follower::new(root, &out, watching);
         assert!(follower.scan());
@@ -1237,7 +1316,7 @@ mod tests {
         let tmp = shoot(&["a.jpg", "sub/b.jpg"]);
         let root = tmp.path();
         unwatched(root, |follower, sent| {
-            let said = |update: &Update| matches!(update, Update::Unwatched(Unwatched::Failed(why)) if why == "no more");
+            let said = |update: &Update| matches!(update, Update::Unwatched(Unwatched::GaveUp(why)) if why == "no more");
             assert_eq!(sent.try_iter().filter(said).count(), 1);
             // Cerno moves a photo to a new folder, and writes its sidecar there.
             fs::create_dir(root.join("sub/picks")).unwrap();
@@ -1392,7 +1471,7 @@ mod tests {
         let mut watching = Watching::new(root, send);
         let why = Refusing::put_in(&mut watching, root);
         watching.add(root);
-        let said = watching.failed.clone();
+        assert!(matches!(watching.failed, Some(Unwatched::Failed(_))));
         assert!(watching.unwatched.due().is_some());
         *why.lock().unwrap() = Some(|| notify::ErrorKind::MaxFilesWatch);
         watching.unwatched.at = Instant::now();
@@ -1403,7 +1482,96 @@ mod tests {
         // The watches of a tree that's gone are free again.
         watching.remove(root);
         assert!(watching.watch(root));
-        assert_eq!(watching.failed, said, "the first reason stays");
+        assert!(matches!(watching.failed, Some(Unwatched::GaveUp(_))));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_limit_reached_after_another_failure_is_said_too() {
+        let tmp = shoot(&["a.jpg", "sub/b.jpg"]);
+        let root = tmp.path();
+        let (mut scan, why) = watch_refusing(root, &root.join("sub"));
+        assert!(matches!(scan.take_unwatched(), Some(Unwatched::Failed(_))));
+        *why.lock().unwrap() = Some(|| notify::ErrorKind::MaxFilesWatch);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let said = loop {
+            assert!(Instant::now() < deadline, "the limit was never said");
+            scan.poll();
+            if let Some(said) = scan.take_unwatched() {
+                break said;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        let limit = "the system's limit on watched folders is reached".to_owned();
+        assert_eq!(said, Unwatched::GaveUp(limit));
+    }
+
+    #[test]
+    fn another_folder_in_place_of_the_open_one_shows_by_itself() {
+        // What happens is above the open folder, where the system says nothing of it, as when a drive
+        // is mounted over the open one.
+        let tmp = shoot(&["a/open/same.jpg", "a/open/old.jpg", "a/open/sub/c.jpg"]);
+        for file in ["same.jpg", "new.jpg", "sub/d.jpg", "more/e.jpg"] {
+            add(&tmp.path().join("b/open"), file);
+        }
+        let root = tmp.path().join("a/open");
+        let mut scan = watch(&root);
+        let_late_news_pass(&mut scan);
+        fs::rename(tmp.path().join("a"), tmp.path().join("z")).unwrap();
+        fs::rename(tmp.path().join("b"), tmp.path().join("a")).unwrap();
+        assert!(change(&mut scan, "same").files);
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 4);
+        let all = ["more/e Jpg", "new Jpg", "same Jpg", "sub/d Jpg"];
+        let mut shown = photos(scan.scanned(), &root);
+        shown.sort();
+        assert_eq!(shown, all);
+        // The one there now is watched.
+        add(&root, "later.jpg");
+        add(&root, "sub/later.jpg");
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 6);
+    }
+
+    #[test]
+    fn a_folder_that_only_has_another_number_is_the_same_one_where_numbers_dont_last() {
+        let tmp = shoot(&["a.jpg"]);
+        let root = tmp.path();
+        let (send, _heard) = mpsc::channel();
+        let mut watching = Watching::new(root, send);
+        watching.add(root);
+        // Whatever this computer's temp folder is on.
+        watching.network = false;
+        assert!(!watching.is_root_other());
+        // Another folder on the same drive.
+        fs::create_dir(root.join("other")).unwrap();
+        let other = Id::of(&root.join("other")).unwrap();
+        watching.ids.insert(root.to_path_buf(), other);
+        assert!(watching.is_root_other());
+        watching.network = true;
+        assert!(!watching.is_root_other());
+        watching.network = false;
+        watching.unwatch(root);
+        assert!(!watching.is_root_other());
+        // Another drive.
+        let mut elsewhere = other;
+        elsewhere.drive += 1;
+        watching.ids.insert(root.to_path_buf(), elsewhere);
+        assert!(watching.is_root_other());
+    }
+
+    #[test]
+    fn an_open_folder_is_gone_while_one_above_it_has_another_name() {
+        let tmp = shoot(&["a/open/a.jpg", "a/open/sub/b.jpg"]);
+        let root = tmp.path().join("a/open");
+        let mut scan = watch(&root);
+        let_late_news_pass(&mut scan);
+        fs::rename(tmp.path().join("a"), tmp.path().join("z")).unwrap();
+        let gone = |s: &Scanned| s.tree().unwrap().error().map(io::Error::kind);
+        until(&mut scan, |s| gone(s) == Some(io::ErrorKind::NotFound));
+        assert_eq!(scan.scanned().tree().unwrap().total_photos(), 0);
+        fs::rename(tmp.path().join("z"), tmp.path().join("a")).unwrap();
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 2);
+        add(&root, "sub/later.jpg");
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 3);
     }
 
     #[test]
