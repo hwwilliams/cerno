@@ -441,12 +441,19 @@ pub(crate) mod tests {
             let old = SystemTime::now() - Duration::from_secs(3600);
             for n in 0..KEEP as u64 {
                 let at = zone::now().datetime() - jiff::SignedDuration::from_hours(1);
-                let path = write_report(&crashes, at, "old").unwrap();
+                let path = write_report(&crashes, at, &format!("old {n}")).unwrap();
                 let file = fs::File::options().write(true).open(&path).unwrap();
                 file.set_modified(old + Duration::from_secs(n)).unwrap();
             }
             reports_in(&folder).install();
+            let oldest = reports(&crashes).unwrap().remove(0);
             timed("loader", || panic!("new"));
+            // Deleting it is the last step of the thread that writes the report. On a busy machine, that
+            // can come after `WAIT`, and this process has to live until then.
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while oldest.exists() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
@@ -459,7 +466,8 @@ pub(crate) mod tests {
         let texts = read_all(&reports(&tmp.path().join("crashes")).unwrap());
         assert_eq!(texts.len(), KEEP);
         assert!(texts[KEEP - 1].contains("\nError: new\n"));
-        assert_eq!(texts.iter().filter(|text| *text == "old").count(), KEEP - 1);
+        let old: Vec<String> = (1..KEEP).map(|n| format!("old {n}")).collect();
+        assert_eq!(texts[..KEEP - 1], old);
     }
 
     /// A log whose `flush` panics, so the thread that writes a report panics too.
