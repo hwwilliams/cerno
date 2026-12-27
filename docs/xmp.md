@@ -14,6 +14,8 @@ A RAF and a JPEG with the same base name count as one photo (D-01), and they sha
 
 A photo with only a RAF or only a JPEG gets a sidecar with the same naming. When two sidecars differ only in the letter case of `.xmp`, such as `a.XMP` and `a.xmp`, the first in byte order is the photo's sidecar, as with two JPEGs (D-72). Cerno reads and writes only that one. A duplicate (D-72) has no sidecar of its own, so it can't be marked, turned or cropped, or have a border (D-86). A view-only file, such as a GIF, has none either (D-180).
 
+When TIFF, PNG and WebP files can be marked, the sidecar of each has its whole file name, such as `2026-12-20_0001.tif.xmp` (D-193).
+
 ## What it holds
 
 A photo has at most one mark: delete, or one move target. It can also have stars, a crop, a border and a turn. If another app adds `xmp:Rating -1` to a sidecar that holds a move mark, Cerno shows the move mark (D-87).

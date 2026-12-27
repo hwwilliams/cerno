@@ -145,7 +145,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-125 | When Cerno can't read `settings.toml`, the Settings dialog shows the settings Cerno is using now. Saving writes those, with the changes made in the dialog. A typo made in the file while Cerno runs then never loses the move targets. The file that couldn't be read is still copied first (D-114). |
 | D-126 | Cerno can show its text in languages other than English, so photographers who don't read English well can use it. The first version makes all the text translatable and ships one more language. Each further language is added on its own. An agent drafts a translation, and someone who speaks the language checks it before it ships. |
 | D-127 | The filter (D-37) stays on when another folder is picked. Picking a filter keeps the current photo when the filter shows it, and otherwise starts at the first photo shown. Undo goes back to its photo even when the filter hides it. That photo then stays in view until the filter or the folder changes. |
-| D-128 | A photo moves with all of its files or not at all. It stays where it is and keeps its mark when the target folder has a file with its base name, or when one of its files is a link or is locked in the macOS Finder. The same goes for a photo whose files or mark changed after the plan was made. |
+| D-128 | A photo moves with all of its files or not at all. It stays where it is and keeps its mark when the target folder has a file that would pair with it or be its sidecar, or when one of its files is a link or is locked in the macOS Finder. The same goes for a photo whose files or mark changed after the plan was made. |
 | D-129 | A move target that starts with `./` is inside the folder each photo is in, and Cerno makes it when it isn't there. For a full path or one that starts with `~/`, Cerno makes only the last folder in it. When a disk isn't connected, a move to it then fails, and nothing is written to the place where the disk would be. On Linux, that also holds for a disk in `/etc/fstab`, whose empty folder stays when the disk goes. |
 | D-130 | A deleted photo goes to the trash of the disk it's on, where the system's own trash shows it and can restore it. When that disk has no trash and Cerno can't make one there, the photo stays where it is and Cerno says why. A trash that other users can look into is closed to them first, so a photo from a private folder stays private. When that can't be done and the trash is on another disk than the photo, the photo stays where it is too. So does one whose trash is on a disk that isn't connected. Its files go to the trash together or not at all, like those of a move (D-128). |
 | D-131 | A burst or bracket (D-99) carries on past an edited copy of a frame. A copy is a photo named after the frame before it, with more after the name, such as "DSCF0002-edit". It has the frame's number, or none. When both have the camera's count of its photos (D-99), the counts are the same too. Settings has a "Show edited copies as part of a burst" switch under Viewing, off by default. With it off, the copy has no line and isn't counted. With it on, the copy has the line and counts as one of the photos (user, 2026-12-22). |
@@ -206,6 +206,10 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-189 | The Show section filters by stars on top of marks (user, 2026-12-26). A row of five stars sits under the list of marks. A click on the third one shows the photos with three stars or more, out of those that the chosen mark shows. Another click on it turns the stars filter off. |
 | D-190 | With photos selected, a mark or a rating goes to each of them and to no other photo (user, 2026-12-26). The current photo changes only when it's selected too. In full view, a mark or a rating goes only to the photo shown, because the selection can't be seen there. In side by side, it goes only to the active side's photo. One undo takes back the change to all of them. |
 | D-191 | Settings has a checkbox for each action that can go on to the next photo: a mark, a rating, saving a crop and saving a border (user, 2026-12-26). Only the one for a mark is ticked by default (D-18). Saving a crop or a border closes its mode first. When the box is ticked and the action gave the selected photos a mark, stars or a border, Cerno goes to the photo after the last of them and selects none. With the box off, it stays on the current photo and keeps the selection. Clearing or removing something does the same, whatever is ticked. |
+| D-192 | A photo is at most one raw file and one camera picture with the same base name (user, 2026-12-27). Today, these are a RAF and a JPEG (D-01). As later formats are added, a HEIF counts as a camera picture, and another camera's raw file or a DNG counts as a raw file. A JPEG pairs before a HEIF, and the camera's own raw file pairs before a DNG. The file left over is a duplicate, as a second JPEG is (D-72, D-86). |
+| D-193 | Once Cerno can mark TIFF, PNG and WebP files, each is a photo of its own, even when a RAF or a JPEG has its base name (user, 2026-12-27). Such a file is often an edited copy, so a mark on the photo leaves it alone. Its sidecar has the whole file name, such as `DSCF1234.tif.xmp`, because `DSCF1234.xmp` belongs to the photo. The sidecar has that name even when no other photo has the base name, so the marks stay with the file if one is added later. |
+| D-194 | The picture of a photo is converted to sRGB as it loads, when its JPEG says that it has other colors, such as Display P3 or Adobe RGB (user, 2026-12-27). The preview of a RAF counts too. Thumbnails aren't converted for now, until the user has seen whether the difference shows. |
+| D-195 | Apply marks moves and deletes only a photo's own files. The plan counts and names the other files named after the photo that Cerno doesn't show, because they stay behind (user, 2026-12-27). One example is the video of an iPhone's Live Photo. |
 
 ## Scope
 
@@ -237,14 +241,16 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Next | Marks and ratings for all the selected photos at once (D-190) |
 | Next | Choose which actions go on to the next photo (D-191) |
 | Next | Star ratings, with a filter (D-187 to D-189) |
+| Next | Show a photo with a wider color space in the right colors (D-194) |
+| Next | Name the files that Apply marks leaves behind (D-195) |
 | Later | Color labels |
 | Later | Collage: combine the selected photos into one image |
 | Later | Border text beside the photo, in a wide left or right border |
 | Later | Refine the border text layouts |
 | Later | Export in Adobe RGB or Display P3 (D-51) |
 | Later | Windows support, with an installer |
-| Later | Photos in more formats: HEIF, other cameras' raw files, DNG and TIFF |
-| Later | Mark and export PNG and WebP files |
+| Later | Photos in more formats: HEIF, other cameras' raw files, DNG and TIFF (D-192, D-193) |
+| Later | Mark and export PNG and WebP files (D-193) |
 | Later | Play animated GIFs |
 | Later | Show the focus point, and zoom to it (D-98) |
 | Later | Group bursts and brackets in the strip and grid (D-99, D-131) |

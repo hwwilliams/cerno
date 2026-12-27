@@ -8,6 +8,7 @@ Draft. The key map and layouts get tested in a clickable mockup before any code 
 - **Where you are:** the current photo has a blue outline, and selected photos have a white one. A photo that is both has the blue outline with a white edge around it. A thin dark gap keeps the outline apart from the photo. The current folder and filter have a blue bar on their left edge (D-119).
 - **Contrast:** text has at least 4.5 to 1, and the outlines of text boxes and menus have at least 3 to 1 (D-120).
 - **Type:** Atkinson Hyperlegible, in regular and bold (D-110). Its digits differ in width, so the photo's place in the view and each note about the photo in the status bar have a fixed slot. They stay put while stepping. A note too long for the window is cut short, so the mark counts always show. Border text keeps its own typeface, Instrument Sans.
+- **The photo's own colors:** a JPEG or RAF photo in a wider color space than sRGB, such as an iPhone's, is converted to sRGB. Its thumbnail isn't, so the two can differ a little (D-194).
 - **Nothing covers the photo while you edit or compare** (D-113). The crop bar and the border bar take the place of the strip. Side by side captions sit under the pictures.
 
 ## Views
@@ -406,6 +407,7 @@ A dialog fades in over 0.1 seconds (#348). It takes keys and clicks from the sta
 Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The plan groups photos by action: "Move to the trash", then one group per move target. Each group shows its photo and file counts and a thumbnail of every photo in it.
 
 - The plan covers the photos in view, which includes subfolders. A checkbox adds the marks in other folders. When the plan spans more than one folder, or holds photos that aren't in view, each group names its folder (D-21).
+- Files named after a marked photo that Cerno doesn't show stay where they are (D-195). Their name is the photo's base name or one of its file names, followed by another extension. Examples are a Live Photo's `IMG_1234.MOV` and darktable's `DSCF1234.RAF.xmp`. A line in the group counts them and names the first ones, and hovering over it names them all.
 - Unticking a group leaves the whole group out. Clicking a thumbnail leaves that one photo out (D-27).
 - Right-clicking a thumbnail opens the photo's menu over the plan (D-102). The plan stays as it is, and Enter and Esc act only on the menu until it closes.
 - When the filter is on, the plan covers only the photos shown (D-38). A line at the top says so and names the filter. The checkbox still adds every mark in other folders.
