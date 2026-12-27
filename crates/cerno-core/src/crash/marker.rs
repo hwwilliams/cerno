@@ -186,7 +186,7 @@ mod tests {
     use std::thread;
     use std::time::SystemTime;
 
-    use crate::crash::hook::tests::{child_folder, run_child};
+    use crate::crash::hook::tests::{LONG, child_folder, run_child};
     use crate::crash::{Reports, reports};
     use crate::log_file::Homes;
     use crate::system_info::{Details, Latest};
@@ -342,7 +342,7 @@ mod tests {
                 system: Latest::new(Details::gather(None, None)),
                 marker: Some(marker.clone()),
             }
-            .install();
+            .install_waiting(LONG);
             let loader = thread::Builder::new().name("loader".into());
             let ended = loader.spawn(|| panic!("on a loader")).unwrap().join();
             assert!(ended.is_err());
