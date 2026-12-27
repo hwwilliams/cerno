@@ -300,7 +300,7 @@ impl Sidecars {
     /// camera did when the sidecar can't be read.
     fn turns_text(&self) -> String {
         if self.reading {
-            return " Still checking for saved turns.".to_owned();
+            return " Still checking the sidecars.".to_owned();
         }
         match self.unreadable {
             0 => String::new(),
@@ -1481,7 +1481,7 @@ mod tests {
         assert_eq!(summary(&shoot, false, true), " Still counting the borders.");
         assert_eq!(
             summary(&shoot, false, false),
-            " Still checking for saved turns."
+            " Still checking the sidecars."
         );
     }
 
