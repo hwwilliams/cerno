@@ -10,6 +10,7 @@ mod changes;
 pub mod clear_dialog;
 pub mod clipboard;
 pub mod clipped;
+pub mod compare;
 pub mod copy_image;
 pub mod crash_warning;
 pub mod crop;
