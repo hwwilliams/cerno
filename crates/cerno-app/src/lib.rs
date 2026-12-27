@@ -57,6 +57,9 @@ pub mod tools;
 pub mod update;
 pub mod update_dialog;
 pub mod updated;
+#[cfg(test)]
+#[path = "../tests/waits/mod.rs"]
+mod waits;
 pub mod window_fit;
 pub mod zoom;
 mod zoom_level;

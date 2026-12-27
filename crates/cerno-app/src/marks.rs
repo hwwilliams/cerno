@@ -1529,12 +1529,10 @@ pub(crate) mod tests {
 
     /// Polls until every row's mark has been read.
     fn settle(marks: &mut Marks, rows: &[Row], expect: usize) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while rows.iter().filter(|r| marks.get(&r.key).is_some()).count() < expect {
-            assert!(Instant::now() < deadline, "the marks never came");
-            thread::sleep(Duration::from_millis(1));
+        crate::waits::until_true("the marks", || {
             marks.poll();
-        }
+            rows.iter().filter(|r| marks.get(&r.key).is_some()).count() >= expect
+        });
     }
 
     #[test]
@@ -1584,7 +1582,7 @@ pub(crate) mod tests {
             marks.set(row, Some(Mark::Delete));
         }
         let written = marks.when_written();
-        written.recv_timeout(Duration::from_secs(10)).unwrap();
+        written.recv_timeout(crate::waits::PATIENCE).unwrap();
         for row in &rows {
             assert_eq!(
                 cerno_core::read_mark(&row.photo).unwrap(),
@@ -1595,7 +1593,7 @@ pub(crate) mod tests {
         marks.set(&rows[0], None);
         let written = marks.when_written();
         drop(marks);
-        let _ = written.recv_timeout(Duration::from_secs(10));
+        let _ = written.recv_timeout(crate::waits::PATIENCE);
         assert_eq!(cerno_core::read_mark(&rows[0].photo).unwrap(), None);
     }
 
@@ -1608,7 +1606,7 @@ pub(crate) mod tests {
         marks.set(&rows[0], Some(Mark::Delete));
         marks.set(&rows[1], Some(Mark::Delete));
         let written = marks.when_written();
-        written.recv_timeout(Duration::from_secs(10)).unwrap();
+        written.recv_timeout(crate::waits::PATIENCE).unwrap();
         let sidecar = rows[1].key.with_extension("xmp");
         for file in [&rows[1].key, &sidecar] {
             std::fs::remove_file(file).unwrap();
@@ -1618,7 +1616,7 @@ pub(crate) mod tests {
         assert_eq!(undo(&mut marks).unwrap().key, rows[0].key);
         assert!(undo(&mut marks).is_none());
         let written = marks.when_written();
-        written.recv_timeout(Duration::from_secs(10)).unwrap();
+        written.recv_timeout(crate::waits::PATIENCE).unwrap();
         assert!(marks.poll().is_empty());
         assert!(!sidecar.exists());
 
@@ -1773,14 +1771,12 @@ pub(crate) mod tests {
 
     /// Polls until `count` crops have been written or have failed. Gives those written, and the failures.
     fn settle_crops(marks: &mut Marks, count: usize) -> (Vec<Option<Crop>>, Vec<String>) {
-        let deadline = Instant::now() + Duration::from_secs(10);
         let (mut cropped, mut failed) = (Vec::new(), Vec::new());
-        while cropped.len() + failed.len() < count {
-            assert!(Instant::now() < deadline, "the crops were never written");
-            thread::sleep(Duration::from_millis(1));
+        crate::waits::until_true("the end of the crops' writes", || {
             failed.extend(marks.poll().iter().map(Failed::to_string));
             cropped.extend(marks.take_cropped());
-        }
+            cropped.len() + failed.len() >= count
+        });
         (cropped, failed)
     }
 
@@ -1802,7 +1798,7 @@ pub(crate) mod tests {
         // Undo takes back the mark alone.
         undo(&mut marks);
         let written = marks.when_written();
-        written.recv_timeout(Duration::from_secs(10)).unwrap();
+        written.recv_timeout(crate::waits::PATIENCE).unwrap();
         let fields = read_sidecar(&row.photo).unwrap();
         assert_eq!(fields.mark, None);
         assert_eq!(fields.crop, crops[1].map(SavedCrop::Straight));
@@ -1882,7 +1878,7 @@ pub(crate) mod tests {
     fn written(marks: &mut Marks) -> (Vec<Finished>, Vec<String>) {
         marks
             .when_written()
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(crate::waits::PATIENCE)
             .unwrap();
         let failed = marks.poll().iter().map(Failed::to_string).collect();
         (marks.take_finished(), failed)
@@ -2231,7 +2227,7 @@ pub(crate) mod tests {
         marks.set(&row, None);
         marks
             .when_written()
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(crate::waits::PATIENCE)
             .unwrap();
         assert!(holds(&row, None));
         // Writing the mark back by itself would put the rating in another place.
@@ -2649,7 +2645,7 @@ pub(crate) mod tests {
         assert_eq!(marks.to_undo(), Some(ToUndo::Clearing));
         marks
             .when_written()
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(crate::waits::PATIENCE)
             .unwrap();
         assert!(marks.poll().is_empty());
         assert!(all.iter().all(|row| holds(row, None)));
@@ -2702,7 +2698,7 @@ pub(crate) mod tests {
         let written = |marks: &mut Marks| {
             marks
                 .when_written()
-                .recv_timeout(Duration::from_secs(10))
+                .recv_timeout(crate::waits::PATIENCE)
                 .unwrap();
             let failures = marks.poll();
             failures.iter().map(ToString::to_string).collect::<Vec<_>>()
@@ -2739,15 +2735,14 @@ pub(crate) mod tests {
         marks.turn(&rows[0], Turn::Right);
         marks.turn(&rows[1], Turn::Right);
         assert!(rows.iter().all(|row| marks.is_turning(&row.key)));
-        let deadline = Instant::now() + Duration::from_secs(10);
         let (mut turned, mut failed) = (0, 0);
-        while turned + failed < 3 {
-            assert!(Instant::now() < deadline, "the turns never ended");
+        crate::waits::until_true("the end of the turns", || {
             failed += marks.poll().len();
             turned += marks.take_turned().len();
             assert_eq!(marks.is_turning(&rows[0].key), turned < 2);
             assert_eq!(marks.is_turning(&rows[1].key), failed < 1);
-        }
+            turned + failed >= 3
+        });
         assert_eq!((turned, failed), (2, 1));
     }
 
@@ -2766,13 +2761,12 @@ pub(crate) mod tests {
         assert_eq!(undo(&mut marks).unwrap().name, "a");
         assert!(undo(&mut marks).is_none());
         marks.set(&rows[0], Some(Mark::Move("./picks".into())));
-        let deadline = Instant::now() + Duration::from_secs(10);
         let mut turned = Vec::new();
-        while turned.len() < 2 {
-            assert!(Instant::now() < deadline, "the turns were never written");
+        crate::waits::until_true("the turns' writes", || {
             assert!(marks.poll().is_empty());
             turned.extend(marks.take_turned());
-        }
+            turned.len() >= 2
+        });
         assert_eq!(turned, [rows[0].key.clone(), rows[0].key.clone()]);
         // Closing the window finishes the writes.
         drop(marks);
@@ -3053,13 +3047,11 @@ pub(crate) mod tests {
 
     /// Polls until `count` writes have failed.
     fn failures(marks: &mut Marks, count: usize) -> Vec<Failed> {
-        let deadline = Instant::now() + Duration::from_secs(10);
         let mut failed = Vec::new();
-        while failed.len() < count {
-            assert!(Instant::now() < deadline, "the writes never failed");
-            thread::sleep(Duration::from_millis(1));
+        crate::waits::until_true("the failed writes", || {
             failed.extend(marks.poll());
-        }
+            failed.len() >= count
+        });
         failed
     }
 
@@ -3139,7 +3131,7 @@ pub(crate) mod tests {
         let mut marks = Marks::new(&ctx);
         marks.set(&rows[0], Some(Mark::Delete));
         // Once it's written. The frames then leave egui ready to ask for another.
-        wakes.recv_timeout(Duration::from_secs(10)).unwrap();
+        wakes.recv_timeout(crate::waits::PATIENCE).unwrap();
         for _ in 0..3 {
             ctx.run_ui(Default::default(), |_| {})
                 .textures_delta
@@ -3151,7 +3143,7 @@ pub(crate) mod tests {
         write_mark(&rows[0].photo, None).unwrap();
         marks.clear();
         marks.want(&rows);
-        wakes.recv_timeout(Duration::from_secs(10)).unwrap();
+        wakes.recv_timeout(crate::waits::PATIENCE).unwrap();
         marks.poll();
         assert_eq!(marks.get(&rows[0].key), None);
     }
@@ -3420,7 +3412,6 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a", "b"]);
         let mut marks = Marks::new(&egui::Context::default());
-        let deadline = Instant::now() + Duration::from_secs(20);
         // The worker is often quicker than this thread, so it takes a few tries.
         for _ in 0..200 {
             marks.want(&rows);
@@ -3429,11 +3420,10 @@ pub(crate) mod tests {
                 .contains_key(rows[0].key.as_os_str())
             {}
             marks.forget(&keys(&rows[1..]));
-            while !marks.is_known(&rows[0].key) {
-                assert!(Instant::now() < deadline, "its mark never came");
-                thread::sleep(Duration::from_millis(1));
+            crate::waits::until_true("its mark", || {
                 marks.poll();
-            }
+                marks.is_known(&rows[0].key)
+            });
             marks.clear();
         }
     }

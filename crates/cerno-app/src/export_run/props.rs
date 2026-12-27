@@ -8,8 +8,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use cerno_core::{ExportFolder, Folder, Mark, Scan, Settings, scan_tree, write_mark};
 use proptest::prelude::*;
@@ -201,14 +199,12 @@ fn make(case: &Case, root: &Path) {
 /// Reads every row's details, as the window does in the background, until each one's date is known.
 fn read_dates(details: &mut Details, rows: &[Row]) {
     details.want_all(rows.iter().map(|row| (row.key.as_path(), &row.photo)));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !rows.iter().all(|row| details.is_done(&row.key)) {
-        assert!(Instant::now() < deadline, "the dates never came");
+    crate::waits::until_true("the dates", || {
         // As each frame does.
-        details.want(std::iter::empty());
-        thread::sleep(Duration::from_millis(1));
         details.poll();
-    }
+        details.want(std::iter::empty());
+        rows.iter().all(|row| details.is_done(&row.key))
+    });
 }
 
 /// The lower-case base name of `file` in its folder with links followed, as the next scan pairs it on
@@ -381,6 +377,8 @@ proptest! {
     #![proptest_config(ProptestConfig {
         cases: 128,
         max_shrink_iters: 512,
+        // In milliseconds. A case that waits in vain takes a minute, so shrinking could go on for hours.
+        max_shrink_time: 300_000,
         ..ProptestConfig::default()
     })]
 

@@ -349,7 +349,6 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Queue> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::time::{Duration, Instant};
 
     use super::*;
 
@@ -409,19 +408,13 @@ pub(crate) mod tests {
 
     /// Asks for `photos` and polls until none is loading.
     fn load(thumbs: &mut Thumbs, photos: &[&Photo]) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
+        crate::waits::until_true("the thumbnails", || {
             thumbs.poll();
             thumbs.want(photos.iter().map(|p| (key(p), *p)));
-            if photos
+            photos
                 .iter()
                 .all(|p| !matches!(thumbs.get(key(p)), Thumb::Loading))
-            {
-                return;
-            }
-            assert!(Instant::now() < deadline, "the thumbnails never came");
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        });
     }
 
     #[test]
@@ -607,16 +600,10 @@ pub(crate) mod tests {
         thumbs.renew(key(&p));
         // It's asked for until the new one has come. After that, it comes from the cache.
         for _ in 0..2 {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
+            crate::waits::until_true("the new thumbnail", || {
                 load(&mut thumbs, &[&p]);
-                if let Thumb::Ready(texture) = thumbs.get(key(&p))
-                    && texture.resolution() == [20, 30]
-                {
-                    break;
-                }
-                assert!(Instant::now() < deadline, "the old one still shows");
-            }
+                matches!(thumbs.get(key(&p)), Thumb::Ready(t) if t.resolution() == [20, 30])
+            });
             thumbs.clear();
         }
     }
@@ -636,11 +623,13 @@ pub(crate) mod tests {
         // Another app replaces the file, which is gone for a moment.
         std::fs::remove_file(key(&p)).unwrap();
         thumbs.renew(key(&p));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !matches!(thumbs.get(key(&p)), Thumb::Failed) {
-            assert!(Instant::now() < deadline, "it never failed");
+        crate::waits::until_true("the failed thumbnail", || {
+            if matches!(thumbs.get(key(&p)), Thumb::Failed) {
+                return true;
+            }
             load(&mut thumbs, &[&p]);
-        }
+            false
+        });
         let unmade = lock(&thumbs.shared).generations.is_unmade(key(&p));
         assert!(unmade, "nothing was made from the new file");
         std::fs::write(key(&p), tall).unwrap();
@@ -668,7 +657,7 @@ pub(crate) mod tests {
         let (send, done) = mpsc::channel();
         let (shared, ctx) = (thumbs.shared.clone(), thumbs.ctx.clone());
         let worker = thread::spawn(move || work(&shared, None, &send, &ctx));
-        let made = done.recv_timeout(Duration::from_secs(10)).unwrap();
+        let made = done.recv_timeout(crate::waits::PATIENCE).unwrap();
         assert_eq!(made.key, key(&b));
         let mut queue = lock(&thumbs.shared);
         assert!(
