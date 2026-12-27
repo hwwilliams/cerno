@@ -698,7 +698,10 @@ mod tests {
         let mut replace = order(&mut scan, &shoot, &photos, "./export", "{name}");
         replace.if_exists = IfExists::Replace;
         // After Export was pressed, and before the run lists the folder.
-        #[expect(clippy::disallowed_methods, reason = "the file has to have a later time")]
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the file has to have a later time"
+        )]
         thread::sleep(Duration::from_millis(50));
         fs::write(out.join("d.jpg"), b"new").unwrap();
         let export = |photo: &Photo, how: &Export, what: &MetadataChoices, to: &Path, if_taken| {
