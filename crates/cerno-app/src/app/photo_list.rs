@@ -42,13 +42,13 @@ impl App {
         let in_view = &mut self.in_view;
         // The mouse wheel scrolls the strip sideways, without Shift.
         ui.style_mut().always_scroll_the_only_direction = true;
-        let salt = "strip";
-        start_afresh(ui, salt, self.picks);
+        let area_name = "strip";
+        start_afresh(ui, area_name, self.picks);
         let mut area = egui::ScrollArea::horizontal()
-            .id_salt(salt)
+            .id_salt(area_name)
             .auto_shrink(false);
         if jump && let Some(i) = current {
-            forget_scroll(ui, salt);
+            forget_scroll(ui, area_name);
             let whole = cell.x * rows.len() as f32;
             let offset = centred(i as f32 * cell.x, cell.x, ui.available_width(), whole);
             area = area.horizontal_scroll_offset(offset);
@@ -128,13 +128,13 @@ impl App {
         let selection = &self.selection;
         let in_view = &mut self.in_view;
         let lines = rows.len().div_ceil(columns);
-        let salt = "grid";
-        start_afresh(ui, salt, self.picks);
+        let area_name = "grid";
+        start_afresh(ui, area_name, self.picks);
         let mut area = egui::ScrollArea::vertical()
-            .id_salt(salt)
+            .id_salt(area_name)
             .auto_shrink(false);
         if jump && let Some(i) = current {
-            forget_scroll(ui, salt);
+            forget_scroll(ui, area_name);
             let (top, whole) = ((i / columns) as f32 * cell.y, lines as f32 * cell.y);
             let offset = centred(top, cell.y, ui.available_height(), whole);
             area = area.vertical_scroll_offset(offset);
