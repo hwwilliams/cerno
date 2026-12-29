@@ -535,6 +535,19 @@ mod tests {
             Some(tmp.path().join("cerno"))
         }
 
+        fn take_soon(mailbox: &cerno_core::instance::Mailbox) -> Option<Request> {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if let Some(request) = mailbox.take() {
+                    return Some(request);
+                }
+                if std::time::Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+
         #[test]
         fn the_first_start_listens_and_a_later_one_hands_over_its_path_and_quits() {
             let tmp = tempfile::tempdir().unwrap();
@@ -551,14 +564,17 @@ mod tests {
                     path: Some(path.clone()),
                     new_window: false,
                 };
-                assert!(matches!(begin(&args, runtime(&tmp)), Begin::Quit(0)));
-                assert_eq!(open.mailbox().take(), Some(Request::Open(path)));
+                let folder = runtime(&tmp);
+                let starting = std::thread::spawn(move || begin(&args, folder));
+                let got = take_soon(&open.mailbox());
+                assert!(matches!(starting.join().unwrap(), Begin::Quit(0)));
+                assert_eq!(got, Some(Request::Open(path)));
             }
-            assert!(matches!(
-                begin(&Args::default(), runtime(&tmp)),
-                Begin::Quit(0)
-            ));
-            assert_eq!(open.mailbox().take(), Some(Request::Front));
+            let folder = runtime(&tmp);
+            let starting = std::thread::spawn(move || begin(&Args::default(), folder));
+            let got = take_soon(&open.mailbox());
+            assert!(matches!(starting.join().unwrap(), Begin::Quit(0)));
+            assert_eq!(got, Some(Request::Front));
             // One that isn't there is refused.
             let args = Args {
                 path: Some(tmp.path().join("gone")),
