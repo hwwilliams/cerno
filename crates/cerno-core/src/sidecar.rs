@@ -673,6 +673,7 @@ pub(crate) mod tests {
         Fields {
             mark,
             orientation,
+            unreadable_turn: false,
             crop: crop.map(SavedCrop::Straight),
             border: None,
         }

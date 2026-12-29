@@ -39,6 +39,8 @@ pub struct Fields {
     pub mark: Option<Mark>,
     /// The photo's EXIF orientation, from 1 to 8 (D-105).
     pub orientation: Option<u16>,
+    /// Whether the sidecar holds a `tiff:Orientation` that isn't a number from 1 to 8.
+    pub unreadable_turn: bool,
     pub crop: Option<SavedCrop>,
     pub border: Option<Border>,
 }
@@ -283,9 +285,11 @@ impl Doc {
     }
 
     fn fields(&self) -> Fields {
+        let orientation = self.orientation();
         Fields {
             mark: self.mark(),
-            orientation: self.orientation(),
+            orientation,
+            unreadable_turn: self.get(Field::Orientation).is_some() && orientation.is_none(),
             crop: self.crop(),
             border: self.border(),
         }
@@ -893,6 +897,7 @@ fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> String {
         }
         Change::Orientation(orientation) => {
             after.orientation = orientation;
+            after.unreadable_turn = false;
             orientation_values(doc, orientation)
         }
         Change::Crop(crop) => {
@@ -1565,7 +1570,9 @@ mod tests {
         for bad in ["0", "9", "", "left", "-1"] {
             let xml = wrap(&format!(r#"{ns} tiff:Orientation="{bad}""#), "");
             assert_eq!(orientation(&xml).unwrap(), None, "{bad}");
+            assert!(fields(&xml).unwrap().unreadable_turn, "{bad}");
         }
+        assert!(!fields(BRIDGE).unwrap().unreadable_turn);
     }
 
     #[test]
