@@ -874,22 +874,22 @@ fn cell_height(ui: &egui::Ui, thumb_height: f32) -> f32 {
     CELL_MARGIN + thumb_height + LINE_ABOVE + line + LINE_BELOW
 }
 
-/// Drops what egui keeps about the scroll area with `salt`, so that it stays at the offset it's
-/// given next. Otherwise a scroll that's still on its way carries on, and an offset past the end of
-/// the last frame's content springs back.
-fn forget_scroll(ui: &egui::Ui, salt: &str) {
-    let id = ui.make_persistent_id(egui::IdSalt::new(salt));
+/// Drops what egui keeps about the scroll area with `area_name`, so that it stays at the offset
+/// it's given next. Otherwise a scroll that's still on its way carries on, and an offset past the
+/// end of the last frame's content springs back.
+fn forget_scroll(ui: &egui::Ui, area_name: &str) {
+    let id = ui.make_persistent_id(egui::IdSalt::new(area_name));
     egui::scroll_area::State::default().store(ui.ctx(), id);
 }
 
-/// Drops what egui keeps about the scroll area with `salt` when `count` went up since the area was last
-/// drawn. A new id for each count would do the same, but egui keeps each id until Cerno closes. The
-/// first count has nothing to drop, since a start does that.
-fn start_afresh(ui: &egui::Ui, salt: &str, count: u64) {
-    let id = ui.make_persistent_id(egui::IdSalt::new(salt));
+/// Drops what egui keeps about the scroll area with `area_name` when `count` went up since the area
+/// was last drawn. A new id for each count would do the same, but egui keeps each id until Cerno
+/// closes. The first count has nothing to drop, since a start does that.
+fn start_afresh(ui: &egui::Ui, area_name: &str, count: u64) {
+    let id = ui.make_persistent_id(egui::IdSalt::new(area_name));
     let last = ui.data_mut(|data| std::mem::replace(data.get_temp_mut_or(id, 1), count));
     if last != count {
-        forget_scroll(ui, salt);
+        forget_scroll(ui, area_name);
     }
 }
 
