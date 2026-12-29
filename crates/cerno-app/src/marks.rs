@@ -20,11 +20,11 @@ use std::time::{Duration, Instant, SystemTime};
 use cerno_core::settings::TARGETS;
 use cerno_core::{
     Before, Border, Crop, Fields, Mark, Photo, SavedCrop, Turn, put_back, read_sidecar, turn_photo,
-    write_border, write_crop, write_mark_keeping,
+    write_border, write_crop, write_mark_keeping_unless,
 };
 use eframe::egui;
 
-use crate::list::Row;
+use crate::list::{self, Row};
 
 /// What a mark key marks the current photo for (D-28).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1378,9 +1378,11 @@ impl Writer {
 
     /// Gives what came of it, and the mark the photo has now.
     fn mark(&mut self, write: &Write, mark: Option<&Mark>) -> io::Result<(Written, Reading)> {
-        let before = guarded("edit", || write_mark_keeping(&write.photo, mark))?;
+        let before = guarded("edit", || {
+            write_mark_keeping_unless(&write.photo, mark, list::is_mark)
+        })?;
         let had = before.mark().cloned();
-        if had.as_ref() == mark {
+        if list::is_mark(had.as_ref(), mark) {
             return Ok((Written::Same, Ok(had)));
         }
         self.before.insert(write.number, (write.base(), before));
@@ -1459,7 +1461,7 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Queue> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use cerno_core::write_mark;
+    use cerno_core::{write_mark, write_mark_keeping};
 
     /// One empty JPEG per name under `root`, as rows.
     pub fn rows(root: &Path, names: &[&str]) -> Vec<Row> {
@@ -2337,6 +2339,40 @@ pub(crate) mod tests {
         assert_eq!(written(&mut marks), (vec![], vec![]));
         assert_eq!(sidecars(&[tmp.path()]), was);
         assert_eq!(marks.to_undo(), None);
+    }
+
+    #[test]
+    fn marking_an_unread_group_for_the_same_folder_written_another_way_leaves_it_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        write_mark(&rows[0].photo, move_to("./picks/").as_ref()).unwrap();
+        let sidecar = tmp.path().join("a.xmp");
+        let before = std::fs::read(&sidecar).unwrap();
+        let was_modified = std::fs::metadata(&sidecar).unwrap().modified().unwrap();
+        // Wait so a rewrite would give a different modification time.
+        std::thread::sleep(Duration::from_millis(20));
+
+        let mut marks = Marks::new(&egui::Context::default());
+        let target = move_to("./picks");
+        marks.set_selected(&rows, target.clone(), 0);
+        assert_eq!(
+            written(&mut marks),
+            (
+                vec![Finished {
+                    given: Given::Mark(target.clone()),
+                    photos: 1,
+                    left_out: 0,
+                }],
+                vec![],
+            )
+        );
+        assert_eq!(std::fs::read(&sidecar).unwrap(), before);
+        assert_eq!(
+            std::fs::metadata(&sidecar).unwrap().modified().unwrap(),
+            was_modified
+        );
+        assert_eq!(marks.get(&rows[0].key), move_to("./picks/").as_ref());
+        assert_eq!(marks.to_undo(), Some(ToUndo::Selected(vec![&rows[1]])));
     }
 
     #[test]
