@@ -150,13 +150,23 @@ impl Before {
 
 /// Does what `write_mark` does, and gives what the sidecar held before, for `put_back`.
 pub fn write_mark_keeping(photo: &Photo, mark: Option<&Mark>) -> io::Result<Before> {
+    write_mark_keeping_unless(photo, mark, |had, want| had == want)
+}
+
+/// Does what `write_mark_keeping` does, and leaves the sidecar as it is when `same` says the mark it
+/// holds is the same as `mark`.
+pub fn write_mark_keeping_unless(
+    photo: &Photo,
+    mark: Option<&Mark>,
+    same: impl Fn(Option<&Mark>, Option<&Mark>) -> bool,
+) -> io::Result<Before> {
     let _writing = lock();
     let path = sidecar_for_write(photo).ok();
     let path = path.filter(|path| exists(path).unwrap_or(false));
     let mut before = None;
     write_locked(photo, |old| {
         let had = old.map_or(Ok(None), xmp::mark)?;
-        let new = if had.as_ref() == mark {
+        let new = if same(had.as_ref(), mark) {
             old.map(str::to_owned)
         } else {
             xmp::with_mark(old, mark)?
