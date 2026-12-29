@@ -2348,9 +2348,11 @@ pub(crate) mod tests {
         write_mark(&rows[0].photo, move_to("./picks/").as_ref()).unwrap();
         let sidecar = tmp.path().join("a.xmp");
         let before = std::fs::read(&sidecar).unwrap();
-        let was_modified = std::fs::metadata(&sidecar).unwrap().modified().unwrap();
-        // Wait so a rewrite would give a different modification time.
-        std::thread::sleep(Duration::from_millis(20));
+        let was_modified = SystemTime::UNIX_EPOCH;
+        std::fs::File::open(&sidecar)
+            .unwrap()
+            .set_modified(was_modified)
+            .unwrap();
 
         let mut marks = Marks::new(&egui::Context::default());
         let target = move_to("./picks");
