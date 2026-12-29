@@ -23,6 +23,10 @@ use cerno_core::{Cache, Settings, Trash, settings, state, svg};
 use cerno_update::{Place, Version, first_start_after_update};
 use log::LevelFilter;
 
+#[cfg(test)]
+#[path = "../tests/waits/mod.rs"]
+mod waits;
+
 /// What the command line asks for.
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -536,16 +540,12 @@ mod tests {
         }
 
         fn take_soon(mailbox: &cerno_core::instance::Mailbox) -> Option<Request> {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            loop {
-                if let Some(request) = mailbox.take() {
-                    return Some(request);
-                }
-                if std::time::Instant::now() >= deadline {
-                    return None;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
+            let mut got = None;
+            crate::waits::until_true("the request reaches the mailbox", || {
+                got = mailbox.take();
+                got.is_some()
+            });
+            got
         }
 
         #[test]
