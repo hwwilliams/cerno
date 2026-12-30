@@ -1,7 +1,6 @@
 //! The Export dialog: which photos to export, at what size, where to and under what names (D-44 to
 //! D-52). Export starts the export in the background, and the dialog closes.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::thread;
@@ -434,7 +433,7 @@ impl<'a> Plan<'a> {
             // name longer.
             let longest = |named: &Named| match picked.if_exists {
                 IfExists::Number => file_name(&named.stem, MOST_NUMBERS),
-                _ => name_of(named),
+                _ => named.file_name(),
             };
             if let Some(long) = named
                 .iter()
@@ -491,7 +490,7 @@ impl<'a> Plan<'a> {
         text += &self.sidecars.text(picked);
         if let Some(named) = &self.named {
             let (named, _) = &**named;
-            let first = name_of(&named[0]);
+            let first = named[0].file_name();
             text += &format!(" First file: {}.", first.to_string_lossy());
             let repeated = repeats(named);
             if repeated > 0 {
@@ -545,11 +544,6 @@ impl<'a> Plan<'a> {
             written: window.marks.when_written(),
         })
     }
-}
-
-/// The file name `named` gives.
-fn name_of(named: &Named) -> OsString {
-    file_name(&named.stem, named.number)
 }
 
 /// What a plan's names were given from, apart from the photos.
@@ -1297,7 +1291,7 @@ mod tests {
 
     fn file_names(plan: &Plan) -> Vec<String> {
         let (named, _) = &**plan.named.as_ref().unwrap();
-        let name = |named: &Named| name_of(named).to_string_lossy().into_owned();
+        let name = |named: &Named| named.file_name().to_string_lossy().into_owned();
         named.iter().map(name).collect()
     }
 
@@ -1736,7 +1730,9 @@ mod tests {
         assert_eq!(export.most_bytes, Some(10_000_000));
         assert!(export.from_raf && !export.sharpen);
         assert_eq!(order.if_exists, IfExists::Skip);
-        let files: Vec<_> = order.jobs.iter().map(|job| job.named.file()).collect();
+        let files: Vec<_> = (order.jobs.iter())
+            .map(|job| job.named.folder.join(job.named.file_name()))
+            .collect();
         let export = shoot.root.join("export");
         assert_eq!(
             files,

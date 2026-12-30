@@ -43,7 +43,7 @@ fn applying_marks_logs_each_photo_and_why_one_stayed_and_debug_adds_the_times() 
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
     let logs = home.join("logs");
-    let log = LogFile::start(
+    LogFile::start(
         logs.clone(),
         LevelFilter::Debug,
         Homes::new(&[home.into()]),
@@ -51,7 +51,6 @@ fn applying_marks_logs_each_photo_and_why_one_stayed_and_debug_adds_the_times() 
     )
     .install()
     .unwrap();
-    assert_eq!(log.folder(), logs);
 
     let shoot = home.join("shoot");
     photo(&shoot, "a.jpg", Some(Mark::Delete));

@@ -395,15 +395,15 @@ mod one_window {
 /// starts with `details`. With no home folder to hold it, warnings and errors go to the terminal
 /// instead.
 fn start_log(level: LevelFilter, details: &Latest) -> Option<PathBuf> {
-    let installed = log_file::default_folder().and_then(|folder| {
-        LogFile::start(folder, level, Homes::of_user(), Some(details.clone()))
-            .install()
-            .ok()
+    let folder = log_file::default_folder().filter(|folder| {
+        let (homes, details) = (Homes::of_user(), Some(details.clone()));
+        let log = LogFile::start(folder.clone(), level, homes, details);
+        log.install().is_ok()
     });
-    if installed.is_none() && log::set_logger(&Terminal).is_ok() {
+    if folder.is_none() && log::set_logger(&Terminal).is_ok() {
         log::set_max_level(LevelFilter::Warn);
     }
-    installed.map(|log| log.folder().to_path_buf())
+    folder
 }
 
 /// Reads how the last Cerno ended, makes this one's marker, and writes a report for each panic

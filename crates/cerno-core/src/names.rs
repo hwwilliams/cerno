@@ -104,9 +104,9 @@ pub struct Named {
 }
 
 impl Named {
-    /// The file's path.
-    pub fn file(&self) -> PathBuf {
-        self.folder.join(file_name(&self.stem, self.number))
+    /// The file's name.
+    pub fn file_name(&self) -> OsString {
+        file_name(&self.stem, self.number)
     }
 }
 
@@ -217,7 +217,7 @@ mod tests {
             (shoot.clone(), of("d", date)),
         ];
         let (named, mut names) = name_all(&pattern, photos.into_iter());
-        let files: Vec<_> = named.iter().map(Named::file).collect();
+        let files: Vec<_> = (named.iter().map(|n| n.folder.join(n.file_name()))).collect();
         assert_eq!(
             files,
             [
@@ -243,7 +243,7 @@ mod tests {
             (folder.clone(), of("a_2", None)),
         ];
         let (named, _) = name_all(&pattern, photos.into_iter());
-        let names: Vec<_> = named.iter().map(|n| file_name(&n.stem, n.number)).collect();
+        let names: Vec<_> = named.iter().map(Named::file_name).collect();
         assert_eq!(names, ["A_2.jpg", "a_2_2.jpg", "a_2_2_2.jpg"]);
     }
 

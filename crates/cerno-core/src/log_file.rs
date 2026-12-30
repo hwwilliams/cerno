@@ -69,7 +69,7 @@ pub(crate) fn reports_folder(
 }
 
 /// The name of the log file for `day`, such as `cerno-2027-01-05.log`.
-pub fn file_name(day: Date) -> String {
+pub(crate) fn file_name(day: Date) -> String {
     format!("cerno-{}.log", day.strftime("%Y-%m-%d"))
 }
 
@@ -103,13 +103,13 @@ fn log_files(folder: &Path) -> io::Result<Vec<(Date, PathBuf, u64)>> {
 }
 
 /// The newest log file in `folder`, which a crash report reads from. None when there is none.
-pub fn newest(folder: &Path) -> Option<PathBuf> {
+pub(crate) fn newest(folder: &Path) -> Option<PathBuf> {
     log_files(folder).ok()?.pop().map(|(_, path, _)| path)
 }
 
 /// The last `lines` lines of the file at `path`. Only the end of the file is read, since a log
 /// can be 50 MB long (D-148). A line that isn't UTF-8 has its bad bytes replaced.
-pub fn last_lines(path: &Path, lines: usize) -> io::Result<String> {
+pub(crate) fn last_lines(path: &Path, lines: usize) -> io::Result<String> {
     if lines == 0 {
         return Ok(String::new());
     }
@@ -308,7 +308,6 @@ impl Line {
 /// Cerno's log (D-149): Cerno's lines from `level` up, and other libraries' from `warn` up, or
 /// from `level` when that's higher. Install it once with `install`.
 pub struct LogFile {
-    folder: PathBuf,
     level: LevelFilter,
     send: SyncSender<Message>,
     /// Lines dropped since the writer last said so.
@@ -327,7 +326,7 @@ impl LogFile {
         details: Option<Latest>,
     ) -> LogFile {
         let (send, receive) = mpsc::sync_channel(QUEUE);
-        let writer = Writer::new(folder.clone(), homes, details);
+        let writer = Writer::new(folder, homes, details);
         let dropped = writer.dropped.clone();
         let today = zone::now().date();
         thread::Builder::new()
@@ -335,7 +334,6 @@ impl LogFile {
             .spawn(move || writer.run(receive, today))
             .expect("a thread for the log");
         LogFile {
-            folder,
             level,
             send,
             dropped,
@@ -344,17 +342,11 @@ impl LogFile {
 
     /// Makes this the log that `log::info!` and the rest write to, for as long as Cerno runs.
     /// Fails when another log was installed first.
-    pub fn install(self) -> Result<&'static LogFile, log::SetLoggerError> {
+    pub fn install(self) -> Result<(), log::SetLoggerError> {
         let level = self.level;
-        let log: &'static LogFile = Box::leak(Box::new(self));
-        log::set_logger(log)?;
+        log::set_logger(Box::leak(Box::new(self)))?;
         log::set_max_level(level);
-        Ok(log)
-    }
-
-    /// The folder the files are in.
-    pub fn folder(&self) -> &Path {
-        &self.folder
+        Ok(())
     }
 
     /// The level that the lines of the crate `krate` are kept from. usvg warns of each letter that it
@@ -998,7 +990,6 @@ pub(crate) mod tests {
     fn a_full_queue_drops_lines_and_counts_them() {
         let (send, receive) = mpsc::sync_channel(1);
         let log = LogFile {
-            folder: PathBuf::new(),
             level: LevelFilter::Info,
             send,
             dropped: Arc::new(AtomicU64::new(0)),
