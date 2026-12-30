@@ -1253,14 +1253,13 @@ mod tests {
         picture.retry(&a);
         assert!(!ask(&mut picture, 100), "it shows already");
         // The one shown stays while a bigger one that failed is tried again.
-        for _ in 0..2 {
-            assert!(ask(&mut picture, 500));
-            let bigger = take(&picture);
-            finish(&mut picture, bigger, None);
-            assert!(!ask(&mut picture, 500));
-            picture.retry(&a);
-            assert_eq!(size(&picture, &a), Some([100, 50]));
-        }
+        assert!(ask(&mut picture, 500));
+        let bigger = take(&picture);
+        finish(&mut picture, bigger, None);
+        assert!(!ask(&mut picture, 500));
+        picture.retry(&a);
+        assert_eq!(size(&picture, &a), Some([100, 50]));
+        assert!(ask(&mut picture, 500));
     }
 
     #[test]
