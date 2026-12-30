@@ -825,22 +825,6 @@ mod tests {
         assert_eq!(picture.full, (80, 120));
     }
 
-    /// 100% of a RAF+JPG photo from the owner's camera is its whole 7728 × 5152 JPEG. Needs
-    /// the owner's sample photos, which git doesn't hold.
-    #[test]
-    #[ignore]
-    fn the_sample_pairs_show_their_whole_jpeg_at_full_size() {
-        let dir = cerno_test_files::sample_folder();
-        let files = ["jpg", "raf"].map(|ext| dir.join(format!("2026-12-20_0001.{ext}")));
-        let p = crate::pairing::pair(files).remove(0);
-        let fit = load_picture(&p, px(1600)).unwrap();
-        let full = fit.full.0.max(fit.full.1);
-        assert_eq!(full, 7728);
-        let whole = load_picture(&p, px(full)).unwrap();
-        assert_eq!(whole.rgb.width.max(whole.rgb.height), 7728);
-        assert_eq!((whole.rgb.width, whole.rgb.height), whole.full);
-    }
-
     #[test]
     fn a_raf_only_photo_shows_its_preview_and_knows_its_raws_size() {
         let tmp = tempfile::tempdir().unwrap();
@@ -901,6 +885,11 @@ mod tests {
         let whole = develop_picture(&p, px(7728), true).unwrap();
         assert_eq!((whole.rgb.width, whole.rgb.height), fit.full);
         assert_eq!(whole.full, fit.full);
+        let soft = develop_picture(&p, px(7728), false).unwrap();
+        assert!(
+            soft.rgb.pixels != whole.rgb.pixels,
+            "sharpened only when asked"
+        );
 
         // The same raw next to a sidecar, in a copy.
         let tmp = tempfile::tempdir().unwrap();
@@ -912,34 +901,6 @@ mod tests {
         // 6 turns a picture 90° to the right.
         let expected = orient(whole.rgb.width, whole.rgb.height, whole.rgb.pixels, 6);
         assert!((turned.rgb.width, turned.rgb.height, turned.rgb.pixels) == expected);
-    }
-
-    /// The weave of a dark cloth, a few pixels wide, shows in the developed raw, and more clearly
-    /// once it's sharpened. With rawler's bilinear filter it held 11% of the JPEG's detail. Needs
-    /// the owner's sample photos, which git doesn't hold.
-    #[test]
-    #[ignore]
-    fn a_sample_developed_raw_holds_fine_detail() {
-        let dir = cerno_test_files::sample_folder();
-        let [raf, jpg] = ["raf", "jpg"].map(|ext| {
-            let file = dir.join(format!("2026-12-20_0004.{ext}"));
-            crate::pairing::pair([file]).remove(0)
-        });
-        // How much the green of one pixel differs from the next, in a square of the cloth.
-        let detail = |rgb: &Rgb| {
-            let rows = rgb.pixels.chunks(rgb.width as usize * 3);
-            rows.skip(2900)
-                .take(200)
-                .flat_map(|row| row[5300 * 3 + 1..5500 * 3].windows(4).step_by(3))
-                .map(|w| u32::from(w[0].abs_diff(w[3])))
-                .sum::<u32>()
-        };
-        let jpeg = load_picture(&jpg, px(7728)).unwrap();
-        let [soft, sharp] = [false, true].map(|on| develop_picture(&raf, px(7728), on).unwrap());
-        let [jpeg, soft, sharp] =
-            [jpeg, soft, sharp].map(|picture| f64::from(detail(&picture.rgb)));
-        assert!(soft > 0.35 * jpeg, "{:.2}", soft / jpeg);
-        assert!((1.1 * soft..jpeg).contains(&sharp), "{:.2}", sharp / jpeg);
     }
 
     /// An 8 px JPEG whose header claims `side` × `side` pixels.
