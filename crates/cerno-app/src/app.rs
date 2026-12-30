@@ -384,10 +384,6 @@ impl Drop for Closing {
     }
 }
 
-/// Set by a test to make the next frame panic, as a bug in the window would (D-154).
-#[cfg(test)]
-static PANIC_IN_WINDOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// A folder from a later start or dropped on the window, while something keeps it waiting.
 struct Waiting {
     folder: PathBuf,
@@ -710,10 +706,6 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        #[cfg(test)]
-        if PANIC_IN_WINDOW.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            panic!("set off on purpose in the window by a test");
-        }
         self.take_drops(&ui.ctx().clone());
         // First, so the rows are built once with all that came in, and a picture from before a turn is
         // left out.
