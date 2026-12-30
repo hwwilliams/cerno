@@ -246,10 +246,14 @@ impl Doc {
         (1..=8).contains(&value).then_some(value)
     }
 
+    /// Whether another app has switched the crop off (`crs:HasCrop="False"`).
+    fn crop_is_off(&self) -> bool {
+        self.get(Field::HasCrop).map(str::trim) == Some("False")
+    }
+
     /// The crop. One that another app has switched off counts as none.
     fn crop(&self) -> Option<SavedCrop> {
-        let is_off = self.get(Field::HasCrop).map(str::trim) == Some("False");
-        let is_there = !is_off && self.has_any(&Field::CROP);
+        let is_there = !self.crop_is_off() && self.has_any(&Field::CROP);
         is_there.then(|| self.readable_crop().unwrap_or(SavedCrop::Damaged))
     }
 
@@ -753,6 +757,9 @@ fn with_change(xml: Option<&str>, change: Change) -> io::Result<Option<String>> 
         let why = "another app tilted its crop, and Cerno leaves a tilted crop as it is";
         return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
     }
+    if matches!(change, Change::Crop(None)) && doc.crop_is_off() {
+        return Ok(Some(xml.to_owned()));
+    }
     let created = doc.flag(Field::Created);
     let new = edit(body, &doc, created, change);
     // Nothing else is left only when the file is the one Cerno made, apart from white space. Another
@@ -851,7 +858,7 @@ fn orientation_values(doc: &Doc, orientation: Option<u16>) -> Vec<(Field, Option
 
 /// The fields a crop changes, and what each holds after. None takes the field out.
 fn crop_values(doc: &Doc, crop: Option<Crop>) -> Vec<(Field, Option<String>)> {
-    // Another app may have switched its crop off, and there's nothing to clear then.
+    // There's no crop left to clear, and Cerno didn't add the crs namespace.
     if crop.is_none() && doc.crop().is_none() && !doc.flag(Field::AddedCrs) {
         return Vec::new();
     }
@@ -2169,6 +2176,32 @@ mod tests {
         let cleared = with_mark(Some(&off), None).unwrap().unwrap();
         assert!(!cleared.contains("cerno:Created"), "{cleared}");
         assert_eq!(with_crop(Some(&cleared), None).unwrap(), Some(cleared));
+    }
+
+    #[test]
+    fn clearing_a_switched_off_crop_leaves_it_alone_when_cerno_added_crs() {
+        let ours = with_crop(None, Some(crop([0.1, 0.1, 0.9, 0.9])))
+            .unwrap()
+            .unwrap();
+        assert!(ours.contains("cerno:AddedCrs"), "{ours}");
+        let off = ours.replacen(r#"crs:HasCrop="True""#, r#"crs:HasCrop="False""#, 1);
+        assert_ne!(off, ours);
+        assert_eq!(with_crop(Some(&off), None).unwrap(), Some(off));
+
+        let marked = with_mark(None, Some(&Mark::Delete)).unwrap().unwrap();
+        let both = cropped(&marked, Some(crop([0.1, 0.1, 0.9, 0.9]))).unwrap();
+        let both_off = both.replacen(r#"crs:HasCrop="True""#, r#"crs:HasCrop="False""#, 1);
+        assert_ne!(both_off, both);
+        assert_eq!(with_crop(Some(&both_off), None).unwrap(), Some(both_off));
+
+        let existing = cropped(NO_XMP, Some(crop([0.1, 0.1, 0.9, 0.9]))).unwrap();
+        assert!(existing.contains("cerno:AddedCrs"), "{existing}");
+        let existing_off = existing.replacen(r#"crs:HasCrop="True""#, r#"crs:HasCrop="False""#, 1);
+        assert_ne!(existing_off, existing);
+        assert_eq!(
+            with_crop(Some(&existing_off), None).unwrap(),
+            Some(existing_off)
+        );
     }
 
     #[test]
