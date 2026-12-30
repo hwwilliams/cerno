@@ -18,15 +18,15 @@ fn u_reads_the_marks_that_havent_come_in_yet() {
 }
 
 #[test]
-fn u_says_that_the_unmarked_filter_may_still_let_a_photo_in() {
-    for (filter, text) in [
-        (Filter::All, "No unmarked photo after this one."),
-        (
-            Filter::Unmarked,
-            "No unmarked photo after this one yet. Cerno is still reading the folder.",
-        ),
+fn u_says_that_the_filter_or_a_scan_may_still_let_an_unmarked_photo_in() {
+    let none = "No unmarked photo after this one.";
+    let none_yet = "No unmarked photo after this one yet. Cerno is still reading the folder.";
+    for (filter, scans, text) in [
+        (Filter::All, false, none),
+        (Filter::Unmarked, false, none_yet),
+        (Filter::All, true, none_yet),
     ] {
-        let (_tmp, mut app) = open_jpegs(1);
+        let (tmp, mut app) = open_jpegs(1);
         read_marks(&mut app);
         app.pick_filter(filter);
         // Nothing asks for them again until the rows are rebuilt.
@@ -34,7 +34,11 @@ fn u_says_that_the_unmarked_filter_may_still_let_a_photo_in() {
         let mut harness = crate::one_device::builder()
             .with_size([600.0, 400.0])
             .build_eframe(|cc| styled(cc, app));
-        harness.input_mut().events.push(key_down(egui::Key::U));
+        let app = harness.state_mut();
+        // A scan has ended only once a frame has taken in what it sent.
+        app.scan = scans.then(|| Scan::start(tmp.path().to_path_buf(), || {}));
+        app.go_to_unmarked(false);
+        // A message shows from the frame after its first.
         harness.run_steps(2);
         harness.get_by_label(text);
     }
@@ -51,22 +55,6 @@ fn u_goes_through_the_photos_the_filter_shows() {
     app.current.pick(&app.rows, 0);
     app.go_to_unmarked(false);
     assert_eq!(shown(&app), "bcE");
-}
-
-#[test]
-fn u_says_that_a_scan_may_still_find_an_unmarked_photo() {
-    let (tmp, app) = open_jpegs(1);
-    let mut harness = crate::one_device::builder()
-        .with_size([600.0, 400.0])
-        .build_eframe(|cc| styled(cc, app));
-    let app = harness.state_mut();
-    // It has ended only once a frame has taken in what it sent.
-    app.scan = Some(Scan::start(tmp.path().to_path_buf(), || {}));
-    app.go_to_unmarked(false);
-    // A message shows from the frame after its first.
-    harness.run_steps(2);
-    harness
-        .get_by_label("No unmarked photo after this one yet. Cerno is still reading the folder.");
 }
 
 #[test]
