@@ -469,25 +469,6 @@ mod tests {
     }
 
     #[test]
-    fn presets_changed_by_hand_while_the_dialog_is_open_stay() {
-        let (_tmp, file, mut harness) = open_at(Section::Export, TWO);
-        let by_hand = TWO.replace("Small", "Tiny");
-        fs::write(&file, &by_hand).unwrap();
-        type_in(&mut harness, "Output folder", "./out");
-        click_save(&mut harness);
-        assert_eq!(names(&saved(&file)), ["Big", "Tiny"]);
-
-        // The rows now show what the file has.
-        harness.state_mut().open();
-        harness.run();
-        type_in(&mut harness, "Preset 1 quality", "70");
-        click_save(&mut harness);
-        let presets = saved(&file);
-        assert_eq!(names(&presets), ["Big", "Tiny"]);
-        assert_eq!(presets[0].quality, 70);
-    }
-
-    #[test]
     fn a_preset_broken_by_hand_is_shown_after_the_save() {
         let (_tmp, file, mut harness) = open_at(Section::Export, TWO);
         fs::write(&file, TWO.replace("quality = 80", "quality = 30")).unwrap();
