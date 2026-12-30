@@ -23,10 +23,6 @@ use cerno_core::{Cache, Settings, Trash, settings, state, svg};
 use cerno_update::{Place, Version, first_start_after_update};
 use log::LevelFilter;
 
-#[cfg(test)]
-#[path = "../tests/waits/mod.rs"]
-mod waits;
-
 /// What the command line asks for.
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -539,15 +535,6 @@ mod tests {
             Some(tmp.path().join("cerno"))
         }
 
-        fn take_soon(mailbox: &cerno_core::instance::Mailbox) -> Option<Request> {
-            let mut got = None;
-            crate::waits::until_true("the request reaches the mailbox", || {
-                got = mailbox.take();
-                got.is_some()
-            });
-            got
-        }
-
         #[test]
         fn the_first_start_listens_and_a_later_one_hands_over_its_path_and_quits() {
             let tmp = tempfile::tempdir().unwrap();
@@ -564,17 +551,14 @@ mod tests {
                     path: Some(path.clone()),
                     new_window: false,
                 };
-                let folder = runtime(&tmp);
-                let starting = std::thread::spawn(move || begin(&args, folder));
-                let got = take_soon(&open.mailbox());
-                assert!(matches!(starting.join().unwrap(), Begin::Quit(0)));
-                assert_eq!(got, Some(Request::Open(path)));
+                assert!(matches!(begin(&args, runtime(&tmp)), Begin::Quit(0)));
+                assert_eq!(open.mailbox().take(), Some(Request::Open(path)));
             }
-            let folder = runtime(&tmp);
-            let starting = std::thread::spawn(move || begin(&Args::default(), folder));
-            let got = take_soon(&open.mailbox());
-            assert!(matches!(starting.join().unwrap(), Begin::Quit(0)));
-            assert_eq!(got, Some(Request::Front));
+            assert!(matches!(
+                begin(&Args::default(), runtime(&tmp)),
+                Begin::Quit(0)
+            ));
+            assert_eq!(open.mailbox().take(), Some(Request::Front));
             // One that isn't there is refused.
             let args = Args {
                 path: Some(tmp.path().join("gone")),
