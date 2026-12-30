@@ -389,9 +389,9 @@ fn numbered(name: &OsStr, n: u32) -> OsString {
     new
 }
 
-/// A path as a note holds it: every byte that isn't a letter, a digit or one of `-._~/` is `%` and two
-/// hex digits.
-fn escaped(path: &Path) -> String {
+/// A path as a note and a `file:` address hold it: every byte that isn't a letter, a digit or one of
+/// `-._~/` is `%` and two hex digits.
+pub fn escaped(path: &Path) -> String {
     let mut text = String::new();
     for &b in path.as_os_str().as_encoded_bytes() {
         if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
@@ -441,6 +441,21 @@ mod tests {
         trashed.put_back().unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "raf");
         assert!(names(&files).is_empty() && names(&notes).is_empty());
+    }
+
+    #[test]
+    fn an_escaped_path_keeps_every_byte() {
+        use std::os::unix::ffi::OsStrExt;
+        for (path, text) in [
+            (&b"/a/B-1_2.~jpg"[..], "/a/B-1_2.~jpg"),
+            (
+                "/été 'a' \"b\" #1 100%20 $(x);&/写真?.RAF".as_bytes(),
+                "/%C3%A9t%C3%A9%20%27a%27%20%22b%22%20%231%20100%2520%20%24%28x%29%3B%26/%E5%86%99%E7%9C%9F%3F.RAF",
+            ),
+            (b"/a\xff.jpg", "/a%FF.jpg"),
+        ] {
+            assert_eq!(escaped(Path::new(OsStr::from_bytes(path))), text);
+        }
     }
 
     #[test]
