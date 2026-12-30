@@ -53,16 +53,12 @@ const CROPS: [[f64; 4]; 3] = [
 ];
 
 /// Checks Cerno's reading and editing of the sidecar text in `data`. Its first byte picks the
-/// mark, turn and crop to write. An optional second byte picks the border to write. It occupies
-/// the UTF-8 continuation byte range, so it can't be the start of a sidecar in an older seed.
+/// mark, turn and crop to write, and its second byte picks the border.
 pub fn check(data: &[u8]) {
-    let Some((&pick, text)) = data.split_first() else {
+    let Some((&[pick, border], text)) = data.split_first_chunk() else {
         return;
     };
-    let (border, text) = match text.split_first() {
-        Some((&pick @ 0x80..=0xbf, text)) => (picked_border(pick - 0x80), text),
-        _ => (None, text),
-    };
+    let border = picked_border(border % 64);
     // Cerno refuses a sidecar that isn't UTF-8 before it reads one.
     let Ok(text) = std::str::from_utf8(text) else {
         return;
@@ -226,7 +222,7 @@ fn picked(pick: u8) -> (Option<Mark>, Option<u16>, Option<Crop>) {
     (mark, turn, crop)
 }
 
-/// The border that the second byte picks, with zero clearing it.
+/// The border that `pick`, a number below 64, picks. Zero clears it.
 fn picked_border(pick: u8) -> Option<Border> {
     let bit = |i: u32| pick & (1 << i) != 0;
     (pick != 0).then(|| {
@@ -609,12 +605,12 @@ const DAMAGED: &str = r##"<x:xmpmeta xmlns:x="adobe:ns:meta/">
 /// The seeds, each with the bytes that pick what to write: a delete mark, a move mark with a turn, no
 /// mark, a crop alone, no border, and another border.
 pub(crate) const SEEDS: [(&str, &[u8], &str); 6] = [
-    ("bridge.xmp", &[1], BRIDGE),
-    ("digikam.xmp", &[0x29], DIGIKAM),
-    ("cernos.xmp", &[0], CERNOS),
-    ("lightroom.xmp", &[108], LIGHTROOM),
-    ("bordered.xmp", &[1, 0x80], BORDERED),
-    ("damaged-border.xmp", &[0, 0x95], DAMAGED),
+    ("bridge.xmp", &[1, 0], BRIDGE),
+    ("digikam.xmp", &[0x29, 0], DIGIKAM),
+    ("cernos.xmp", &[0, 0], CERNOS),
+    ("lightroom.xmp", &[108, 0], LIGHTROOM),
+    ("bordered.xmp", &[1, 0], BORDERED),
+    ("damaged-border.xmp", &[0, 0x15], DAMAGED),
 ];
 
 #[cfg(test)]
@@ -656,7 +652,7 @@ mod tests {
         let xml = DIGIKAM.replace("<![CDATA[4]]>", "<![CDATA[4]]><!--four-->");
         assert_ne!(xml, DIGIKAM);
         for pick in 0..=u8::MAX {
-            check(&[[pick].as_slice(), xml.as_bytes()].concat());
+            check(&[&[pick, 0], xml.as_bytes()].concat());
         }
         assert_eq!(Seen::read(&xml).rating().as_deref(), Some("4"));
     }
@@ -673,8 +669,7 @@ mod tests {
             // Cerno reads it, so every check runs.
             fields(xml).unwrap();
             for pick in 0..=u8::MAX {
-                let picks = [pick, 0x80 | (pick / 4)];
-                check(&[picks.as_slice(), xml.as_bytes()].concat());
+                check(&[&[pick, pick / 4], xml.as_bytes()].concat());
             }
         }
     }
@@ -685,7 +680,7 @@ mod tests {
         assert_ne!(xml, BRIDGE);
         assert!(fields(&xml).unwrap().unreadable_turn);
         for pick in 0..=u8::MAX {
-            check(&[[pick].as_slice(), xml.as_bytes()].concat());
+            check(&[&[pick, 0], xml.as_bytes()].concat());
         }
     }
 
