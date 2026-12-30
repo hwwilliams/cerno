@@ -92,6 +92,9 @@ pub(crate) enum Message {
         path: PathBuf,
         whole: bool,
     },
+    /// A file's or a folder's permissions, times or other attributes changed. That says nothing of
+    /// what it holds.
+    Attributes(PathBuf),
     /// The system lost count, so anything may have changed.
     Lost,
     /// Cerno itself changed what these folders hold, and is done.
@@ -137,6 +140,7 @@ impl Watching {
         let mut kinds = EventKindMask::CREATE
             | EventKindMask::REMOVE
             | EventKindMask::MODIFY_NAME
+            | EventKindMask::MODIFY_META
             | EventKindMask::ACCESS_CLOSE;
         // Linux says when a file is closed, so it needn't tell of each write before that.
         if cfg!(target_os = "macos") {
@@ -480,7 +484,10 @@ fn messages(root: &Path, event: notify::Result<Event>) -> Vec<Message> {
             .is_ok_and(|under| !under.iter().any(is_hidden))
     };
     let paths = event.paths.into_iter().filter(shown);
-    paths.map(|path| Message::Seen { path, whole }).collect()
+    match event.kind {
+        EventKind::Modify(ModifyKind::Metadata(_)) => paths.map(Message::Attributes).collect(),
+        _ => paths.map(|path| Message::Seen { path, whole }).collect(),
+    }
 }
 
 /// A file that something happened to, until it's whole or gone.
@@ -670,6 +677,8 @@ struct Follower<'a> {
     folders: BTreeMap<PathBuf, Vec<Photo>>,
     /// What was heard since the last pass, and whether a file there is whole.
     seen: HashMap<PathBuf, bool>,
+    /// The files and folders whose attributes changed since the last pass.
+    attributes: HashSet<PathBuf>,
     /// Everything has to be looked at again.
     lost: bool,
     /// When the scan began, by the clock of the slowest file system.
@@ -697,6 +706,7 @@ impl<'a> Follower<'a> {
             watching,
             folders: BTreeMap::new(),
             seen: HashMap::new(),
+            attributes: HashSet::new(),
             lost: false,
             began: SystemTime::now() - CLOCK_SLACK,
             again: HashSet::new(),
@@ -794,6 +804,7 @@ impl<'a> Follower<'a> {
         match message {
             // The last word on a file counts, since it may be written again.
             Message::Seen { path, whole } => _ = self.seen.insert(path, whole),
+            Message::Attributes(path) => _ = self.attributes.insert(path),
             Message::Lost => self.lost = true,
             Message::ReadAgain(folders) => self.again.extend(folders),
             Message::Looked(looked) => {
@@ -869,6 +880,7 @@ impl<'a> Follower<'a> {
 
         // The times first, so each photo goes straight to its place.
         (nothing_new || self.send_times() && self.out.send(Update::Changed(read_again, changes)))
+            && self.send_attributes()
             && self.files.send(self.out)
             && self.say_unwatched()
     }
@@ -1089,16 +1101,8 @@ impl<'a> Follower<'a> {
         changes: &mut BTreeMap<PathBuf, Change>,
     ) {
         for (path, _) in settled.iter().filter(|(_, file)| file.changed) {
-            let photos = path.parent().and_then(|folder| self.folders.get(folder));
-            let (Some(photos), Some(base)) = (photos, path.file_stem()) else {
-                continue;
-            };
-            let kind = file_type(path);
-            let files = !matches!(kind, Some(FileType::Xmp));
-            let alone = matches!(kind, Some(FileType::ViewOnly(_))).then_some(path.as_path());
-            // A view-only file changes apart from the others with its name (D-180).
-            let has_it = |photo: &&Photo| photo.view_only_file() == alone;
-            for photo in named(photos, base).iter().filter(has_it) {
+            let files = !matches!(file_type(path), Some(FileType::Xmp));
+            for photo in self.photos_with(path) {
                 if let Some(key) = photo.key() {
                     let photo = photo.clone();
                     let change = Change {
@@ -1109,6 +1113,34 @@ impl<'a> Follower<'a> {
                 }
             }
         }
+    }
+
+    /// The photos that the file at `path` belongs to. A view-only file is a photo apart from the others
+    /// with its name (D-180).
+    fn photos_with<'b>(&'b self, path: &'b Path) -> impl Iterator<Item = &'b Photo> {
+        let photos = path.parent().and_then(|folder| self.folders.get(folder));
+        let photos = photos.zip(path.file_stem());
+        let photos = photos.map_or(&[][..], |(photos, base)| named(photos, base));
+        let alone = matches!(file_type(path), Some(FileType::ViewOnly(_))).then_some(path);
+        photos
+            .iter()
+            .filter(move |photo| photo.view_only_file() == alone)
+    }
+
+    /// Sends the photos whose files had their attributes changed, and those directly in a folder that
+    /// had. Returns false when the scan was cancelled.
+    fn send_attributes(&mut self) -> bool {
+        let mut keys = HashSet::new();
+        for path in std::mem::take(&mut self.attributes) {
+            // A folder's permissions say whether the files in it can be read, too.
+            if let Some(photos) = self.folders.get(&path) {
+                keys.extend(photos.iter().filter_map(Photo::key).map(Path::to_path_buf));
+            } else if file_type(&path).is_some_and(|kind| !matches!(kind, FileType::Xmp)) {
+                let photos = self.photos_with(&path);
+                keys.extend(photos.filter_map(Photo::key).map(Path::to_path_buf));
+            }
+        }
+        keys.is_empty() || self.out.send(Update::Attributes(keys))
     }
 
     /// Sends the sort times that haven't been sent. A tree of one folder needs none (D-32). Returns
@@ -1438,6 +1470,47 @@ mod tests {
         assert_eq!(b.photo.sidecar(), Some(root.join("b.xmp").as_path()));
         fs::remove_file(root.join("b.xmp")).unwrap();
         assert_eq!(change(&mut scan, "b").photo.sidecar(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_change_of_permissions_alone_isnt_a_change_to_the_photo() {
+        use crate::file::tests::set_mode;
+        let tmp = shoot(&["a.raf", "a.jpg", "a.gif", "a.xmp", "x/b.jpg", "x/c.jpg"]);
+        let root = tmp.path();
+        for folder in [root, &root.join("x")] {
+            for file in fs::read_dir(folder).unwrap() {
+                // Long enough ago that they aren't taken for files still being written.
+                age(&file.unwrap().path());
+            }
+        }
+        let mut scan = watch(root);
+        let_late_news_pass(&mut scan);
+        scan.take_maybe_readable();
+        let mut told = |touched: &str, mode, keys: &[&str]| {
+            set_mode(&root.join(touched), mode);
+            let keys: HashSet<PathBuf> = keys.iter().map(|key| root.join(key)).collect();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut heard = HashSet::new();
+            while !heard.is_superset(&keys) {
+                assert!(Instant::now() < deadline, "{touched}: only {heard:?}");
+                thread::sleep(Duration::from_millis(5));
+                scan.poll();
+                heard.extend(scan.take_maybe_readable());
+            }
+            // On macOS, the news of a file goes on telling what happened to it before.
+            if cfg!(target_os = "linux") {
+                assert_eq!(heard, keys, "{touched}");
+                assert_eq!(scan.take_changes(), []);
+            }
+        };
+        told("a.raf", 0o600, &["a.jpg"]);
+        told("a.gif", 0o600, &["a.gif"]);
+        // Nothing comes of the sidecar, or it would be there with the next.
+        told("a.xmp", 0o600, &[]);
+        told("a.jpg", 0o600, &["a.jpg"]);
+        // A folder that isn't open to anyone keeps its files from being read, too.
+        told("x", 0o700, &["x/b.jpg", "x/c.jpg"]);
     }
 
     #[test]

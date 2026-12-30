@@ -44,6 +44,9 @@ pub(crate) enum Update {
     /// sidecars changed. Both come at once. Otherwise a window could see a new photo before it hears
     /// that it's new, and filter it by the mark of one that had its name before.
     Changed(Vec<Folder>, Vec<Change>),
+    /// Something about these photos' files other than what they hold changed, such as who may read them.
+    /// They're given by their keys.
+    Attributes(HashSet<PathBuf>),
     /// The files that may still be being written, in place of those sent before.
     Unsettled(HashSet<PathBuf>),
     /// Not every change can be seen. Sent once for each reason.
@@ -123,6 +126,14 @@ impl Scan {
     /// Each change is given once.
     pub fn take_changes(&mut self) -> Vec<Change> {
         std::mem::take(&mut self.scanned.changes)
+    }
+
+    /// The keys of the photos whose files another app may have made readable, as far as `poll` has taken
+    /// that in. The system says only that a file's permissions, times or other attributes changed. A
+    /// copy or a backup does that to a whole folder, so load again only what couldn't be read. Each is
+    /// given once.
+    pub fn take_maybe_readable(&mut self) -> HashSet<PathBuf> {
+        std::mem::take(&mut self.scanned.attributes)
     }
 
     /// Asks a scan that watches the tree to read these folders again now, as after Cerno itself moved
@@ -298,6 +309,7 @@ pub struct Scanned {
     done: bool,
     unsettled: HashSet<PathBuf>,
     changes: Vec<Change>,
+    attributes: HashSet<PathBuf>,
     unwatched: Option<Unwatched>,
 }
 
@@ -330,6 +342,10 @@ impl Scanned {
                     differs |= self.put(folder);
                 }
                 return differs;
+            }
+            Update::Attributes(keys) => {
+                self.attributes.extend(keys);
+                return false;
             }
             Update::Unsettled(files) => {
                 self.unsettled = files;

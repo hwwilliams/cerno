@@ -33,6 +33,8 @@ pub struct Thumbs {
     send: mpsc::Sender<Done>,
     done: mpsc::Receiver<Done>,
     slots: HashMap<PathBuf, Slot>,
+    /// The photos being made whose file may have become readable since. One that fails is tried again.
+    retry: HashSet<PathBuf>,
     /// Counts calls to `poll`, so each slot knows when it was last shown.
     frame: u64,
     /// The list asked for photos since the last `poll`.
@@ -128,6 +130,7 @@ impl Thumbs {
             send,
             done,
             slots: HashMap::new(),
+            retry: HashSet::new(),
             frame: 0,
             asked: false,
             long,
@@ -164,7 +167,8 @@ impl Thumbs {
         {
             // Taken out of `making` as its slot goes in, so `want` always sees one or the other.
             queue.making.remove(&key);
-            if generation != queue.generations.of(&key) {
+            let retry = self.retry.remove(&key) && image.is_none();
+            if retry || generation != queue.generations.of(&key) {
                 continue;
             }
             // One that failed leaves the cache as it was, maybe with the old one.
@@ -259,6 +263,18 @@ impl Thumbs {
     /// one from before shows until the new one comes.
     pub fn renew(&mut self, key: &Path) {
         lock(&self.shared).generations.change(key);
+    }
+
+    /// Has a thumbnail that failed made again when it's next asked for, since the photo's file may be
+    /// readable now. One that shows stays.
+    pub fn retry(&mut self, key: &Path) {
+        if self.slots.get(key).is_some_and(|s| s.texture.is_none()) {
+            self.slots.remove(key);
+        }
+        // It may have been refused just before.
+        if lock(&self.shared).making.contains(key) {
+            self.retry.insert(key.to_path_buf());
+        }
     }
 }
 
@@ -506,6 +522,51 @@ pub(crate) mod tests {
         thumbs.poll();
         assert!(matches!(thumbs.get(key(&p)), Thumb::Ready(_)));
         assert!(lock(&thumbs.shared).making.is_empty());
+    }
+
+    #[test]
+    fn only_a_thumbnail_that_failed_is_tried_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), "a", &jpeg(30, 20));
+        let ask = |thumbs: &mut Thumbs| {
+            thumbs.want([(key(&p), &p)].into_iter());
+            queued(thumbs).len()
+        };
+        let fail = |thumbs: &Thumbs| {
+            let key = key(&p).to_path_buf();
+            let (generation, image) = (0, None);
+            let done = Done {
+                key,
+                generation,
+                image,
+            };
+            thumbs.send.send(done).unwrap();
+        };
+        let mut thumbs = thumbs(0);
+        fail(&thumbs);
+        thumbs.poll();
+        assert_eq!(ask(&mut thumbs), 0);
+        thumbs.retry(key(&p));
+        assert_eq!(ask(&mut thumbs), 1);
+        // One refused just before the file could be read. The next one that fails counts.
+        for failures in [1, 0] {
+            lock(&thumbs.shared).making.insert(key(&p).to_path_buf());
+            if failures == 1 {
+                thumbs.retry(key(&p));
+            }
+            fail(&thumbs);
+            thumbs.poll();
+            assert_eq!(ask(&mut thumbs), failures);
+        }
+        thumbs.retry(key(&p));
+        // One that comes after all stays.
+        lock(&thumbs.shared).making.insert(key(&p).to_path_buf());
+        thumbs.retry(key(&p));
+        done(&thumbs, key(&p), 0);
+        thumbs.poll();
+        thumbs.retry(key(&p));
+        assert_eq!(ask(&mut thumbs), 0);
+        assert!(matches!(thumbs.get(key(&p)), Thumb::Ready(_)));
     }
 
     #[test]
