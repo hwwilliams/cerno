@@ -25,7 +25,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - Show only the photos with one mark, or go straight to the next unmarked photo.
 - Photos taken in a burst or a bracket show as a group.
 - Turn a photo by 90°.
-- Crop a photo with C or the Crop button. Draw the crop by hand, or pick 3:2, 1:1, 4:5, 3:4 or 16:9 and move it into place. The photo's own files never change, and the crop is applied when you export. A setting decides how dark the outside of the crop shows.
+- Crop a photo with C or the Crop button. Draw the crop by hand, or pick 3:2, 1:1, 4:5, 3:4 or 16:9 and move it into place. When a crop saved earlier can't be read, crop mode says so, and Remove crop deletes it. The photo's own files never change, and the crop is applied when you export. A setting decides how dark the outside of the crop shows.
 - A crop saved in a photo's XMP sidecar, such as one from Lightroom, shows as a dashed outline over the picture and as a badge under the thumbnail. Export applies it, unless you turn off Apply crops. A tilted crop isn't applied.
 - Add a border to a photo with B or the Border button. Pick its colour, width and shape, and the shot details it shows as text, in one of four layouts. The picture shows the photo as it will be exported. With photos selected, Save gives each one the same border, with its own shot details.
 - A border saved in a photo's XMP sidecar shows as a badge under the thumbnail. At export, it goes around the photo or its crop and shows the shot details as text. Turn off Add borders to export without it.
@@ -38,17 +38,3 @@ This page lists what changed in each version of Cerno, with the newest version f
 - Cerno looks for a newer version when it starts, at most once a day. It lists what changed since yours, and installs the new version when you ask. A switch in Settings turns the check off. After an update, What's new shows the changes once more.
 - A log and crash reports, which stay on your computer.
 - Packages for Debian, Ubuntu, Fedora, openSUSE and Arch, and an AppImage for any other Linux (all x86_64). A disk image for Macs with Apple Silicon.
-
-### Fixed
-
-- The export summary and the end message now say how many photos were exported whole because their crop can't be read, and how many could be missing a saved turn because their sidecar or turn can't be read (#488).
-- A key pressed at the same moment as a click changes the photo you meant. Before, a mark or a turn could go to the first photo of the filter you clicked, or to the other photo in side by side.
-- Stop in the update dialog always keeps the new version out. Before, an update stopped just before it was installed could still be installed. Closing the window at that moment could cut the install short.
-- After another app replaces a photo, Cerno shows that photo's own mark, thumbnail and shot details. Before, the old ones could stay.
-- When Cerno is the default app for photos, opening two of them in another app within a few seconds no longer takes you to another folder.
-- With Apply crops and Add borders both off, the export dialog says how many photos have a sidecar that can't be read. A turn you saved could be missing from them, and nothing said so before.
-- An export that replaces files never overwrites a photo that arrives in the folder while the export runs.
-- Crop mode says when the crop saved in a photo's sidecar can't be read, and Remove crop deletes it.
-- Marking selected photos for a move folder leaves alone a photo whose sidecar already names the same folder another way, such as `./picks/` and `./picks`. Before, Cerno rewrote that photo's sidecar and counted it as changed when it hadn't read the photo yet.
-- A sidecar can be a link to a file in another folder. When another app changes that file, Cerno shows the new mark, turn, crop and border within a few seconds. Before, the old ones stayed.
-- A photo whose file Cerno wasn't allowed to read shows once you put its permissions right. Before, you had to open the folder again.
