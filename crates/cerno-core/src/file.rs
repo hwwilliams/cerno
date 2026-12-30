@@ -89,32 +89,6 @@ impl Stamp {
     }
 }
 
-/// What tells that a file changed since an earlier look, also when whatever wrote it kept its size and
-/// set back the time it was saved. A change of its permissions counts too. It leaves out the file's
-/// number, since some network drives give the same file a new one now and then.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct LinkedFile {
-    size: u64,
-    modified: (i64, i64),
-    /// An app can't set this one.
-    changed: (i64, i64),
-}
-
-impl LinkedFile {
-    /// The version of the file at `path`, or of the one it links to. None when there's no file.
-    pub(crate) fn of(path: &Path) -> Option<LinkedFile> {
-        Some(LinkedFile::of_meta(&fs::metadata(path).ok()?))
-    }
-
-    pub(crate) fn of_meta(meta: &fs::Metadata) -> LinkedFile {
-        LinkedFile {
-            size: meta.len(),
-            modified: (meta.mtime(), meta.mtime_nsec()),
-            changed: (meta.ctime(), meta.ctime_nsec()),
-        }
-    }
-}
-
 /// Tells a file or folder from any other on this computer, by its drive's number and its own there.
 /// Another one put at the same path has another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

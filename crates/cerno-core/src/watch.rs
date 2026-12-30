@@ -19,7 +19,8 @@ use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
 use notify::{Event, EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use rayon::prelude::*;
 
-use crate::file::{Id, LinkedFile, Stamp, touched_since};
+use crate::export::Found;
+use crate::file::{Id, Stamp, touched_since};
 use crate::network::is_network;
 use crate::pairing::{FileType, Photo, file_type, pair};
 use crate::scan::{Folder, Listing, is_hidden, list, walk_files};
@@ -184,10 +185,12 @@ impl Watching {
 
     /// Lists `folder`, which `add` has seen to.
     fn list_watched(&mut self, folder: &Path) -> io::Result<Listing> {
-        let mut listing = list(folder)?;
-        let linked = std::mem::take(&mut listing.linked_sidecars);
-        self.links.note(folder, linked);
-        Ok(listing)
+        let mut listing = list(folder);
+        let linked = listing
+            .as_mut()
+            .map(|l| std::mem::take(&mut l.linked_sidecars));
+        self.links.note(folder, linked.unwrap_or_default());
+        listing
     }
 
     /// Watches `folder`, and gives whether another folder had its place when it was last listed. One
@@ -333,7 +336,7 @@ impl Watching {
 struct Links {
     /// Those of each folder that has any, and the file each one leads to as last looked at. None when
     /// there's no file.
-    folders: HashMap<PathBuf, HashMap<PathBuf, Option<LinkedFile>>>,
+    folders: HashMap<PathBuf, HashMap<PathBuf, Option<Found>>>,
     /// When to look next.
     at: Instant,
     /// A thread is looking now.
@@ -346,7 +349,7 @@ struct Links {
 #[derive(Debug)]
 pub(crate) struct Looked {
     /// The links that lead to another file than before, to a changed one, or to none any more.
-    changed: Vec<(PathBuf, Option<LinkedFile>)>,
+    changed: Vec<(PathBuf, Option<Found>)>,
     took: Duration,
 }
 
@@ -361,7 +364,7 @@ impl Links {
     }
 
     /// Takes in the links that `folder` holds now.
-    fn note(&mut self, folder: &Path, linked: Vec<(PathBuf, Option<LinkedFile>)>) {
+    fn note(&mut self, folder: &Path, linked: Vec<(PathBuf, Option<Found>)>) {
         let old = self.folders.remove(folder).unwrap_or_default();
         if linked.is_empty() {
             return;
@@ -393,9 +396,10 @@ impl Links {
             let changed = links
                 .into_iter()
                 .take_while(|_| !cancel.load(Ordering::Relaxed))
-                .map(|(path, old)| (LinkedFile::of(&path), path, old))
-                .filter(|(now, _, old)| now != old)
-                .map(|(now, path, _)| (path, now))
+                .filter_map(|(path, old)| {
+                    let now = linked_file(&path).unwrap_or(old);
+                    (now != old).then_some((path, now))
+                })
                 .collect();
             let took = began.elapsed();
             let _ = send.send(Message::Looked(Looked { changed, took }));
@@ -409,15 +413,22 @@ impl Links {
     fn take_in(&mut self, looked: Looked) -> Vec<PathBuf> {
         self.looking = false;
         self.at = Instant::now() + LOOK.max(4 * looked.took);
-        let mut changed = looked.changed;
-        changed.retain(|(path, now)| {
-            let folder = path
-                .parent()
-                .and_then(|folder| self.folders.get_mut(folder));
-            let file = folder.and_then(|links| links.get_mut(path));
-            file.map(|file| *file = *now).is_some()
+        let changed = looked.changed.into_iter().filter_map(|(path, now)| {
+            let links = self.folders.get_mut(path.parent()?)?;
+            *links.get_mut(&path)? = now;
+            Some(path)
         });
-        changed.into_iter().map(|(path, _)| path).collect()
+        changed.collect()
+    }
+}
+
+/// The file that the link at `path` leads to. None when there's none. An error is no news of the file,
+/// as when a network drive doesn't answer.
+fn linked_file(path: &Path) -> io::Result<Option<Found>> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(Some(Found::new(&meta))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
@@ -967,7 +978,6 @@ impl<'a> Follower<'a> {
                     continue;
                 }
                 Err(e) => {
-                    self.watching.links.folders.remove(&folder);
                     // Its watch went with it, or followed it to another place.
                     if e.kind() == io::ErrorKind::NotFound {
                         self.watching.remove(&folder);
@@ -1855,26 +1865,14 @@ mod tests {
 
     #[test]
     fn a_change_to_the_file_a_sidecar_links_to_is_found() {
-        let photos = [
-            "a.jpg",
-            "b.jpg",
-            "c.jpg",
-            "d.jpg",
-            "e.jpg",
-            "f.jpg",
-            "still.jpg",
-        ];
-        let tmp = shoot(
-            &photos
-                .map(|photo| format!("shoot/{photo}"))
-                .each_ref()
-                .map(|s| &**s),
-        );
+        let photos = ["a", "b", "c", "d", "e", "f", "still", "apart/error"];
+        let photos = photos.map(|name| format!("shoot/{name}.jpg"));
+        let tmp = shoot(&photos.each_ref().map(String::as_str));
         let (root, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
-        for file in ["a.xmp", "b.xmp", "d.xmp", "still.xmp"] {
+        for file in ["a.xmp", "b.xmp", "d.xmp", "error.xmp", "still.xmp"] {
             add(&away, file);
         }
-        add(&root, "sub/e.xmp");
+        add(&root, "sub/other.xmp");
         let link = |to: &Path, name: &str| {
             std::os::unix::fs::symlink(to, root.join(name)).unwrap();
         };
@@ -1886,8 +1884,8 @@ mod tests {
         link(&away.join("c.xmp"), "c.xmp");
         link(&away.join("d.xmp"), "d.xmp");
         // To a file in a folder that's watched, by another name than the photo's.
-        fs::rename(root.join("sub/e.xmp"), root.join("sub/other.xmp")).unwrap();
         link(Path::new("sub/other.xmp"), "e.xmp");
+        link(&away.join("error.xmp"), "apart/error.xmp");
         link(&away.join("still.xmp"), "still.xmp");
         fs::write(away.join("f.xmp"), b"older").unwrap();
         link(&away.join("f.xmp"), "f.xmp");
@@ -1897,9 +1895,9 @@ mod tests {
         // By an app that keeps the time it was saved. The clock of a file system moves in steps of a few
         // milliseconds, so this goes on until the change is in a later step than the file.
         let f = away.join("f.xmp");
-        let before = LinkedFile::of(&f);
+        let before = linked_file(&f).unwrap();
         let saved = fs::metadata(&f).unwrap().modified().unwrap();
-        while LinkedFile::of(&f) == before {
+        while linked_file(&f).unwrap() == before {
             let mut kept = File::options().write(true).open(&f).unwrap();
             kept.write_all(b"other").unwrap();
             kept.set_modified(saved).unwrap();
@@ -1908,6 +1906,10 @@ mod tests {
             fs::write(away.join(file), b"other").unwrap();
         }
         fs::remove_file(away.join("d.xmp")).unwrap();
+        // A link to itself gives an error, as a drive that doesn't answer does. It's in a folder of its own,
+        // since the others have theirs read again.
+        fs::remove_file(away.join("error.xmp")).unwrap();
+        std::os::unix::fs::symlink("error.xmp", away.join("error.xmp")).unwrap();
         fs::write(root.join("sub/other.xmp"), b"other").unwrap();
         let mut changed = BTreeMap::new();
         let deadline = Instant::now() + Duration::from_secs(20);
