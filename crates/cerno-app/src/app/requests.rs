@@ -83,6 +83,20 @@ impl App {
         self.open_at(folder, photo);
     }
 
+    /// Closes the mailbox, for a window that is closing, and leaves in it the folder or photo still
+    /// to open.
+    pub(super) fn close_requests(&mut self) {
+        // A newer one may still be in the mailbox. A path that came back from another app stays
+        // unopened (D-176).
+        let untaken = match self.requests.take() {
+            Some(Request::Open(path)) if !self.other_apps.gave(&path) => Some(path),
+            _ => None,
+        };
+        let taken = self.waiting.take();
+        let waiting = untaken.or_else(|| taken.map(|w| w.photo.unwrap_or(w.folder)));
+        self.requests.close(waiting);
+    }
+
     /// Says why `path`, which was to open in another app, came back to Cerno. The window stays as it is
     /// (D-176).
     fn say_its_the_default(&mut self, path: &Path) {

@@ -31,6 +31,8 @@ struct Held {
     request: Option<Request>,
     /// The window has closed, and takes no more requests.
     closed: bool,
+    /// The folder or photo that the closed window never opened.
+    left_over: Option<PathBuf>,
 }
 
 impl Mailbox {
@@ -58,10 +60,22 @@ impl Mailbox {
 
     /// Takes no more requests, for a window that has closed. Its process may still be finishing its work,
     /// and a later start then waits for it to end (D-141).
-    pub fn close(&self) {
+    ///
+    /// `waiting` is a folder or photo the window had taken and not yet opened. It's kept for
+    /// [`Mailbox::left_over`], unless a newer one is still in the mailbox.
+    pub fn close(&self, waiting: Option<PathBuf>) {
         let mut held = self.held();
         held.closed = true;
-        held.request = None;
+        held.left_over = match held.request.take() {
+            Some(Request::Open(newer)) => Some(newer),
+            _ => waiting,
+        };
+    }
+
+    /// The folder or photo that was accepted and that the closed window never opened (#491). It's given
+    /// once, and only after [`Mailbox::close`].
+    pub fn left_over(&self) -> Option<PathBuf> {
+        self.held().left_over.take()
     }
 
     fn held(&self) -> MutexGuard<'_, Held> {
@@ -90,10 +104,30 @@ mod tests {
     }
 
     #[test]
+    fn closing_keeps_the_newest_folder_that_never_opened() {
+        let untaken = Mailbox::default();
+        untaken.put(Request::Open("/newer".into()));
+        assert_eq!(untaken.left_over(), None);
+        untaken.close(Some("/older".into()));
+        assert_eq!(untaken.left_over(), Some("/newer".into()));
+        assert_eq!(untaken.left_over(), None);
+
+        let front = Mailbox::default();
+        front.put(Request::Front);
+        front.close(Some("/taken".into()));
+        assert_eq!(front.left_over(), Some("/taken".into()));
+
+        let nothing = Mailbox::default();
+        nothing.put(Request::Front);
+        nothing.close(None);
+        assert_eq!(nothing.left_over(), None);
+    }
+
+    #[test]
     fn a_closed_mailbox_takes_no_more_requests() {
         let mailbox = Mailbox::default();
         assert!(mailbox.put(Request::Open("/a".into())));
-        mailbox.close();
+        mailbox.close(None);
         assert_eq!(mailbox.take(), None);
         assert!(!mailbox.put(Request::Front));
         assert_eq!(mailbox.take(), None);
