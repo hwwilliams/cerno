@@ -160,6 +160,7 @@ Update this page in the same pull request as a change to one of these states or 
 - An outdated thumbnail shows until the new one comes.
 - A photo is never made twice at the same time.
 - A failed thumbnail is tried again only after the photo or its permissions change, its place goes to another thumbnail, or everything starts over.
+- A change to the permissions of a folder above the photo counts too, because they can keep the photo from being read.
 - A thumbnail that's ready stays when only the permissions change. A backup can change them for a whole folder, and what the file holds is still the same.
 
 ### Shot details
@@ -191,7 +192,7 @@ Update this page in the same pull request as a change to one of these states or 
 | Loading | It fails, with nothing to show | Failed |
 | Ready | Another size is needed | Ready, with the other size loading |
 | Ready | That other size fails | Settled, so this picture serves any size |
-| Ready | The raw can't be developed | Ready, with the preview for good |
+| Ready | The raw can't be developed | Ready, with only the preview |
 | Failed | The permissions of the photo's file change | None |
 | Loading | They change, and then it fails | None |
 | Ready | They change | Ready, and what failed for it is tried again |
@@ -615,3 +616,4 @@ These are transitions that Cerno gets wrong or lacks today:
 - A link to a drive that doesn't answer can hold up the news of every other photo (#511).
 - A sidecar that couldn't be read isn't read again when its permissions are put right (#513).
 - When only one file of a RAF and JPEG pair can be read, the photo isn't loaded again once the other one can be (#514).
+- A photo that couldn't be read is sorted by its file's modified time, and keeps that place once it can be read (#515).

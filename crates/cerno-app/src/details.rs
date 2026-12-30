@@ -46,8 +46,8 @@ pub struct Details {
 
 /// What reading a photo gave.
 struct Loaded {
-    /// None when its file couldn't be read. It's tried again when the photo becomes the current one, or
-    /// comes near it.
+    /// None when its file couldn't be read. It's tried again when the photo becomes the current one or
+    /// comes near it, and when its file may be readable (`Details::retry`).
     details: Option<ShotDetails>,
     /// The generation it was asked for in.
     generation: u64,
