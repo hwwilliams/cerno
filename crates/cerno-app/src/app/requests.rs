@@ -35,6 +35,10 @@ impl App {
     /// Takes a request from a later start (D-140). The window comes to the front, and the folder opens
     /// once nothing keeps it waiting (D-142). It runs while the window is hidden too.
     pub(super) fn take_requests(&mut self, ctx: &egui::Context) {
+        // This frame is the last one, so what has arrived stays for `close_requests` to keep (#491).
+        if ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
         let now = Instant::now();
         if let Some(request) = self.requests.take() {
             // The system leaves a window that's minimized where it is.
@@ -86,14 +90,10 @@ impl App {
     /// Closes the mailbox, for a window that is closing, and leaves in it the folder or photo still
     /// to open.
     pub(super) fn close_requests(&mut self) {
-        // A newer one may still be in the mailbox. A path that came back from another app stays
-        // unopened (D-176).
-        let untaken = match self.requests.take() {
-            Some(Request::Open(path)) if !self.other_apps.gave(&path) => Some(path),
-            _ => None,
-        };
         let taken = self.waiting.take().map(|w| w.photo.unwrap_or(w.folder));
-        self.requests.close(untaken.or(taken));
+        // A path that came back from another app stays unopened (D-176).
+        self.requests
+            .close(taken, |path| !self.other_apps.gave(path));
     }
 
     /// Says why `path`, which was to open in another app, came back to Cerno. The window stays as it is

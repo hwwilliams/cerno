@@ -396,3 +396,18 @@ fn closing_the_window_keeps_a_folder_it_hasnt_taken() {
     drop(harness);
     assert_eq!(mailbox.left_over(), Some(second.path().into()));
 }
+
+/// The window still runs one frame after it's asked to close, and nothing it opens then is shown.
+#[test]
+fn a_folder_that_arrives_as_the_window_closes_is_kept() {
+    let app = App::new(&egui::Context::default(), None, None);
+    let (mailbox, mut harness) = taking_requests(app);
+    let second = shoot(&["z.jpg"]);
+    mailbox.put(Request::Open(second.path().into()));
+    let viewports = &mut harness.input_mut().viewports;
+    let root = viewports.entry(egui::ViewportId::ROOT).or_default();
+    root.events.push(egui::ViewportEvent::Close);
+    harness.step();
+    drop(harness);
+    assert_eq!(mailbox.left_over(), Some(second.path().into()));
+}
