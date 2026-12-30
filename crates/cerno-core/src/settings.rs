@@ -2,96 +2,11 @@
 //!
 //! The file can be edited by hand. A save changes the values in it and leaves the rest as it is:
 //! comments, spacing, and keys that Cerno doesn't know. Only Windows line endings change, to plain
-//! ones. A target or a cache folder that is cleared
-//! becomes empty text, so the comments around it stay too. The whole file looks like this:
+//! ones. A target or a cache folder that is cleared becomes empty text, so the comments around it
+//! stay too.
 //!
-//! ```toml
-//! log_level = "debug"
-//!
-//! [marking]
-//! go_to_next = true
-//! delete_mark = "dot"
-//!
-//! [marking.targets]
-//! 1 = { name = "Picks", folder = "./picks" }
-//!
-//! [viewing]
-//! crop_darkness = 60
-//! show_focus_point = true
-//! sharpen_raws = true
-//! copies_in_bursts = false
-//! open_last_folder = false
-//!
-//! [viewing.overlay]
-//! file_name = true
-//! file_kind = false
-//! exposure = true
-//! focal_length = false
-//! lens = false
-//! recipe_name = false
-//! film_simulation = false
-//! capture_time = false
-//!
-//! [export]
-//! folder = "./export"
-//! name_pattern = "{name}_{preset}"
-//! number_repeated_names = true
-//!
-//! [[export.presets]]
-//! name = "Share"
-//! long_side = 2048
-//! quality = 85
-//! max_mb = 0
-//!
-//! [[export.presets]]
-//! name = "Under 10 MB"
-//! long_side = 0
-//! quality = 95
-//! max_mb = 10
-//!
-//! [metadata]
-//! artist = "Ana Lima"
-//! copyright = "© 2026 Ana Lima"
-//!
-//! [metadata.remove]
-//! gps = true
-//! serial_numbers = true
-//! camera = false
-//! lens = false
-//! exposure = false
-//! capture_time = false
-//! maker_notes = false
-//!
-//! [[recipes]]
-//! name = "Kodachrome"
-//! film_simulation = "Classic Chrome"
-//! dynamic_range = 200
-//! highlight = -1.5
-//! shadow = 0
-//! color = 2
-//! sharpness = 1
-//! clarity = -2
-//! noise_reduction = -4
-//! grain = "weak_small"
-//! color_chrome = "strong"
-//! fx_blue = "off"
-//! white_balance = "daylight"
-//! white_balance_red = 2
-//! white_balance_blue = -4
-//!
-//! [[recipes]]
-//! name = "Warm Acros"
-//! film_simulation = "Acros"
-//! toning_warm = 2
-//! toning_green = -3
-//!
-//! [cache]
-//! limit_mb = 1000
-//! folder = "/mnt/ssd/cerno"
-//!
-//! [about]
-//! check_for_updates = true
-//! ```
+//! The test `a_new_file_lists_the_values_to_edit` holds a whole new file, and the test
+//! `settings_come_back_from_the_text_they_are_kept_as` in `recipe.rs` holds a saved recipe's settings.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
