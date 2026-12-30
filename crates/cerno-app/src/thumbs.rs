@@ -422,6 +422,16 @@ pub(crate) mod tests {
             .unwrap();
     }
 
+    /// Says that no thumbnail could be made for `key`, as a worker does.
+    fn failed(thumbs: &Thumbs, key: &Path) {
+        let done = Done {
+            key: key.to_path_buf(),
+            generation: 0,
+            image: None,
+        };
+        thumbs.send.send(done).unwrap();
+    }
+
     /// Asks for `photos` and polls until none is loading.
     fn load(thumbs: &mut Thumbs, photos: &[&Photo]) {
         crate::waits::until_true("the thumbnails", || {
@@ -532,33 +542,22 @@ pub(crate) mod tests {
             thumbs.want([(key(&p), &p)].into_iter());
             queued(thumbs).len()
         };
-        let fail = |thumbs: &Thumbs| {
-            let key = key(&p).to_path_buf();
-            let (generation, image) = (0, None);
-            let done = Done {
-                key,
-                generation,
-                image,
-            };
-            thumbs.send.send(done).unwrap();
-        };
         let mut thumbs = thumbs(0);
-        fail(&thumbs);
+        failed(&thumbs, key(&p));
         thumbs.poll();
         assert_eq!(ask(&mut thumbs), 0);
         thumbs.retry(key(&p));
         assert_eq!(ask(&mut thumbs), 1);
         // One refused just before the file could be read. The next one that fails counts.
-        for failures in [1, 0] {
-            lock(&thumbs.shared).making.insert(key(&p).to_path_buf());
-            if failures == 1 {
-                thumbs.retry(key(&p));
-            }
-            fail(&thumbs);
-            thumbs.poll();
-            assert_eq!(ask(&mut thumbs), failures);
-        }
+        lock(&thumbs.shared).making.insert(key(&p).to_path_buf());
         thumbs.retry(key(&p));
+        failed(&thumbs, key(&p));
+        thumbs.poll();
+        assert_eq!(ask(&mut thumbs), 1);
+        lock(&thumbs.shared).making.insert(key(&p).to_path_buf());
+        failed(&thumbs, key(&p));
+        thumbs.poll();
+        assert_eq!(ask(&mut thumbs), 0);
         // One that comes after all stays.
         lock(&thumbs.shared).making.insert(key(&p).to_path_buf());
         thumbs.retry(key(&p));

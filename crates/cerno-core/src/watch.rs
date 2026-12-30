@@ -1119,11 +1119,9 @@ impl<'a> Follower<'a> {
     /// with its name (D-180).
     fn photos_with<'b>(&'b self, path: &'b Path) -> impl Iterator<Item = &'b Photo> {
         let photos = path.parent().and_then(|folder| self.folders.get(folder));
-        let photos = photos.zip(path.file_stem());
-        let photos = photos.map_or(&[][..], |(photos, base)| named(photos, base));
         let alone = matches!(file_type(path), Some(FileType::ViewOnly(_))).then_some(path);
-        photos
-            .iter()
+        (photos.zip(path.file_stem()).into_iter())
+            .flat_map(|(photos, base)| named(photos, base))
             .filter(move |photo| photo.view_only_file() == alone)
     }
 
@@ -1478,12 +1476,6 @@ mod tests {
         use crate::file::tests::set_mode;
         let tmp = shoot(&["a.raf", "a.jpg", "a.gif", "a.xmp", "x/b.jpg", "x/c.jpg"]);
         let root = tmp.path();
-        for folder in [root, &root.join("x")] {
-            for file in fs::read_dir(folder).unwrap() {
-                // Long enough ago that they aren't taken for files still being written.
-                age(&file.unwrap().path());
-            }
-        }
         let mut scan = watch(root);
         let_late_news_pass(&mut scan);
         scan.take_maybe_readable();
