@@ -18,7 +18,7 @@ use crate::logo;
 use crate::look;
 use crate::mark_keys::{self, MarkKeys};
 use crate::photo_notes::{self, DOT, Widths as NoteWidths};
-use crate::slots::{self, Slots};
+use crate::slots;
 use crate::tools::{self, Tool};
 
 /// The least width of a cell in the grid. The cells widen to fill each row.
@@ -610,16 +610,17 @@ fn job_width(ui: &egui::Ui, job: egui::text::LayoutJob) -> f32 {
 /// The status bar's mark counts, such as "3 to delete · 5 to move".
 fn count_status(ui: &egui::Ui, counts: &[(usize, &str)]) -> egui::text::LayoutJob {
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let (colour, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
-    let mut line = Slots::new(ui);
+    let part = |colour| egui::text::TextFormat::simple(font.clone(), colour);
+    let (plain, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
+    let mut line = egui::text::LayoutJob::default();
     for (i, &(n, what)) in counts.iter().enumerate() {
         if i > 0 {
-            line.text(DOT, &font, weak);
+            line.append(DOT, 0.0, part(weak));
         }
-        line.number(n, &font, colour);
-        line.text(&format!(" {what}"), &font, colour);
+        slots::add_number(ui, &mut line, n, part(plain));
+        line.append(&format!(" {what}"), 0.0, part(plain));
     }
-    line.finish()
+    line
 }
 
 /// One folder in the tree with its count, which includes its subfolders but not the `export` folders
