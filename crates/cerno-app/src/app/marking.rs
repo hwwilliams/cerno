@@ -100,7 +100,7 @@ impl App {
             return self.refuse(index, "marked");
         }
         let now = self.marks.read_now(row);
-        let mark = mark.filter(|mark| !is_mark(now.as_ref(), Some(mark)));
+        let mark = mark.filter(|mark| !list::is_mark(now.as_ref(), Some(mark)));
         if mark == now {
             // There's no mark to clear, or there's one that can't be read.
             if let Err(error) = marks::try_read(&row.photo) {
@@ -146,7 +146,7 @@ impl App {
         // None for one that hasn't been read yet.
         let has = |marks: &Marks, row: &Row, mark: Option<&Mark>| {
             let now = marks.known(&row.key)?;
-            Some(now.is_ok_and(|now| is_mark(now, mark)))
+            Some(now.is_ok_and(|now| list::is_mark(now, mark)))
         };
         // Mostly they've all been read by now. The ones that haven't are read here, when each of the others has
         // the mark. When that takes too long, they all get the mark, which changes none that has it.
@@ -155,7 +155,7 @@ impl App {
             let mark = Some(mark);
             (rows.iter()).all(|row| has(&self.marks, row, mark) != Some(false))
                 && (rows.iter()).all(|row| {
-                    Instant::now() < until && is_mark(self.marks.read_now(row).as_ref(), mark)
+                    Instant::now() < until && list::is_mark(self.marks.read_now(row).as_ref(), mark)
                 })
         };
         let mark = mark.filter(|mark| !all_have(mark));
@@ -365,15 +365,6 @@ fn border_saved(border: Option<Border>, photos: usize) -> String {
         (None, _) => "Border removed.".to_owned(),
         (Some(_), 1) => "Border saved. Export adds it.".to_owned(),
         (Some(_), photos) => format!("Border saved to {photos} photos. Export adds it."),
-    }
-}
-
-/// Whether `now` is the same mark as `mark`, or neither is there. A move is the same when it goes to the same
-/// folder, however that's written.
-fn is_mark(now: Option<&Mark>, mark: Option<&Mark>) -> bool {
-    match (now, mark) {
-        (Some(Mark::Move(now)), Some(Mark::Move(mark))) => list::same_folder(now, mark),
-        _ => now == mark,
     }
 }
 
