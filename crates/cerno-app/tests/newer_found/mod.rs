@@ -1,4 +1,4 @@
-//! A newer version for the Update dialog to offer, for the dialogs' speed test and the soak test.
+//! A newer version for the Update dialog to offer, for the soak test.
 
 use std::collections::HashMap;
 
