@@ -1,5 +1,4 @@
-//! The computer's own time zone, found as chrono's `Local` found it before Cerno moved to jiff
-//! (D-164).
+//! The computer's own time zone (D-164).
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};

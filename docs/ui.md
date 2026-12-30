@@ -340,7 +340,7 @@ C starts crop mode (D-25). Crop mode has two kinds of crop, and both show the sa
 - Once the box is drawn, its edges and corners have handles that resize it.
 - Dragging inside the box moves it. Dragging outside it draws a new box.
 
-**Ratios** set the box for you. In crop mode, C steps from Free through 3:2, 1:1, 4:5, 3:4 and 16:9, then back to Free (D-50, D-53).
+**Ratios** set the box for you. In crop mode, C steps from Free through 3:2, 1:1, 4:5, 3:4 and 16:9, then back to Free (D-53).
 - Each ratio sets the largest centered box of that shape. The box has no handles.
 - A drag anywhere moves the box. Its size stays the same.
 - The ratio follows the photo's orientation, so 3:2 on a portrait photo is 2:3.
