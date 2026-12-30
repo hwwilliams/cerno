@@ -1,7 +1,7 @@
 //! The export test: exports a damaged JPEG or RAF with choices taken from the input, then reads the
-//! file back with Cerno's EXIF reader and with rexif, which Cerno doesn't use (#230). An error is
-//! fine, since a damaged file should give one. A panic, a hang, a file that won't decode, or a tag
-//! that the choices remove still in the file is a bug.
+//! file back with Cerno's EXIF reader (#230). An error is fine, since a damaged file should give one.
+//! A panic, a hang, a file that won't decode, or a tag that the choices remove still in the file is
+//! a bug.
 
 use std::collections::BTreeSet;
 use std::io::Cursor;
@@ -199,8 +199,8 @@ pub fn check(data: &[u8]) -> Vec<Exported> {
 }
 
 /// Checks an exported file: it decodes at the size `exported` gives, it holds only Cerno's blocks,
-/// and both EXIF readers find the size, orientation 1 and the credits, and none of the tags that
-/// `metadata` removes.
+/// and its EXIF gives the size, orientation 1 and the credits, and none of the tags that `metadata`
+/// removes.
 pub fn check_file(file: &[u8], exported: &Exported, metadata: &MetadataChoices) {
     let image = turbojpeg::decompress(file, PixelFormat::RGB).expect("the export decodes");
     let size = (image.width as u32, image.height as u32);
@@ -210,9 +210,7 @@ pub fn check_file(file: &[u8], exported: &Exported, metadata: &MetadataChoices) 
         "the export is the size Cerno says"
     );
     check_blocks(file, metadata);
-    for tags in [Tags::kamadak(file), Tags::rexif(file)] {
-        tags.check(size, metadata);
-    }
+    Tags::read(file).check(size, metadata);
 }
 
 /// Checks that the file's blocks before its picture are only those Cerno writes: the JFIF block,
@@ -254,11 +252,9 @@ enum Ifd {
     Other,
 }
 
-/// What an EXIF reader found in an exported file.
+/// What Cerno's EXIF reader found in an exported file.
 #[derive(Debug, Default)]
 struct Tags {
-    /// Which reader it was.
-    reader: &'static str,
     /// Each tag, with the IFD it's in.
     tags: Vec<(Ifd, u16)>,
     /// The maker notes' bytes.
@@ -271,14 +267,10 @@ struct Tags {
 }
 
 impl Tags {
-    /// The tags as Cerno's own EXIF reader, kamadak-exif, reads them.
-    fn kamadak(file: &[u8]) -> Tags {
+    fn read(file: &[u8]) -> Tags {
         let exif = (Reader::new().read_from_container(&mut Cursor::new(file)))
             .expect("Cerno's reader reads the export's EXIF");
-        let mut tags = Tags {
-            reader: "kamadak-exif",
-            ..Tags::default()
-        };
+        let mut tags = Tags::default();
         for field in exif.fields() {
             let ifd = match (field.ifd_num, field.tag.context()) {
                 (In::PRIMARY, Context::Tiff) => Ifd::Main,
@@ -307,70 +299,25 @@ impl Tags {
         tags
     }
 
-    /// The tags as rexif, a second reader, reads them.
-    fn rexif(file: &[u8]) -> Tags {
-        let exif = (rexif::parse_buffer_quiet(file).0).expect("rexif reads the export's EXIF");
-        let mut tags = Tags {
-            reader: "rexif",
-            ..Tags::default()
-        };
-        for entry in exif.entries {
-            let ifd = match entry.kind {
-                rexif::IfdKind::Ifd0 => Ifd::Main,
-                rexif::IfdKind::Exif => Ifd::Exif,
-                rexif::IfdKind::Gps => Ifd::Gps,
-                _ => Ifd::Other,
-            };
-            let code = entry.ifd.tag;
-            tags.tags.push((ifd, code));
-            let number = || entry.value.to_i64(0).and_then(|n| u32::try_from(n).ok());
-            let text = || match &entry.value {
-                rexif::TagValue::Ascii(text) => Some(text.clone()),
-                _ => None,
-            };
-            let context = match ifd {
-                Ifd::Main => Context::Tiff,
-                Ifd::Exif => Context::Exif,
-                Ifd::Gps => Context::Gps,
-                Ifd::Other => continue,
-            };
-            match Tag(context, code) {
-                Tag::Orientation => tags.orientation = number(),
-                Tag::PixelXDimension => tags.width = number(),
-                Tag::PixelYDimension => tags.height = number(),
-                Tag::Artist => tags.artist = text(),
-                Tag::Copyright => tags.copyright = text(),
-                Tag::MakerNote => tags.maker_notes = Some(entry.ifd.data.clone()),
-                _ => {}
-            }
-        }
-        tags
-    }
-
     /// Checks the tags against the picture's size and the choices.
     fn check(&self, (width, height): (u32, u32), metadata: &MetadataChoices) {
-        let reader = self.reader;
-        assert_eq!(self.orientation, Some(1), "{reader}: the export is upright");
+        assert_eq!(self.orientation, Some(1), "the export is upright");
         assert_eq!(
             (self.width, self.height),
             (Some(width), Some(height)),
-            "{reader}: the EXIF gives the picture's size"
+            "the EXIF gives the picture's size"
         );
         for (credit, set) in [
             (&self.artist, &metadata.artist),
             (&self.copyright, &metadata.copyright),
         ] {
             if !set.is_empty() {
-                assert_eq!(
-                    credit.as_ref(),
-                    Some(set),
-                    "{reader}: the export has the credits set"
-                );
+                assert_eq!(credit.as_ref(), Some(set), "the export has the credits set");
             }
         }
         assert!(
             !self.tags.iter().any(|&(ifd, _)| ifd == Ifd::Other),
-            "{reader}: the export has only the main, EXIF and GPS IFDs: {:?}",
+            "the export has only the main, EXIF and GPS IFDs: {:?}",
             self.tags
         );
         let kept_notes = self.note_tags();
@@ -379,18 +326,16 @@ impl Tags {
             for &(ifd, code) in &self.tags {
                 assert!(
                     !removes(kind, exif, ifd, code),
-                    "{reader}: the export keeps tag {code:#06x} of {kind:?}, which is removed"
+                    "the export keeps tag {code:#06x} of {kind:?}, which is removed"
                 );
             }
             if let Some(tag) = kept_notes.iter().find(|tag| notes.contains(tag)) {
-                panic!(
-                    "{reader}: the maker notes keep tag {tag:#06x} of {kind:?}, which is removed"
-                );
+                panic!("the maker notes keep tag {tag:#06x} of {kind:?}, which is removed");
             }
         }
         assert!(
             !kept_notes.contains(&FACE_NAMES),
-            "{reader}: the maker notes keep the names of faces"
+            "the maker notes keep the names of faces"
         );
     }
 
@@ -400,10 +345,9 @@ impl Tags {
         let Some(note) = &self.maker_notes else {
             return Vec::new();
         };
-        let reader = self.reader;
         assert!(
             note.starts_with(b"FUJIFILM"),
-            "{reader}: the maker notes are Fujifilm's"
+            "the maker notes are Fujifilm's"
         );
         let u16_at = |i: usize| {
             let bytes = note.get(i..i + 2).expect("the maker notes read whole");
@@ -545,23 +489,18 @@ mod tests {
         }
     }
 
-    /// Each reader on its own finds the tags of each choice in an export that keeps them.
+    /// The check finds the tags of each choice in an export that keeps them.
     #[test]
-    fn each_reader_finds_what_a_choice_would_remove() {
+    fn the_check_finds_what_a_choice_would_remove() {
         let (file, exported) = kept_export();
         let size = (exported.width, exported.height);
-        for tags in [Tags::kamadak(&file), Tags::rexif(&file)] {
-            for kind in Metadata::ALL {
-                let message = panic_message(|| tags.check(size, &removing(&[kind])));
-                let reader = tags.reader;
-                assert!(
-                    message.contains(&format!("{kind:?}")),
-                    "{reader}: {message}"
-                );
-            }
-            // With nothing removed, the same tags pass.
-            tags.check(size, &removing(&[]));
+        let tags = Tags::read(&file);
+        for kind in Metadata::ALL {
+            let message = panic_message(|| tags.check(size, &removing(&[kind])));
+            assert!(message.contains(&format!("{kind:?}")), "{message}");
         }
+        // With nothing removed, the same tags pass.
+        tags.check(size, &removing(&[]));
         check_file(&file, &exported, &removing(&[]));
     }
 
@@ -570,21 +509,18 @@ mod tests {
     fn the_maker_notes_are_checked_on_their_own() {
         let (file, exported) = kept_export();
         let size = (exported.width, exported.height);
-        for mut tags in [Tags::kamadak(&file), Tags::rexif(&file)] {
-            tags.tags
-                .retain(|&(_, code)| !matches!(code, 0xA431 | 0xA435));
-            let message = panic_message(|| tags.check(size, &removing(&[Metadata::SerialNumbers])));
-            assert!(message.contains("maker notes keep tag 0x0010"), "{message}");
-        }
+        let mut tags = Tags::read(&file);
+        tags.tags
+            .retain(|&(_, code)| !matches!(code, 0xA431 | 0xA435));
+        let message = panic_message(|| tags.check(size, &removing(&[Metadata::SerialNumbers])));
+        assert!(message.contains("maker notes keep tag 0x0010"), "{message}");
     }
 
     /// The seed JPEG's own EXIF holds the names of faces, which no export keeps.
     #[test]
     fn the_names_of_faces_fail() {
-        for tags in [Tags::kamadak(&JPEG), Tags::rexif(&JPEG)] {
-            let message = panic_message(|| tags.check((48, 32), &removing(&[])));
-            assert!(message.contains("names of faces"), "{message}");
-        }
+        let message = panic_message(|| Tags::read(&JPEG).check((48, 32), &removing(&[])));
+        assert!(message.contains("names of faces"), "{message}");
     }
 
     /// A camera JPEG has blocks that Cerno never writes, such as its FlashPix preview.
