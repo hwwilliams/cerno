@@ -2,9 +2,10 @@
 //! to the next one (D-18), and how a photo marked for delete shows (D-111).
 
 use cerno_core::settings::TARGETS;
-use cerno_core::{DeleteMark, MoveTarget, Settings, TargetProblem};
+use cerno_core::{DeleteMark, FolderProblem, MoveTarget, Settings, TargetProblem};
 use eframe::egui;
 
+use super::export::folder_advice;
 use super::{BROWSE_WIDTH, Button, Open, SettingsDialog, pick_into};
 use crate::{list, look};
 
@@ -40,12 +41,10 @@ pub(super) fn has_problem(settings: &Settings) -> bool {
 /// What to do about `problem`.
 fn advice(problem: TargetProblem) -> String {
     match problem {
-        TargetProblem::NoFolder => "Type a folder, or pick one.".to_owned(),
-        TargetProblem::BadCharacter => {
-            "The folder's name has a character Cerno can't save. Pick another folder.".to_owned()
+        TargetProblem::Folder(FolderProblem::NotInside) => {
+            "Name a folder inside the shoot, such as ./picks.".to_owned()
         }
-        TargetProblem::NotInside => "Name a folder inside the shoot, such as ./picks.".to_owned(),
-        TargetProblem::NotFull => "Start the folder with ./, ~/ or /.".to_owned(),
+        TargetProblem::Folder(problem) => folder_advice(problem).to_owned(),
         TargetProblem::SameAs(other) => format!("Target {} has this folder too.", other + 1),
     }
 }
@@ -417,7 +416,7 @@ mod tests {
         let edited = harness.state().open.as_ref().unwrap().edited();
         assert_eq!(
             edited.target_problem(0, None),
-            Some(TargetProblem::BadCharacter)
+            Some(TargetProblem::Folder(FolderProblem::NotText))
         );
     }
 
