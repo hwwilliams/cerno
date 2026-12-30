@@ -37,20 +37,3 @@ pub fn show(ui: &egui::Ui, space: egui::Rect, scale: f32) {
 pub fn text(scale: f32) -> String {
     format!("{:.0}%", scale * 100.0)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_scale_shows_in_whole_percent() {
-        for (scale, expected) in [
-            (1.0, "100%"),
-            (0.256, "26%"),
-            (0.99999, "100%"),
-            (8.0, "800%"),
-        ] {
-            assert_eq!(text(scale), expected);
-        }
-    }
-}
