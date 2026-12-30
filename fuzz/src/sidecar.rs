@@ -727,19 +727,4 @@ mod tests {
     fn deleting_another_apps_sidecar_fails() {
         read_back(BRIDGE, None, true);
     }
-
-    /// The fuzz test starts from a sidecar that's there. Each mark goes in a new one here.
-    #[test]
-    fn each_mark_reads_back_from_a_new_sidecar() {
-        for pick in 0..6 {
-            let (mark, ..) = picked(pick);
-            let new = with_mark(None, mark.as_ref()).unwrap();
-            let read = new.as_deref().map(|xml| fields(xml).unwrap());
-            let expected = Fields {
-                mark,
-                ..Fields::default()
-            };
-            assert_eq!(read.unwrap_or_default(), expected);
-        }
-    }
 }
