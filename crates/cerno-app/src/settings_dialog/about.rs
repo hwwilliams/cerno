@@ -70,7 +70,7 @@ impl Open {
                 // that check.
                 let clicked = ui.button(CHECK_NOW);
                 match line {
-                    None => {}
+                    None | Some(Line::Failed(_)) => {}
                     Some(Line::Checking) => {
                         ui.spinner();
                         ui.weak("Checking…");
@@ -81,7 +81,6 @@ impl Open {
                     Some(Line::Newer(version)) => {
                         ui.label(format!("Cerno {version} is out."));
                     }
-                    Some(Line::Failed(_)) => {}
                 }
                 clicked.clicked()
             })
