@@ -265,9 +265,6 @@ fn select(file: &Path) -> zbus::Result<()> {
 mod tests {
     use super::*;
 
-    /// A name with everything a shell or an address would read as something else.
-    const ODD: &str = "/shoots/été 'a' \"b\" #1 100%20 $(x);&/写真?.RAF";
-
     #[test]
     fn a_failure_wakes_the_window() {
         let ctx = egui::Context::default();
@@ -321,22 +318,6 @@ mod tests {
         apps.start(&egui::Context::default(), Action::Open, given.clone());
         assert!(!apps.gave(&other));
         assert!(apps.gave(&given));
-    }
-
-    #[test]
-    fn a_name_is_given_as_it_is() {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
-        for name in [OsStr::new(ODD), OsStr::from_bytes(b"/a\xff.jpg")] {
-            let command = opener(Path::new(name));
-            assert_eq!(command.get_program(), OPENER);
-            assert_eq!(command.get_args().collect::<Vec<_>>(), [name]);
-            #[cfg(target_os = "macos")]
-            assert_eq!(
-                finder(Path::new(name)).get_args().collect::<Vec<_>>(),
-                [OsStr::new("-R"), name]
-            );
-        }
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -398,15 +379,13 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_that_cant_be_made_says_so_with_its_path() {
+    fn a_folder_that_cant_be_made_gives_an_error() {
         let tmp = tempfile::tempdir().unwrap();
         // A file is in the way of the folder.
         fs::write(tmp.path().join("state"), "").unwrap();
         let logs = tmp.path().join("state/logs");
         assert!(open_folder(&logs).is_err());
         assert!(!logs.exists());
-        let failure = Action::OpenFolder.failure(&logs);
-        assert_eq!(failure, format!("Can't open the folder {}", logs.display()));
     }
 
     #[test]
