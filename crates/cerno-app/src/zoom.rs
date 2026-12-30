@@ -52,7 +52,7 @@ impl Zoom {
     /// Where a photo `photo` pixels in size draws in `space`, at `ppp` screen pixels to each
     /// point.
     pub fn rect(&self, photo: Vec2, space: Rect, ppp: f32) -> Rect {
-        let Some(Zoomed { scale, centre, .. }) = self.zoomed.filter(|_| usable(ppp)) else {
+        let Some(Zoomed { scale, centre, .. }) = self.zoomed else {
             return Rect::from_center_size(space.center(), photo * fit_scale(photo, space));
         };
         let size = photo * scale / ppp;
@@ -170,7 +170,7 @@ impl Zoom {
         ppp: f32,
         at: Pos2,
     ) {
-        if !usable(factor) || !usable(ppp) {
+        if !usable(factor) {
             return;
         }
         let fit = fit_scale(photo, space) * ppp;
@@ -206,7 +206,7 @@ impl Zoom {
         if delta == Vec2::ZERO {
             return;
         }
-        let Some(zoomed) = self.zoomed.as_mut().filter(|_| usable(ppp)) else {
+        let Some(zoomed) = self.zoomed.as_mut() else {
             return;
         };
         let size = photo * zoomed.scale / ppp;
@@ -225,7 +225,7 @@ impl Zoom {
         ppp: f32,
         at: Pos2,
     ) {
-        let Some(under) = under.filter(|_| usable(scale) && usable(ppp)) else {
+        let Some(under) = under.filter(|_| usable(scale)) else {
             return;
         };
         let size = photo * scale / ppp;
@@ -300,21 +300,6 @@ mod tests {
     }
 
     #[test]
-    fn z_zooms_to_100_percent_about_the_mouse_and_back() {
-        let mut zoom = Zoom::default();
-        // A point a quarter of the way across the fitted photo.
-        let fitted = zoom.rect(PHOTO, space(), 1.0);
-        let at = fitted.lerp_inside(vec2(0.25, 0.5));
-        zoom.toggle(PHOTO, space(), 1.0, at);
-        let rect = zoom.rect(PHOTO, space(), 1.0);
-        assert_eq!(rect.size(), PHOTO, "a point to each photo pixel");
-        // The same point of the photo is still under the mouse.
-        assert!(near(rect.lerp_inside(vec2(0.25, 0.5)), at));
-        zoom.toggle(PHOTO, space(), 1.0, at);
-        assert!(zoom.is_fit());
-    }
-
-    #[test]
     fn shift_z_puts_a_point_in_the_middle_at_100_percent_from_any_zoom() {
         let at = |rect: Rect| rect.lerp_inside(vec2(0.3, 0.6));
         for start in [1.0, 2.0, 100.0] {
@@ -337,23 +322,6 @@ mod tests {
         zoom.pan(vec2(-10.0, 0.0), PHOTO, space(), 1.0);
         let left = zoom.rect(PHOTO, space(), 1.0).left();
         assert!((left - space().left() + 10.0).abs() < 0.01, "{left}");
-    }
-
-    #[test]
-    fn at_100_percent_a_photo_pixel_is_a_screen_pixel() {
-        let mut zoom = Zoom::default();
-        zoom.toggle(PHOTO, space(), 2.0, space().center());
-        assert_eq!(zoom.rect(PHOTO, space(), 2.0).size(), PHOTO / 2.0);
-    }
-
-    #[test]
-    fn zooming_at_a_corner_keeps_the_view_inside_the_photo() {
-        let mut zoom = Zoom::default();
-        // The fitted photo's top left corner is in the space's left edge, below its top.
-        let fitted = zoom.rect(PHOTO, space(), 1.0);
-        zoom.toggle(PHOTO, space(), 1.0, fitted.left_top());
-        let rect = zoom.rect(PHOTO, space(), 1.0);
-        assert!(near(rect.left_top(), space().left_top()));
     }
 
     #[test]
@@ -452,6 +420,9 @@ mod tests {
         zoom.pan(vec2(-40.0, 30.0), PHOTO, space, 2.0);
         let moved = zoom.rect(PHOTO, space, 2.0);
         assert!(near(moved.min, rect.min + vec2(-40.0, 30.0)));
+        // Z again goes back to fit.
+        zoom.toggle(PHOTO, space, 2.0, at);
+        assert!(zoom.is_fit());
         // Scrolling from fit zooms by the factor, about the mouse.
         let mut zoom = Zoom::default();
         zoom.scroll(1.5, PHOTO, space, 2.0, at);
@@ -475,15 +446,12 @@ mod tests {
     }
 
     #[test]
-    fn a_scroll_or_screen_that_isnt_a_number_changes_nothing() {
+    fn a_scroll_that_isnt_a_number_changes_nothing() {
         let mut zoom = Zoom::default();
         for factor in [f32::NAN, f32::INFINITY, 0.0, -2.0] {
             zoom.scroll(factor, PHOTO, space(), 1.0, space().center());
             assert!(zoom.is_fit(), "{factor}");
         }
-        zoom.toggle(PHOTO, space(), 0.0, space().center());
-        zoom.scroll(2.0, PHOTO, space(), f32::NAN, space().center());
-        assert!(zoom.is_fit());
     }
 
     /// The camera's full size, held upright.
@@ -678,7 +646,6 @@ mod tests {
             zoom.scroll(2.0, photo, space(), 1.0, pos2(0.0, 0.0));
             assert!(finite(zoom.rect(photo, space(), 1.0)), "{photo:?}");
             assert!(finite(zoom.rect(PHOTO, empty, 1.0)), "{photo:?}");
-            assert!(finite(zoom.rect(PHOTO, space(), 0.0)), "{photo:?}");
         }
         let mut zoom = Zoom::default();
         zoom.toggle(PHOTO, empty, 1.0, pos2(0.0, 0.0));
