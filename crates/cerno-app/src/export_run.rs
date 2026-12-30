@@ -392,7 +392,7 @@ fn carry_out(
         match done {
             Ok(Done::Exported(exported)) => {
                 outcome.exported += 1;
-                outcome.left_out += usize::from(!exported.left_out.is_empty());
+                outcome.left_out += usize::from(exported.left_out);
                 outcome.tilted += usize::from(exported.tilted);
                 outcome.unreadable_crop += usize::from(exported.unreadable_crop);
                 outcome.missing_turn += usize::from(exported.missing_turn);
@@ -849,10 +849,7 @@ mod tests {
             bytes: 4,
             quality: 90,
             source: cerno_core::export::Source::Jpeg,
-            left_out: match left_out {
-                true => vec![cerno_core::LeftOut::Exif],
-                false => Vec::new(),
-            },
+            left_out,
             tilted: left_out,
             unreadable_crop: left_out,
             missing_turn: left_out,
