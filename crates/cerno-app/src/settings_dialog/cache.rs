@@ -8,7 +8,7 @@ use cerno_core::Cache;
 use cerno_core::settings::megabytes;
 use eframe::egui;
 
-use super::{Open, SettingsDialog};
+use super::{Button, Open, SettingsDialog};
 use crate::look;
 use crate::task::Task;
 
@@ -60,7 +60,7 @@ impl Held {
     }
 
     /// Counts what the cache holds, emptying it first when `empty` is set (D-116).
-    fn start(&mut self, ctx: &egui::Context, empty: bool) {
+    pub(super) fn start(&mut self, ctx: &egui::Context, empty: bool) {
         let cache = self.cache.clone();
         self.emptying = empty;
         if empty {
@@ -129,31 +129,14 @@ impl Held {
     }
 }
 
-/// The section's buttons that need more than what the open dialog holds.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Click {
-    /// Picks another folder for the cache.
-    Browse,
-    /// Empties the cache, at once.
-    Empty,
-}
-
 impl SettingsDialog {
-    pub(super) fn cache_clicked(&mut self, ctx: &egui::Context, click: Click) {
-        match click {
-            Click::Browse => {
-                let Some(open) = &mut self.open else { return };
-                let default = self.default_folder.as_deref();
-                if let Some(folder) = (self.pick_folder)(open.folder(default)) {
-                    let picked = Some(folder).filter(|f| Some(f.as_path()) != default);
-                    open.draft.cache_folder = picked;
-                }
-            }
-            Click::Empty => {
-                if let Some(held) = &mut self.held {
-                    held.start(ctx, true);
-                }
-            }
+    /// Picks another folder for the cache.
+    pub(super) fn browse_cache(&mut self) {
+        let Some(open) = &mut self.open else { return };
+        let default = self.default_folder.as_deref();
+        if let Some(folder) = (self.pick_folder)(open.folder(default)) {
+            let picked = Some(folder).filter(|f| Some(f.as_path()) != default);
+            open.draft.cache_folder = picked;
         }
     }
 }
@@ -185,7 +168,7 @@ impl Open {
         can_save: bool,
         default_folder: Option<&Path>,
         held: Option<&Held>,
-    ) -> Option<Click> {
+    ) -> Option<Button> {
         let mut clicked = None;
         ui.label(look::bold_text("Thumbnail cache"));
         ui.weak(
@@ -195,13 +178,13 @@ impl Open {
         ui.add_space(8.0);
         ui.add_enabled_ui(can_save, |ui| {
             if self.folder_and_limit(ui, default_folder, held) {
-                clicked = Some(Click::Browse);
+                clicked = Some(Button::BrowseCache);
             }
         });
         if let Some(held) = held {
             ui.add_space(8.0);
             if held.show(ui) {
-                clicked = Some(Click::Empty);
+                clicked = Some(Button::EmptyCache);
             }
         }
         clicked
