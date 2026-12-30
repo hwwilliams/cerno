@@ -298,7 +298,7 @@ mod tests {
                 ..Settings::default()
             },
         };
-        assert!(matches!(save.run(), Saved::Done(_)));
+        assert!(matches!(save.run(), Saved::Done(_, None)));
         assert_eq!(cache.size().unwrap(), 0);
     }
 

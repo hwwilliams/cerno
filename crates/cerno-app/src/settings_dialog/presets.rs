@@ -72,6 +72,16 @@ impl Row {
             None
         }
     }
+
+    /// The first problem of the row and its `preset`, in the order of the fields.
+    fn problem(&self, preset: &Preset) -> Option<Problem> {
+        match preset.problem() {
+            Some(name @ (PresetProblem::NoName | PresetProblem::Character(_))) => {
+                Some(Problem::Preset(name))
+            }
+            other => self.number_problem().or(other.map(Problem::Preset)),
+        }
+    }
 }
 
 /// The whole number in `text`, with the spaces around it left out. Some(None) when it's empty,
@@ -123,10 +133,7 @@ pub(crate) fn typed_preset(
         max_mb: max_mb.to_owned(),
     };
     let preset = row.preset(name.to_owned());
-    match row
-        .number_problem()
-        .or(preset.problem().map(Problem::Preset))
-    {
+    match row.problem(&preset) {
         Some(problem) => Err(advice(problem)),
         None => Ok(preset),
     }
@@ -272,14 +279,7 @@ impl Open {
                     });
                     ui.horizontal(buttons);
                 }
-                // The problems go in the order of the fields.
-                let problem = match presets[i].problem() {
-                    Some(name @ (PresetProblem::NoName | PresetProblem::Character(_))) => {
-                        Some(Problem::Preset(name))
-                    }
-                    other => row.number_problem().or(other.map(Problem::Preset)),
-                };
-                if let Some(problem) = problem {
+                if let Some(problem) = row.problem(&presets[i]) {
                     look::Warning::new(ui, advice(problem), ui.available_width()).show(ui);
                 }
             });
