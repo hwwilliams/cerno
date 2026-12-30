@@ -200,10 +200,8 @@ pub fn show(ui: &mut egui::Ui, rect: egui::Rect, side: &str, caption: &Caption<'
         let at = egui::pos2(room.left() + part.kind.indent(), room.top());
         painter.galley(at, part.galley, part.colour);
     }
-    let id = ui.make_persistent_id(("caption", side));
-    let response = ui.interact(rect, id, egui::Sense::hover());
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label(side, caption)));
+    let label = label(side, caption);
+    look::name_painted(ui, ("caption", side), rect, egui::Role::Label, &label);
 }
 
 /// What a screen reader says for a caption.
