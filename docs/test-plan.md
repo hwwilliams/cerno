@@ -70,11 +70,11 @@ GitHub checks every pull request in a stack against these rules, as if each one 
 
 Unit tests sit next to the code they test. Larger tests, such as the ones that drive the window, are in each crate's `tests` folder.
 
-- **Files:** a test never touches the user's own photos, settings, cache, log or trash. It works on temp folders, and only `main` names the real ones. A test also never opens another app or changes the clipboard.
-- **Tests marked `#[ignore]`** need something that not every computer has. Most read the sample photos, which git doesn't hold. Some of them also need exiftool, exiv2 or KDE's trash tool. `cargo test -- --ignored` runs them.
+- **Files:** a test never changes the user's own photos, settings, cache or log. It works on temp folders, and only `main` names the real ones. The tests that use the sample photos only read them. One Mac test uses the real trash, so it runs only in the Checks workflow. A test also never opens another app or changes the clipboard.
+- **Tests marked `#[ignore]`** don't run with the others. Most read the sample photos, which git doesn't hold. Some need exiftool, exiv2 or KDE's trash tool. `cargo test -- --ignored` runs them all, and a test's name at the end runs just that one. Two of them are different, because another test starts them on a small disk that fills up.
 - **Kill tests** stop Cerno partway through each write that has to happen whole or not at all (#232). The [section below](#kill-tests) describes them.
 - **SVGs** have no fuzz test. The fuzzer would soon find files that take minutes to draw, which the helper process is there to stop (D-182).
-- **The Release workflow** checks how each system opens a photo in Cerno (D-176). It runs on each system that has a package, and on a Mac. It opens a JPEG, a RAF and a folder as a file manager does, with Cerno closed and with it open.
+- **The Release workflow** checks how each system opens a photo in Cerno (D-176). It runs on Ubuntu, Fedora, openSUSE, Arch and a Mac. It opens photos as a file manager does. The first JPEG starts Cerno. Then a RAF, two JPEGs together and a folder open in the same window.
 
 ### Kill tests
 
