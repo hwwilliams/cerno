@@ -169,8 +169,8 @@ impl Write for Apply {
         if file.extension().is_none_or(|ext| ext != "trashinfo") {
             return bytes;
         }
-        // A note in the trash holds the time the file went there, and where it was. That path may have
-        // escaped letters in it, which `files` doesn't take out.
+        // A note in the trash holds the time the file went there, and where it was. That path starts
+        // with the run's folder, and each kill has a folder of its own.
         let from = format!("/{SHOOT}/");
         let text = String::from_utf8_lossy(&bytes);
         let lines = text.split_inclusive('\n').map(|line| {

@@ -463,10 +463,8 @@ fn temp(path: &Path) -> Option<&'static str> {
 const FOLDER: &[u8] = b"<folder>";
 
 /// The files and folders in `run`, by their paths in `run`, each file's contents as `write` compares
-/// them. The path of `run` stands as `<run>` in their contents, since each kill has a folder of its own.
+/// them.
 fn files(write: &impl Write, run: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut names = vec![run.to_owned(), fs::canonicalize(run).unwrap()];
-    names.dedup();
     let mut found = BTreeMap::new();
     let mut folders = vec![run.to_owned()];
     while let Some(folder) = folders.pop() {
@@ -478,29 +476,13 @@ fn files(write: &impl Write, run: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
                 folders.push(path);
                 continue;
             }
-            let mut bytes = fs::read(&path).unwrap();
-            for name in &names {
-                bytes = replaced(&bytes, name.as_os_str().as_encoded_bytes(), b"<run>");
-            }
+            let bytes = fs::read(&path).unwrap();
             let path = path.strip_prefix(run).unwrap().to_owned();
             let bytes = write.normal(&path, bytes);
             found.insert(path, bytes);
         }
     }
     found
-}
-
-/// `bytes` with each `old` in them replaced by `new`.
-fn replaced(bytes: &[u8], old: &[u8], new: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut rest = bytes;
-    while let Some(at) = rest.windows(old.len()).position(|part| part == old) {
-        out.extend_from_slice(&rest[..at]);
-        out.extend_from_slice(new);
-        rest = &rest[at + old.len()..];
-    }
-    out.extend_from_slice(rest);
-    out
 }
 
 #[test]
@@ -519,13 +501,4 @@ fn a_temp_file_is_known_by_its_name() {
     ] {
         assert_eq!(temp(Path::new(name)), None, "{name}");
     }
-}
-
-#[test]
-fn a_folder_s_name_is_replaced_in_contents() {
-    assert_eq!(
-        replaced(b"/x/run/a /x/run", b"/x/run", b"<run>"),
-        b"<run>/a <run>"
-    );
-    assert_eq!(replaced(b"", b"/x", b"<run>"), b"");
 }
