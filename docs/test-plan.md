@@ -42,7 +42,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 
 ## Automated tests
 
-Every pull request passes `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` before it merges. The Checks workflow (`.github/workflows/checks.yml`) runs all three on Linux on each push to a pull request and to `main`. It also runs clippy on the code that only the Mac app has.
+Every pull request passes the checks under [Run the tests](../CONTRIBUTING.md#run-the-tests) before it merges. The Checks workflow (`.github/workflows/checks.yml`) runs them on Linux on each push to a pull request and to `main`. It also runs clippy on the code that only the Mac app has.
 
 The Mac workflow (`.github/workflows/mac.yml`) runs the tests on a Mac after a merge to `main`. A pull request gets that run while it has the `mac` label, and the Actions tab can start it by hand. The run goes to one of GitHub's Macs, or to the maintainer's MacBook when the repo variable `MAC_RUNNER` is set (D-166). Add the label when a change:
 

@@ -4,13 +4,7 @@ This page says how to report a bug, suggest an idea or send a change to Cerno. T
 
 ## Report a bug
 
-Open a [new issue](https://github.com/hwwilliams/cerno/issues/new/choose) and pick the bug form. The form asks what happened, what you expected and the steps that show it. It also has boxes for three things that Cerno writes for you:
-
-- **The system info:** the Copy system info button in Settings › About copies Cerno's version and the system's details. This text holds no folder or file names.
-- **A crash report:** Cerno saves one when it hits an internal error. At the next start, a warning says that Cerno saved a report, and its Show in folder button finds it.
-- **Lines from the log:** the Show logs button in Settings › About opens the folder of log files.
-
-The form says where each folder is. Issues are public, and crash reports and logs name photos and folders. Read them before you paste them, so you can take out anything you don't want to share. Your home folder already shows as `~`.
+Open a [new issue](https://github.com/hwwilliams/cerno/issues/new/choose) and pick the bug form, which explains each of its boxes. Issues are public, and crash reports and logs name photos and folders. Read them before you paste them, so you can take out anything you don't want to share.
 
 ## Suggest an idea
 
@@ -69,11 +63,11 @@ Fork the repo and make your change on a branch. When someone who uses Cerno woul
 
 Then open a pull request against `main`. GitHub runs these checks on it:
 
-- **Checks:** the formatting check, clippy and the tests from [Run the tests](#run-the-tests), on Linux. It also runs clippy on the code that only the Mac app builds. A merge needs this check to pass.
-- **Mac:** the tests on a Mac. They run on a pull request only while it has the `mac` label. The label goes on when a change touches code that only one system builds, or when it moves, trashes, watches or writes files. A new or updated dependency needs the label too. If your change needs it, say so in the pull request. A pull request with the label has to pass on a Mac before it merges.
-- **Notices:** when a change touches `Cargo.lock`, a `Cargo.toml` or the notices, this check makes sure that every dependency's licence can be combined with GPL-3.0 (D-124). The test plan's [licence notices](docs/test-plan.md#licence-notices) section says what to do when it stops.
-- **Audit:** when `Cargo.lock` changes, this check looks for dependencies with known vulnerabilities.
-- **Fuzz:** when a change touches `fuzz/`, `cerno-core` or the version, this check feeds damaged files to Cerno's file readers for a few minutes. The test plan's [fuzz tests](docs/test-plan.md#fuzz-tests) section says how to run one on your computer.
+- **Checks:** the checks from [Run the tests](#run-the-tests), on Linux. A merge needs them to pass.
+- **Mac:** the tests on a Mac, while the pull request has the `mac` label. The test plan says [which changes need it](docs/test-plan.md#automated-tests). If yours does, say so in the pull request. A pull request with the label has to pass on a Mac before it merges.
+- **Notices:** whether each dependency's licence can be combined with GPL-3.0 ([licence notices](docs/test-plan.md#licence-notices)).
+- **Audit:** whether a dependency has a known problem ([the dependency check](docs/test-plan.md#the-dependency-check)).
+- **Fuzz:** damaged files for Cerno's file readers ([fuzz tests](docs/test-plan.md#fuzz-tests)).
 
 Keep sample photos out of the repo (D-20). A test that writes, moves or deletes files works on a copy in a temp folder, as the [test plan](docs/test-plan.md#sample-files) describes.
 
