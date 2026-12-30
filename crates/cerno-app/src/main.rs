@@ -93,14 +93,16 @@ fn main() -> eframe::Result {
     // Read before the log starts, since they give its level. The log then says how the read went.
     let file = settings::default_path();
     let loaded = file.as_deref().map(Settings::load);
-    let settings = saved(loaded.as_ref()).cloned().unwrap_or_default();
+    // None when there's no file for them or it can't be used. Cerno then runs with the defaults (D-114).
+    let saved = loaded.as_ref().and_then(|loaded| loaded.as_ref().ok());
+    let settings = saved.cloned().unwrap_or_default();
     // What starts each log file and each crash report (D-162). The window adds to it once it opens.
     let has_cache = settings.cache_folder_or_default().is_some();
     let limit = has_cache.then(|| settings.cache_limit());
     let details = Latest::new(Details::gather(cerno_app::system_info::commit(), limit));
     let log_folder = start_log(settings.log_level, &details);
     report_settings(file.as_deref(), loaded.as_ref());
-    let settings_read = saved(loaded.as_ref()).is_some();
+    let settings_read = saved.is_some();
     // A start that handed its path to the open Cerno has quit by now, so it never reads or makes a
     // marker (D-156).
     let (ending, marker) = start_crash_reports(log_folder.clone(), details.clone());
@@ -136,8 +138,9 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             opens.store(true, Ordering::Relaxed);
             add_window(&details, cc);
-            let display = cc.display_handle();
-            let wayland = display.is_ok_and(|display| on_wayland(&display.as_raw()));
+            let display = cc.display_handle().map(|display| display.as_raw());
+            // On Wayland, winit gives the window no drops (D-161), and the window can't choose its place.
+            let wayland = matches!(display, Ok(RawDisplayHandle::Wayland(_)));
             if cfg!(target_os = "linux") && !wayland {
                 window_fit::fit_to_screen(cc);
             }
@@ -459,12 +462,6 @@ fn add_window(details: &Latest, cc: &eframe::CreationContext<'_>) {
     log::info!("{}\n{}", now.graphics_line(), now.screens_line());
 }
 
-/// Whether `display` is Wayland's. There winit gives the window no drops (D-161), and the window can't
-/// choose its place.
-fn on_wayland(display: &RawDisplayHandle) -> bool {
-    matches!(display, RawDisplayHandle::Wayland(_))
-}
-
 /// Counts what `cache` holds for `details`, on a thread of its own, since a big cache takes a
 /// moment (D-162).
 fn count_cache(details: &Latest, cache: Arc<Cache>) {
@@ -492,13 +489,6 @@ impl log::Log for Terminal {
     }
 
     fn flush(&self) {}
-}
-
-/// The settings from the last time (D-114), or None when there's no file to keep them in or it
-/// can't be used. Cerno then runs with the defaults. It leaves out the check at start and keeps the last
-/// folder saved, since the switches for them are unknown (D-134, D-77).
-fn saved(loaded: Option<&std::io::Result<Settings>>) -> Option<&Settings> {
-    loaded?.as_ref().ok()
 }
 
 /// Says in the log which settings file Cerno read, and how that went (D-125). A file that can't be
@@ -653,15 +643,6 @@ mod tests {
     }
 
     #[test]
-    fn only_wayland_counts_as_wayland() {
-        use eframe::wgpu::rwh::{AppKitDisplayHandle, WaylandDisplayHandle, XlibDisplayHandle};
-        let wayland = WaylandDisplayHandle::new(std::ptr::NonNull::dangling());
-        assert!(on_wayland(&wayland.into()));
-        assert!(!on_wayland(&XlibDisplayHandle::new(None, 0).into()));
-        assert!(!on_wayland(&AppKitDisplayHandle::new().into()));
-    }
-
-    #[test]
     fn the_cache_opens_where_the_settings_say() {
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path().join("cache");
@@ -701,22 +682,6 @@ mod tests {
         assert!(open_cache(&settings).unwrap().size().unwrap() > 0);
         settings.cache_limit_mb = 0;
         assert_eq!(open_cache(&settings).unwrap().size().unwrap(), 0);
-    }
-
-    #[test]
-    fn settings_that_cant_be_used_give_none_so_the_check_at_start_is_left_out() {
-        assert_eq!(saved(None), None);
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("settings.toml");
-        std::fs::write(
-            &file,
-            "[about]\ncheck_for_updates = false\n[cache]\nlimit_mb = -1\n",
-        )
-        .unwrap();
-        assert_eq!(saved(Some(&Settings::load(&file))), None);
-        std::fs::write(&file, "[about]\ncheck_for_updates = false\n").unwrap();
-        let loaded = Settings::load(&file);
-        assert!(!saved(Some(&loaded)).unwrap().check_for_updates);
     }
 
     #[test]

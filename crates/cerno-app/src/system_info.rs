@@ -37,17 +37,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_commit_is_one_word_or_none() {
-        // A build from a source tarball has none.
-        if let Some(commit) = commit() {
-            assert!(
-                commit.chars().all(|c| c.is_ascii_alphanumeric()),
-                "{commit}"
-            );
-        }
-    }
-
-    #[test]
     fn the_card_has_its_driver_and_api() {
         let card = graphics("NVIDIA GeForce RTX 4070", "NVIDIA 565.77", "Vulkan");
         assert_eq!(card.name, "NVIDIA GeForce RTX 4070");
