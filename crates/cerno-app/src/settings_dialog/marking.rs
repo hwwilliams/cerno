@@ -5,7 +5,7 @@ use cerno_core::settings::TARGETS;
 use cerno_core::{DeleteMark, MoveTarget, Settings, TargetProblem};
 use eframe::egui;
 
-use super::{BROWSE_WIDTH, Open, SettingsDialog, pick_into};
+use super::{BROWSE_WIDTH, Button, Open, SettingsDialog, pick_into};
 use crate::{list, look};
 
 /// The width of the column with the targets' keys.
@@ -22,16 +22,9 @@ fn name(mark: DeleteMark) -> &'static str {
     }
 }
 
-/// The section's buttons that need more than what the open dialog holds.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Click {
-    /// Picks the folder of this target, counted from 0.
-    Browse(usize),
-}
-
 impl SettingsDialog {
-    pub(super) fn marking_clicked(&mut self, click: Click) {
-        let Click::Browse(i) = click;
+    /// Picks the folder of target `i`, counted from 0.
+    pub(super) fn browse_target(&mut self, i: usize) {
         let Some(open) = &mut self.open else { return };
         if pick_into(&self.pick_folder, &mut open.draft.targets[i].folder) {
             open.typed.remove(&field_id(i, "folder"));
@@ -72,7 +65,7 @@ impl Open {
         }
     }
 
-    pub(super) fn marking_section(&mut self, ui: &mut egui::Ui, can_save: bool) -> Option<Click> {
+    pub(super) fn marking_section(&mut self, ui: &mut egui::Ui, can_save: bool) -> Option<Button> {
         if !can_save {
             ui.disable();
         }
@@ -102,7 +95,7 @@ impl Open {
 
     /// The targets up to the last one in use, and those added since the dialog opened. One that is
     /// cleared stays listed until the dialog closes.
-    fn targets(&mut self, ui: &mut egui::Ui) -> Option<Click> {
+    fn targets(&mut self, ui: &mut egui::Ui) -> Option<Button> {
         let in_use = |target: &MoveTarget| !target.is_empty();
         let last = self.draft.targets.iter().rposition(in_use);
         self.targets_listed = self.targets_listed.max(last.map_or(0, |last| last + 1));
@@ -159,7 +152,7 @@ impl Open {
                 let browse = ui.button("Browse…");
                 look::name_for_readers(&browse, format!("Browse… for target {key}"));
                 if browse.clicked() {
-                    clicked = Some(Click::Browse(i));
+                    clicked = Some(Button::BrowseTarget(i));
                 }
             });
             if let Some(problem) = edited.target_problem(i, list::home()) {
@@ -438,7 +431,7 @@ mod tests {
         let picked = std::ffi::OsStr::from_bytes(b"/photos/caf\xe9");
         harness.state_mut().pick_folder = Box::new(move |_| Some(picked.into()));
         // The test's fonts have no sign for the part that isn't text, so it isn't drawn.
-        harness.state_mut().marking_clicked(Click::Browse(0));
+        harness.state_mut().browse_target(0);
         let edited = harness.state().open.as_ref().unwrap().edited();
         assert_eq!(
             edited.target_problem(0, None),

@@ -448,12 +448,17 @@ impl SettingsDialog {
                 }
             }
             Some(Button::Cancel) => self.close(),
-            Some(Button::Marking(click)) => self.marking_clicked(click),
-            Some(Button::Export(click)) => self.export_clicked(click),
-            Some(Button::Cache(click)) => self.cache_clicked(ctx, click),
-            Some(Button::About(about::Click::CheckNow)) => self.check_asked = true,
-            Some(Button::About(about::Click::ShowLogs)) => self.logs_asked = true,
-            Some(Button::About(about::Click::CopySystemInfo)) => {
+            Some(Button::BrowseTarget(i)) => self.browse_target(i),
+            Some(Button::BrowseExport) => self.browse_export(),
+            Some(Button::BrowseCache) => self.browse_cache(),
+            Some(Button::EmptyCache) => {
+                if let Some(held) = &mut self.held {
+                    held.start(ctx, true);
+                }
+            }
+            Some(Button::CheckNow) => self.check_asked = true,
+            Some(Button::ShowLogs) => self.logs_asked = true,
+            Some(Button::CopySystemInfo) => {
                 self.copy_asked = true;
                 // The window copies it in the next frame.
                 ctx.request_repaint();
@@ -479,10 +484,13 @@ struct Around<'a> {
 enum Button {
     Save,
     Cancel,
-    Marking(marking::Click),
-    Export(export::Click),
-    Cache(cache::Click),
-    About(about::Click),
+    BrowseTarget(usize),
+    BrowseExport,
+    BrowseCache,
+    EmptyCache,
+    ShowLogs,
+    CopySystemInfo,
+    CheckNow,
 }
 
 impl Open {
@@ -623,23 +631,17 @@ impl Open {
                 .show(ui, |ui| {
                     dialog::follow_focus(ui, |ui| {
                         ui.add_enabled_ui(self.saving.is_none(), |ui| match section {
-                            Section::Marking => {
-                                clicked = self.marking_section(ui, can_save).map(Button::Marking);
-                            }
+                            Section::Marking => clicked = self.marking_section(ui, can_save),
                             Section::Viewing => self.viewing_section(ui, can_save),
-                            Section::Export => {
-                                clicked = self.export_section(ui, can_save).map(Button::Export);
-                            }
+                            Section::Export => clicked = self.export_section(ui, can_save),
                             Section::Metadata => self.metadata_section(ui, can_save),
                             Section::Recipes => self.recipes_section(ui, can_save, around.photo),
                             Section::Cache => {
-                                clicked = self
-                                    .cache_section(ui, can_save, around.default_folder, around.held)
-                                    .map(Button::Cache);
+                                let folder = around.default_folder;
+                                clicked = self.cache_section(ui, can_save, folder, around.held);
                             }
                             Section::About => {
-                                clicked = (self.about_section(ui, can_save, around.update_line))
-                                    .map(Button::About);
+                                clicked = self.about_section(ui, can_save, around.update_line);
                             }
                         })
                     })
