@@ -65,19 +65,13 @@ pub struct Credits {
 
 /// `text` made safe to write, as `MetadataChoices::credits` says. Its error names `what`.
 fn credit(what: &str, text: &str) -> io::Result<String> {
-    let mut out = String::new();
-    let mut gap = false;
-    for c in text.chars() {
-        // The line and paragraph separators break lines too, and XML can't hold the last two.
-        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{FFFE}' | '\u{FFFF}') {
-            gap = true;
-            continue;
-        }
-        if std::mem::take(&mut gap) {
-            out.push(' ');
-        }
-        out.push(c);
-    }
+    // The line and paragraph separators break lines too, and XML can't hold the last two.
+    let parts = text
+        .split(|c: char| {
+            c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{FFFE}' | '\u{FFFF}')
+        })
+        .filter(|part| !part.is_empty());
+    let out = parts.collect::<Vec<_>>().join(" ");
     let out = out.trim();
     if out.chars().count() > MOST_CREDIT_CHARS {
         let why = format!("the {what} is longer than {MOST_CREDIT_CHARS} characters");
