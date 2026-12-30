@@ -5,6 +5,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -23,10 +24,6 @@ use cerno_core::{Cache, Settings, Trash, settings, state, svg};
 use cerno_update::{Place, Version, first_start_after_update};
 use log::LevelFilter;
 
-#[cfg(test)]
-#[path = "../tests/waits/mod.rs"]
-mod waits;
-
 /// What the command line asks for.
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -35,6 +32,10 @@ struct Args {
     /// `--new-window`. The Mac has one Cerno.app at a time, so only Linux heeds it.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     new_window: bool,
+    /// `--reopen`, which a closing Cerno gives the one it starts on a folder it never opened. It
+    /// never hands that folder to another Cerno, since a folder asked for there is newer.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    reopen: bool,
 }
 
 impl Args {
@@ -45,6 +46,8 @@ impl Args {
         for arg in args {
             if arg == "--new-window" {
                 parsed.new_window = true;
+            } else if arg == "--reopen" {
+                parsed.reopen = true;
             } else if parsed.path.is_none() && !arg.is_empty() {
                 parsed.path = Some(full_path(PathBuf::from(arg)));
             }
@@ -121,6 +124,8 @@ fn main() -> eframe::Result {
         }),
         ..Default::default()
     };
+    // Asked for what the window never opened, once it has closed.
+    let closing = requests.clone();
     let place = Place::of_this_copy();
     let offer = Offer::at(&place);
     let restart = Restart::default();
@@ -193,7 +198,13 @@ fn main() -> eframe::Result {
     // Once the window has closed and its files are saved, the new version opens on the same folder
     // (D-135). This comes after the socket closes, so the new version doesn't hand its folder to
     // this one, and after the marker is finished, so it doesn't report a crash.
-    if ended.is_ok()
+    // A folder that was accepted and hasn't opened when the window closes opens in a new one (#491),
+    // even after an error. Only on Linux does a later start quit once its folder is accepted.
+    if let Some(path) = closing.left_over().filter(|_| cfg!(target_os = "linux")) {
+        if let Err(e) = reopen_command(&place, args.new_window, &path).spawn() {
+            log::error!("Can't open {} in a new window: {e}", path.display());
+        }
+    } else if ended.is_ok()
         && let Some(folder) = restart.take()
         && let Err(e) = place.relaunch(folder.as_deref())
     {
@@ -202,6 +213,26 @@ fn main() -> eframe::Result {
     // The window logs "Closed" as it goes, so this is for a window that never opened.
     log::logger().flush();
     ended
+}
+
+/// The command that opens `left_over` once this window has closed.
+fn reopen_command(place: &Place, new_window: bool, left_over: &Path) -> Command {
+    let program = match place {
+        // The running program is inside the AppImage's mount.
+        Place::AppImage(appimage) => appimage.clone(),
+        // The file by its own name, so the process isn't called `exe`, unless it has been replaced.
+        _ => std::env::current_exe()
+            .ok()
+            .filter(|file| file.exists())
+            .unwrap_or_else(this_program),
+    };
+    let mut command = Command::new(program);
+    command.arg("--reopen");
+    if new_window {
+        command.arg("--new-window");
+    }
+    command.arg(left_over);
+    command
 }
 
 /// What starts this same Cerno again. On Linux, it still does after an update has replaced the file.
@@ -291,6 +322,11 @@ mod one_window {
         let Some(runtime) = runtime.filter(|_| !args.new_window) else {
             return Begin::Window(None);
         };
+        if args.reopen {
+            let claimed = instance::claim(&runtime)
+                .inspect_err(|e| eprintln!("cerno: can't listen for later starts: {e}"));
+            return Begin::Window(claimed.ok().flatten());
+        }
         let request = match &args.path {
             Some(path) => Request::Open(path.clone()),
             None => Request::Front,
@@ -512,6 +548,19 @@ mod tests {
     }
 
     #[test]
+    fn a_left_over_folder_reopens_with_the_flags_the_window_had() {
+        let args = |command: Command| command.get_args().map(OsString::from).collect::<Vec<_>>();
+        let appimage = Place::AppImage("/apps/Cerno.AppImage".into());
+        let command = reopen_command(&appimage, false, Path::new("/shoot"));
+        assert_eq!(command.get_program(), "/apps/Cerno.AppImage");
+        assert_eq!(args(command), ["--reopen", "/shoot"]);
+        let command = reopen_command(&Place::Elsewhere, true, Path::new("/shoot"));
+        assert_eq!(command.get_program(), std::env::current_exe().unwrap());
+        assert_eq!(args(command), ["--reopen", "--new-window", "/shoot"]);
+        assert!(parse(&["--reopen", "/shoot"]).reopen);
+    }
+
+    #[test]
     fn new_window_counts_wherever_it_is_and_the_first_other_argument_is_the_path() {
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path().to_str().unwrap();
@@ -539,15 +588,6 @@ mod tests {
             Some(tmp.path().join("cerno"))
         }
 
-        fn take_soon(mailbox: &cerno_core::instance::Mailbox) -> Option<Request> {
-            let mut got = None;
-            crate::waits::until_true("the request reaches the mailbox", || {
-                got = mailbox.take();
-                got.is_some()
-            });
-            got
-        }
-
         #[test]
         fn the_first_start_listens_and_a_later_one_hands_over_its_path_and_quits() {
             let tmp = tempfile::tempdir().unwrap();
@@ -562,25 +602,38 @@ mod tests {
             for path in [shoot, photo] {
                 let args = Args {
                     path: Some(path.clone()),
-                    new_window: false,
+                    ..Args::default()
                 };
-                let folder = runtime(&tmp);
-                let starting = std::thread::spawn(move || begin(&args, folder));
-                let got = take_soon(&open.mailbox());
-                assert!(matches!(starting.join().unwrap(), Begin::Quit(0)));
-                assert_eq!(got, Some(Request::Open(path)));
+                assert!(matches!(begin(&args, runtime(&tmp)), Begin::Quit(0)));
+                assert_eq!(open.mailbox().take(), Some(Request::Open(path)));
             }
-            let folder = runtime(&tmp);
-            let starting = std::thread::spawn(move || begin(&Args::default(), folder));
-            let got = take_soon(&open.mailbox());
-            assert!(matches!(starting.join().unwrap(), Begin::Quit(0)));
-            assert_eq!(got, Some(Request::Front));
+            assert!(matches!(
+                begin(&Args::default(), runtime(&tmp)),
+                Begin::Quit(0)
+            ));
+            assert_eq!(open.mailbox().take(), Some(Request::Front));
             // One that isn't there is refused.
             let args = Args {
                 path: Some(tmp.path().join("gone")),
-                new_window: false,
+                ..Args::default()
             };
             assert!(matches!(begin(&args, runtime(&tmp)), Begin::Quit(1)));
+        }
+
+        #[test]
+        fn a_reopened_folder_is_never_handed_to_a_cerno_that_has_opened_meanwhile() {
+            let tmp = tempfile::tempdir().unwrap();
+            let args = Args {
+                path: Some(tmp.path().to_path_buf()),
+                reopen: true,
+                ..Args::default()
+            };
+            let Begin::Window(claimed @ Some(_)) = begin(&args, runtime(&tmp)) else {
+                panic!("the only start didn't get the lock");
+            };
+            let open = OneWindow::serve(claimed);
+            assert!(matches!(begin(&args, runtime(&tmp)), Begin::Window(None)));
+            assert_eq!(open.mailbox().take(), None);
         }
 
         #[test]
@@ -589,6 +642,7 @@ mod tests {
             let args = Args {
                 path: None,
                 new_window: true,
+                ..Args::default()
             };
             assert!(matches!(begin(&args, runtime(&tmp)), Begin::Window(None)));
             assert!(!tmp.path().join("cerno").exists());
