@@ -408,5 +408,5 @@ fn saves_the_settings_section_even_with_no_folder_open() {
     assert_eq!(app.settings.section, Section::default());
     eframe::App::save(&mut app, &mut storage);
     let saved = storage.get_string(LAST_SECTION).unwrap();
-    assert_eq!(Section::from_key(&saved), app.settings.section);
+    assert_eq!(Section::from_name(&saved), app.settings.section);
 }

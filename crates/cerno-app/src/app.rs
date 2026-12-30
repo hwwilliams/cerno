@@ -522,8 +522,8 @@ impl App {
         self.settings.file = file;
         self.show_focus = settings.show_focus_point;
         self.settings.in_use = settings;
-        if let Some(key) = storage.and_then(|s| s.get_string(LAST_SECTION)) {
-            self.settings.section = Section::from_key(&key);
+        if let Some(name) = storage.and_then(|s| s.get_string(LAST_SECTION)) {
+            self.settings.section = Section::from_name(&name);
         }
         if let Some(storage) = storage {
             // One that can't be read counts as none.
@@ -819,7 +819,7 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        storage.set_string(LAST_SECTION, self.settings.section.key().to_owned());
+        storage.set_string(LAST_SECTION, self.settings.section.name().to_owned());
         self.updates.save(storage);
         self.save_last_folder(storage);
         self.update_last_border(storage);
