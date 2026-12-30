@@ -41,7 +41,7 @@ static OUT: LazyLock<PathBuf> = LazyLock::new(|| {
 });
 
 /// The choices an input makes, from its first `Choices::LEN` bytes.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Choices {
     /// What to leave out of the file.
     pub remove: BTreeSet<Metadata>,
@@ -92,32 +92,6 @@ impl Choices {
             border: bit(flags, 6),
         };
         Some((choices, file))
-    }
-
-    /// The bytes that `read` reads these choices from.
-    pub fn bytes(&self) -> [u8; Choices::LEN] {
-        let what = (Metadata::ALL.into_iter().zip(0..))
-            .filter(|(m, _)| self.remove.contains(m))
-            .fold(u8::from(self.damaged_raf) << 7, |byte, (_, n)| {
-                byte | 1 << n
-            });
-        let flags = [
-            self.artist,
-            self.copyright,
-            self.from_raf,
-            self.sharpen,
-            self.limit.is_some(),
-            self.crop,
-            self.border,
-        ];
-        let flags = (flags.into_iter().zip(0..)).fold(0, |byte, (on, n)| byte | u8::from(on) << n);
-        [
-            what,
-            flags,
-            self.long,
-            self.quality,
-            self.limit.unwrap_or(0),
-        ]
     }
 
     /// The name of the damaged file in a photo's folder.
@@ -171,77 +145,21 @@ impl Choices {
     }
 }
 
-/// The seeds for the export test, as a name, the choices and the file. Each file carries everything
-/// an export can remove.
-pub fn seeds() -> Vec<(&'static str, Choices, Vec<u8>)> {
-    let all: BTreeSet<Metadata> = Metadata::ALL.into();
-    let gps: BTreeSet<Metadata> = [Metadata::Gps].into();
+/// The seeds for the export test, as a name, the bytes that make the choices and the file. Each file
+/// carries everything an export can remove.
+pub fn seeds() -> Vec<(&'static str, [u8; Choices::LEN], Vec<u8>)> {
     vec![
         // Full size, with only the GPS location removed, as Settings has it at first.
-        (
-            "jpeg-gps.bin",
-            Choices {
-                remove: gps.clone(),
-                long: 255,
-                quality: 90,
-                ..Choices::default()
-            },
-            JPEG.clone(),
-        ),
+        ("jpeg-gps.bin", [0x01, 0, 255, 90, 0], JPEG.clone()),
         // Everything removed, with the artist and copyright set, resized and under a limit.
-        (
-            "jpeg-all.bin",
-            Choices {
-                remove: all.clone(),
-                artist: true,
-                copyright: true,
-                long: 12,
-                quality: 100,
-                limit: Some(40),
-                ..Choices::default()
-            },
-            JPEG.clone(),
-        ),
+        ("jpeg-all.bin", [0x7f, 0x13, 12, 100, 40], JPEG.clone()),
         // Nothing removed. A small export comes from the RAF's preview.
-        (
-            "raf-preview.bin",
-            Choices {
-                damaged_raf: true,
-                from_raf: true,
-                long: 8,
-                quality: 80,
-                ..Choices::default()
-            },
-            RAF.clone(),
-        ),
-        // An export bigger than the preview develops the raw.
-        (
-            "raf-raw.bin",
-            Choices {
-                remove: gps,
-                damaged_raf: true,
-                from_raf: true,
-                sharpen: true,
-                crop: true,
-                copyright: true,
-                long: 40,
-                quality: 70,
-                ..Choices::default()
-            },
-            RAF.clone(),
-        ),
+        ("raf-preview.bin", [0x80, 0x04, 8, 80, 0], RAF.clone()),
+        // An export bigger than the preview develops the raw. It's sharpened and cropped, with the
+        // GPS location removed and the copyright set.
+        ("raf-raw.bin", [0x81, 0x2e, 40, 70, 0], RAF.clone()),
         // A border with every shot detail, around a crop.
-        (
-            "jpeg-border.bin",
-            Choices {
-                crop: true,
-                border: true,
-                long: 162,
-                quality: 85,
-                ..Choices::default()
-            },
-            JPEG.clone(),
-        ),
+        ("jpeg-border.bin", [0, 0x60, 162, 85, 0], JPEG.clone()),
     ]
 }
 
@@ -575,33 +493,19 @@ fn removes(kind: Metadata, exif: &[Tag], ifd: Ifd, code: u16) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_choices_read_back() {
-        let choices = Choices {
-            remove: [Metadata::Gps, Metadata::MakerNotes].into(),
-            damaged_raf: true,
-            copyright: true,
-            sharpen: true,
-            long: 7,
-            quality: 3,
-            limit: Some(9),
-            ..Choices::default()
-        };
-        let data = [&choices.bytes()[..], b"rest"].concat();
-        let (read, file) = Choices::read(&data).unwrap();
-        assert_eq!(read, choices);
-        assert_eq!(file, b"rest");
-    }
-
     /// A seed that Cerno can't export would leave the fuzzer far from the code it tests. Each seed
     /// exports alone and paired, and the seeds reach each source: the JPEG, the RAF's preview and
-    /// the developed raw. `check` writes to one file, so the seeds take turns.
+    /// the developed raw. The first seed removes only the GPS location, and the second removes
+    /// everything. `check` writes to one file, so the seeds take turns.
     #[test]
     fn every_seed_exports_and_reaches_each_source() {
         use cerno_core::export::Source;
+        let removes = |seed: usize| Choices::read(&seeds()[seed].1).unwrap().0.remove;
+        assert_eq!(removes(0), [Metadata::Gps].into());
+        assert_eq!(removes(1), Metadata::ALL.into());
         let mut sources = Vec::new();
         for (name, choices, file) in seeds() {
-            let exported = check(&[&choices.bytes()[..], &file].concat());
+            let exported = check(&[&choices[..], &file].concat());
             assert_eq!(exported.len(), 2, "{name} exports alone and paired");
             sources.extend(exported.iter().map(|e| e.source));
         }

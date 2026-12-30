@@ -97,7 +97,7 @@ pub fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
         ("develop", "x-t5.raf", developable_raf()),
     ];
     for (name, choices, file) in export::seeds() {
-        seeds.push(("export", name, [&choices.bytes()[..], &file].concat()));
+        seeds.push(("export", name, [&choices[..], &file].concat()));
     }
     // Each sidecar starts with the bytes that pick what to write.
     for (name, picks, xml) in sidecar::SEEDS {
