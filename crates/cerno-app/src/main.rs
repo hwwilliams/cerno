@@ -118,7 +118,6 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     // Asked for what the window never opened, once it has closed.
-    #[cfg(target_os = "linux")]
     let closing = requests.clone();
     let place = Place::of_this_copy();
     let offer = Offer::at(&place);
@@ -194,10 +193,7 @@ fn main() -> eframe::Result {
     // this one, and after the marker is finished, so it doesn't report a crash.
     // A folder that was accepted and hasn't opened when the window closes opens in a new one (#491).
     // Only on Linux does a later start quit once its folder is accepted.
-    #[cfg(target_os = "linux")]
-    let left_over = closing.left_over();
-    #[cfg(not(target_os = "linux"))]
-    let left_over = None;
+    let left_over = closing.left_over().filter(|_| cfg!(target_os = "linux"));
     if ended.is_ok() {
         start_again(&place, restart.take(), left_over);
     }

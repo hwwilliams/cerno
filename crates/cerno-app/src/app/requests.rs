@@ -92,9 +92,8 @@ impl App {
             Some(Request::Open(path)) if !self.other_apps.gave(&path) => Some(path),
             _ => None,
         };
-        let taken = self.waiting.take();
-        let waiting = untaken.or_else(|| taken.map(|w| w.photo.unwrap_or(w.folder)));
-        self.requests.close(waiting);
+        let taken = self.waiting.take().map(|w| w.photo.unwrap_or(w.folder));
+        self.requests.close(untaken.or(taken));
     }
 
     /// Says why `path`, which was to open in another app, came back to Cerno. The window stays as it is
