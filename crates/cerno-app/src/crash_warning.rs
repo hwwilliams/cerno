@@ -69,22 +69,19 @@ mod tests {
     use super::*;
     use crate::notice::{ABOVE_BOTTOM, AROUND};
 
-    /// The warning in a window of `size`, with what its last frame gave.
-    fn window(
-        size: [f32; 2],
-        ending: Option<Ending>,
-    ) -> Harness<'static, (CrashWarning, Vec<PathBuf>)> {
+    /// The warning in a window of `size`.
+    fn window(size: [f32; 2], ending: Option<Ending>) -> Harness<'static, CrashWarning> {
         let mut looks = false;
         crate::one_device::builder().with_size(size).build_ui_state(
-            move |ui, (warning, shown): &mut (CrashWarning, Vec<PathBuf>)| {
+            move |ui, warning: &mut CrashWarning| {
                 // The typeface is ready from the frame after.
                 if !std::mem::replace(&mut looks, true) {
                     look::apply(ui.ctx());
                     return;
                 }
-                shown.extend(warning.show(ui.ctx()).0);
+                warning.show(ui.ctx());
             },
-            (CrashWarning::new(ending), Vec::new()),
+            CrashWarning::new(ending),
         )
     }
 
@@ -117,20 +114,6 @@ mod tests {
         let mut harness = window([600.0, 400.0], None);
         harness.run_steps(3);
         assert!(harness.query_by_label(CLOSE).is_none());
-    }
-
-    #[test]
-    fn show_in_folder_gives_the_report_and_close_takes_it_away() {
-        let report = PathBuf::from("/crashes/crash-2027-01-05-143012.txt");
-        let mut harness = window([600.0, 400.0], Some(Ending::HitError(report.clone())));
-        harness.run_steps(3);
-        harness.get_by_label(SHOW_IN_FOLDER).click();
-        harness.run_steps(2);
-        assert_eq!(harness.state().1, [report]);
-        harness.get_by_label(CLOSE).click();
-        harness.run_steps(2);
-        assert!(!harness.state().0.is_open());
-        assert!(harness.query_by_label(SHOW_IN_FOLDER).is_none());
     }
 
     #[test]
