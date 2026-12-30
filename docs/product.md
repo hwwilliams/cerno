@@ -297,7 +297,7 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
   - The camera JPEG holds a 640 × 480 preview, which has black bars because it is 4:3, and a 160 × 120 thumbnail. The preview is a 36–44 KB JPEG near the start of the file, in a FlashPix block named `/FUJIFILM/Preview`.
   - The RAF preview is sRGB and carries the same orientation tag as the file. At 1200 px it matches the camera JPEG (PSNR 35–48 dB).
   - The 640 × 480 preview has no tags of its own and is stored unrotated. Cerno rotates it by the file's orientation tag.
-- **Decode times:** measured inside a Rust program on 2026-12-21 (the imaging spike in `spikes/imaging`, D-66), one thread, files already in memory. Medians over the eleven samples:
+- **Decode times:** measured inside a Rust program on 2026-12-21 (the [imaging trial](https://github.com/hwwilliams/cerno/tree/f9b4984/spikes/imaging), D-66), one thread, files already in memory. Medians over the eleven samples:
   - Full camera JPEG with libjpeg-turbo: 156 ms. zune-jpeg, a decoder written in Rust: 150 ms.
   - The camera JPEG at 1/2, 1/4 and 1/8 size: 135, 121 and 110 ms. Scaled decoding saves little, because most of the time goes to reading the 25 MB of compressed data.
   - The camera JPEG's 640 × 480 preview: 0.5 ms (Pillow with libjpeg-turbo).
@@ -355,7 +355,7 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
   - The slowest single frame varies by about a third from run to run, so it can't show a small change.
   - Reading from the USB drive is steady. Five reads of a 400 MB file gave 363–418 MB a second.
   - With other programs taking 91% of the processor at a low priority, 99% of the frames while scrolling took up to 20–29 ms.
-- **UI toolkit:** egui 0.38 and iced 0.14 ran the same scripted test on 2026-12-21 (the toolkit spike in `spikes/toolkit`, D-19). Both draw with wgpu. The window was 1600 × 1000 at 1.45 scaling on a 4K 60 Hz screen, with an RTX 5070 Ti under KDE Wayland. Each app ran three or four times.
+- **UI toolkit:** egui 0.38 and iced 0.14 ran the same scripted test on 2026-12-21 (the [toolkit trial](https://github.com/hwwilliams/cerno/tree/f9b4984/spikes/toolkit), D-19). Both draw with wgpu. The window was 1600 × 1000 at 1.45 scaling on a 4K 60 Hz screen, with an RTX 5070 Ti under KDE Wayland. Each app ran three or four times.
   - **Scrolling 3,000 thumbnails** at 2,400 px a second: both held 60 fps with no frame over 25 ms. 93–94% of the visible cells had their thumbnail while scrolling.
   - **Full view with the 40 MP camera JPEG:** egui drops about one frame each time it uploads a new photo (31–34 slow frames over 30 photos). iced dropped 0–2.
   - **Full view with the 13 MP RAF preview:** both kept up, even stepping every 50 ms, and showed 59 of 60 photos. egui had 1–4 slow frames and iced had none.
