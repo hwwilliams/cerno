@@ -25,38 +25,11 @@ fn width(ui: &egui::Ui, text: String, font: &FontId) -> f32 {
         .x
 }
 
-/// The line, built from left to right.
-pub struct Slots<'a> {
-    ui: &'a egui::Ui,
-    job: LayoutJob,
-}
-
-impl<'a> Slots<'a> {
-    pub fn new(ui: &'a egui::Ui) -> Slots<'a> {
-        Slots {
-            ui,
-            job: LayoutJob::default(),
-        }
-    }
-
-    /// Adds `text` in its own width.
-    pub fn text(&mut self, text: &str, font: &FontId, colour: Color32) {
-        let format = TextFormat::simple(font.clone(), colour);
-        self.job.append(text, 0.0, format);
-    }
-
-    /// Adds the number `n` at the right of a slot that fits any number with as many digits.
-    pub fn number(&mut self, n: usize, font: &FontId, colour: Color32) {
-        let text = n.to_string();
-        let spare = fit(self.ui, &text, font) - width(self.ui, text.clone(), font);
-        let format = TextFormat::simple(font.clone(), colour);
-        self.job.append(&text, spare.max(0.0), format);
-    }
-
-    /// The line, to show as one label.
-    pub fn finish(self) -> LayoutJob {
-        self.job
-    }
+/// Adds the number `n` to `line`, at the right of a slot that fits any number with as many digits.
+pub fn add_number(ui: &egui::Ui, line: &mut LayoutJob, n: usize, format: TextFormat) {
+    let text = n.to_string();
+    let spare = fit(ui, &text, &format.font_id) - width(ui, text.clone(), &format.font_id);
+    line.append(&text, spare.max(0.0), format);
 }
 
 #[cfg(test)]
@@ -89,23 +62,17 @@ pub(crate) mod tests {
         });
     }
 
-    /// Where the "|" at the end of the line that `fill` starts is.
-    fn end(ui: &egui::Ui, font: &FontId, fill: impl FnOnce(&mut Slots<'_>)) -> f32 {
-        let mut slots = Slots::new(ui);
-        fill(&mut slots);
-        slots.text("|", font, Color32::WHITE);
-        let job = slots.finish();
-        ui.fonts_mut(|fonts| fonts.layout_job(job)).size().x
-    }
-
     #[test]
     fn text_after_a_number_stays_put_until_it_gets_another_digit() {
         in_a_window(|ui| {
             let [font, _] = fonts();
-            let end = |n: usize| {
-                end(ui, &font, |slots| {
-                    slots.number(n, &font, Color32::WHITE);
-                })
+            // Where a "|" after the number ends.
+            let end = |n| {
+                let format = TextFormat::simple(font.clone(), Color32::WHITE);
+                let mut line = LayoutJob::default();
+                add_number(ui, &mut line, n, format.clone());
+                line.append("|", 0.0, format);
+                ui.fonts_mut(|fonts| fonts.layout_job(line)).size().x
             };
             for n in [11, 47, 71] {
                 let off = (end(n) - end(80)).abs();
