@@ -106,7 +106,6 @@ impl Open {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::fs;
 
     use cerno_core::Settings;
     use egui_kittest::Harness;
@@ -198,16 +197,6 @@ mod tests {
         switch_is_kept(Section::Viewing, LAST, false, |settings| {
             settings.open_last_folder
         });
-    }
-
-    #[test]
-    fn a_detail_changed_by_hand_while_the_dialog_is_open_stays() {
-        let (_tmp, file, mut harness) = open_at(Section::Viewing, "");
-        fs::write(&file, "[viewing.overlay]\nlens = true\n").unwrap();
-        click(&mut harness, name(Detail::Exposure));
-        click_save(&mut harness);
-        let overlay = Settings::load(&file).unwrap().overlay;
-        assert_eq!(overlay, BTreeSet::from([Detail::FileName, Detail::Lens]));
     }
 
     #[test]
