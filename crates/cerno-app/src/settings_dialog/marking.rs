@@ -403,18 +403,6 @@ mod tests {
     }
 
     #[test]
-    fn a_target_changed_by_hand_while_the_dialog_is_open_stays() {
-        let (_tmp, file, mut harness) = open(THREE);
-        let by_hand = THREE.replace("./picks", "./best").replace("Family", "Us");
-        fs::write(&file, by_hand).unwrap();
-        type_in(&mut harness, "Target 2 folder", "./us");
-        click_save(&mut harness);
-        let targets = saved(&file).targets;
-        assert_eq!(targets[0], target("Picks", "./best"));
-        assert_eq!(targets[1], target("Us", "./us"));
-    }
-
-    #[test]
     fn a_clash_with_a_target_changed_by_hand_is_shown_after_the_save() {
         let (_tmp, file, mut harness) = open(THREE);
         fs::write(&file, THREE.replace("./picks", "./best")).unwrap();

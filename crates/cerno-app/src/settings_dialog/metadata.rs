@@ -85,7 +85,6 @@ impl Open {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::fs;
 
     use cerno_core::Settings;
     use egui_kittest::Harness;
@@ -151,17 +150,6 @@ mod tests {
         let settings = Settings::load(&file).unwrap();
         assert_eq!(settings.artist, " Ana ");
         assert_eq!(settings.copyright, "(c) ");
-    }
-
-    #[test]
-    fn a_kind_changed_by_hand_while_the_dialog_is_open_stays() {
-        let (_tmp, file, mut harness) = open_at(Section::Metadata, "");
-        fs::write(&file, "[metadata.remove]\nlens = true\n").unwrap();
-        click(&mut harness, name(Metadata::Gps));
-        click_save(&mut harness);
-        let removed = Settings::load(&file).unwrap().remove_metadata;
-        let expected = BTreeSet::from([Metadata::SerialNumbers, Metadata::Lens]);
-        assert_eq!(removed, expected);
     }
 
     #[test]

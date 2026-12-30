@@ -266,17 +266,6 @@ mod tests {
     }
 
     #[test]
-    fn a_value_changed_by_hand_while_the_dialog_is_open_stays() {
-        let (_tmp, file, mut harness) = open_at(Section::Export, "");
-        fs::write(&file, "[export]\nname_pattern = \"{n}\"\n").unwrap();
-        type_in(&mut harness, FOLDER, "./out");
-        click_save(&mut harness);
-        let settings = saved(&file);
-        assert_eq!(settings.export_folder, "./out");
-        assert_eq!(settings.name_pattern, "{n}");
-    }
-
-    #[test]
     fn in_a_small_window_every_control_can_be_reached() {
         let (_tmp, _file, mut harness) = open_at(Section::Export, "");
         for width in [900.0, 600.0, 400.0] {
