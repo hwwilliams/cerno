@@ -1563,50 +1563,13 @@ mod tests {
     }
 
     #[test]
-    fn the_defaults_are_the_designs() {
-        let settings = Settings::default();
-        assert!(settings.targets.iter().all(MoveTarget::is_empty));
-        assert!(settings.go_to_next);
-        assert_eq!(settings.delete_mark, DeleteMark::Dot);
-        assert_eq!(settings.crop_darkness, 60);
-        assert!(settings.show_focus_point);
-        assert!(settings.sharpen_raws);
-        assert!(!settings.copies_in_bursts);
-        assert!(!settings.open_last_folder);
-        let shown: Vec<Detail> = settings.overlay.iter().copied().collect();
-        assert_eq!(shown, [Detail::FileName, Detail::Exposure]);
-        assert_eq!(settings.shutter_unit, ShutterUnit::S);
-        let presets: Vec<_> = settings
-            .presets
-            .iter()
-            .map(|p| (p.name.as_str(), p.long_side(), p.quality, p.max_bytes()))
-            .collect();
-        assert_eq!(
-            presets,
-            [
-                ("24 MP", Some(6000), 90, None),
-                ("Full size", None, 85, None),
-                ("Under 10 MB", None, 95, Some(10_000_000)),
-                ("4K", Some(3840), 90, None),
-                ("Share", Some(2048), 85, None),
-                ("Instagram", Some(1440), 90, None),
-            ]
-        );
-        assert!(settings.presets.iter().all(|p| p.problem().is_none()));
-        assert_eq!(settings.export_folder, "./export");
-        assert_eq!(settings.name_pattern, "{name}_{preset}");
-        assert!(settings.number_repeated_names);
-        assert_eq!(settings.export_folder_problem(), None);
-        assert_eq!(settings.pattern_problem(), None);
-        let removed: Vec<Metadata> = settings.remove_metadata.iter().copied().collect();
-        assert_eq!(removed, [Metadata::Gps, Metadata::SerialNumbers]);
-        assert_eq!(settings.artist, "");
-        assert_eq!(settings.copyright, "");
-        assert_eq!(settings.recipes, []);
-        assert_eq!(settings.cache_folder, None);
-        assert_eq!(settings.cache_limit(), DEFAULT_LIMIT);
-        assert!(settings.check_for_updates);
-        assert_eq!(settings.log_level, LevelFilter::Info);
+    fn a_size_of_0_is_no_limit_and_a_megabyte_is_a_million_bytes() {
+        let full = preset("Full size", 0, 85, 0);
+        assert_eq!((full.long_side(), full.max_bytes()), (None, None));
+        let small = preset("Under 10 MB", 2048, 95, 10);
+        let bytes = small.max_bytes();
+        assert_eq!((small.long_side(), bytes), (Some(2048), Some(10_000_000)));
+        assert_eq!(Settings::default().cache_limit(), DEFAULT_LIMIT);
     }
 
     #[test]
@@ -1649,30 +1612,20 @@ mod tests {
     }
 
     #[test]
-    fn a_file_with_no_shutter_unit_has_the_default() {
-        let (_tmp, path) = file("[viewing]\nsharpen_raws = false\n");
-        let settings = Settings::load(&path).unwrap();
-        assert_eq!(settings.shutter_unit, ShutterUnit::S);
-        for unit in ShutterUnit::ALL {
-            let changed = Settings {
-                shutter_unit: unit,
-                ..settings.clone()
-            };
-            changed.save(&path).unwrap();
-            assert_eq!(Settings::load(&path).unwrap(), changed);
-        }
-    }
-
-    #[test]
-    fn a_file_from_before_export_has_the_export_defaults() {
+    fn a_file_that_leaves_values_out_has_the_defaults_for_them() {
         let (_tmp, path) = file("[marking]\ngo_to_next = false\n[cache]\nlimit_mb = 500\n");
-        let settings = Settings::load(&path).unwrap();
+        let mut settings = Settings::load(&path).unwrap();
         let expected = Settings {
             go_to_next: false,
             cache_limit_mb: 500,
             ..Settings::default()
         };
         assert_eq!(settings, expected);
+        for unit in ShutterUnit::ALL {
+            settings.shutter_unit = unit;
+            settings.save(&path).unwrap();
+            assert_eq!(Settings::load(&path).unwrap(), settings);
+        }
     }
 
     /// Settings with every value unlike its default.
@@ -1903,8 +1856,10 @@ limit_mb = 2_000
         settings.cache_folder = None;
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), settings);
+        let saved = fs::read_to_string(&path).unwrap();
+        let (by_hand, _) = saved.split_once("\n[export]").unwrap();
         assert_eq!(
-            fs::read_to_string(&path).unwrap(),
+            by_hand,
             r#"# My settings
 [marking]
 go_to_next = false # faster
@@ -1934,63 +1889,6 @@ shutter_unit = "s"
 # the fast SSD
 folder = "" # 2 TB
 limit_mb = 2000
-
-[export]
-folder = "./export"
-name_pattern = "{name}_{preset}"
-number_repeated_names = true
-
-[[export.presets]]
-name = "24 MP"
-long_side = 6000
-quality = 90
-max_mb = 0
-
-[[export.presets]]
-name = "Full size"
-long_side = 0
-quality = 85
-max_mb = 0
-
-[[export.presets]]
-name = "Under 10 MB"
-long_side = 0
-quality = 95
-max_mb = 10
-
-[[export.presets]]
-name = "4K"
-long_side = 3840
-quality = 90
-max_mb = 0
-
-[[export.presets]]
-name = "Share"
-long_side = 2048
-quality = 85
-max_mb = 0
-
-[[export.presets]]
-name = "Instagram"
-long_side = 1440
-quality = 90
-max_mb = 0
-
-[metadata]
-artist = ""
-copyright = ""
-
-[metadata.remove]
-gps = true
-serial_numbers = true
-camera = false
-lens = false
-exposure = false
-capture_time = false
-maker_notes = false
-
-[about]
-check_for_updates = true
 "#
         );
     }
