@@ -4,7 +4,7 @@
 
 use eframe::egui;
 
-use super::Open;
+use super::{Button, Open};
 use crate::look;
 use crate::update::{CHANGELOG_PAGE, Line};
 
@@ -26,17 +26,6 @@ const SWITCH: &str = "Check for a newer version when Cerno starts";
 /// The button that checks at once.
 const CHECK_NOW: &str = "Check now";
 
-/// The section's buttons that need more than what the open dialog holds.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Click {
-    /// Opens the log folder in the file manager.
-    ShowLogs,
-    /// Copies Cerno's version and the system's details.
-    CopySystemInfo,
-    /// Checks for a newer version at once.
-    CheckNow,
-}
-
 impl Open {
     /// Draws the section, with Show logs off when Cerno runs without a log file, and `line` saying
     /// how the last Check now went. Gives the button clicked.
@@ -45,7 +34,7 @@ impl Open {
         ui: &mut egui::Ui,
         can_save: bool,
         line: Option<&Line>,
-    ) -> Option<Click> {
+    ) -> Option<Button> {
         let clicked = ui
             .horizontal_wrapped(|ui| {
                 ui.label(look::bold_text(VERSION));
@@ -61,8 +50,8 @@ impl Open {
                     "Copies Cerno's version and details of this computer for a bug report. They \
                      hold no folder or file names.",
                 );
-                (show_logs.clicked().then_some(Click::ShowLogs))
-                    .or_else(|| copy.clicked().then_some(Click::CopySystemInfo))
+                (show_logs.clicked().then_some(Button::ShowLogs))
+                    .or_else(|| copy.clicked().then_some(Button::CopySystemInfo))
             })
             .inner;
         ui.add_space(16.0);
@@ -101,7 +90,7 @@ impl Open {
             let text = format!("{}.", look::sentence(why));
             look::Warning::new(ui, &text, ui.available_width()).show(ui);
         }
-        clicked.or(check_now.then_some(Click::CheckNow))
+        clicked.or(check_now.then_some(Button::CheckNow))
     }
 }
 

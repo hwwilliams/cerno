@@ -4,7 +4,7 @@
 use cerno_core::{FolderProblem, PatternProblem, Settings};
 use eframe::egui;
 
-use super::{BROWSE_WIDTH, Open, SettingsDialog, pick_into, typed_field};
+use super::{BROWSE_WIDTH, Button, Open, SettingsDialog, pick_into, typed_field};
 use crate::look;
 
 /// The field for the output folder.
@@ -16,16 +16,9 @@ pub(crate) const PATTERN: &str = "File names";
 /// The switch for numbering repeated names.
 const NUMBER: &str = "Add a number to the end when file names repeat";
 
-/// The section's buttons that need more than what the open dialog holds.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Click {
-    /// Picks the output folder.
-    Browse,
-}
-
 impl SettingsDialog {
-    pub(super) fn export_clicked(&mut self, click: Click) {
-        let Click::Browse = click;
+    /// Picks the output folder.
+    pub(super) fn browse_export(&mut self) {
         let Some(open) = &mut self.open else { return };
         if pick_into(&self.pick_folder, &mut open.draft.export_folder) {
             open.typed.remove(&field_id(FOLDER));
@@ -79,7 +72,7 @@ pub(super) fn field_id(label: &str) -> egui::Id {
 }
 
 impl Open {
-    pub(super) fn export_section(&mut self, ui: &mut egui::Ui, can_save: bool) -> Option<Click> {
+    pub(super) fn export_section(&mut self, ui: &mut egui::Ui, can_save: bool) -> Option<Button> {
         if !can_save {
             ui.disable();
         }
@@ -115,7 +108,7 @@ impl Open {
             let browse = ui.button("Browse…");
             look::name_for_readers(&browse, "Browse… for the output folder".to_owned());
             if browse.clicked() {
-                clicked = Some(Click::Browse);
+                clicked = Some(Button::BrowseExport);
             }
         });
         ui.weak("./ means inside each photo's own folder. A fixed folder starts with ~/ or /.");
