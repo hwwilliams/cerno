@@ -366,7 +366,8 @@ impl Settings {
     /// Sets the values in `doc`.
     fn write(&self, doc: &mut DocumentMut) -> io::Result<()> {
         if self.log_level != LevelFilter::Info || doc.contains_key("log_level") {
-            set(doc.as_table_mut(), "log_level", level_key(self.log_level));
+            let level = self.log_level.as_str().to_lowercase();
+            set(doc.as_table_mut(), "log_level", level);
         }
         let (marking, marking_inline) = section(doc.as_table_mut(), false, "marking");
         set(marking, "go_to_next", self.go_to_next);
@@ -436,25 +437,6 @@ impl Settings {
         let (about, _) = section(doc.as_table_mut(), false, "about");
         set(about, "check_for_updates", self.check_for_updates);
         Ok(())
-    }
-}
-
-/// The levels `log_level` can name (D-149).
-const LEVELS: [LevelFilter; 4] = [
-    LevelFilter::Error,
-    LevelFilter::Warn,
-    LevelFilter::Info,
-    LevelFilter::Debug,
-];
-
-/// The name of `level` in the settings file.
-fn level_key(level: LevelFilter) -> &'static str {
-    match level {
-        LevelFilter::Error => "error",
-        LevelFilter::Warn => "warn",
-        LevelFilter::Info => "info",
-        // Only these four are ever read.
-        _ => "debug",
     }
 }
 
@@ -556,8 +538,11 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
     let mut settings = Settings::default();
     let levels = "\"error\", \"warn\", \"info\" or \"debug\"";
     if let Some(level) = get(doc.as_table(), "log_level", levels, |item| {
-        let key = item.as_str()?;
-        LEVELS.into_iter().find(|level| level_key(*level) == key)
+        // The log library also knows "off" and "trace".
+        let level = item.as_str()?.parse::<LevelFilter>().ok()?;
+        (LevelFilter::Error..=LevelFilter::Debug)
+            .contains(&level)
+            .then_some(level)
     })? {
         settings.log_level = level;
     }
@@ -1487,7 +1472,7 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         fs::write(
             &path,
-            format!("# More lines\nlog_level = \"debug\"\n\n{text}"),
+            format!("# More lines\nlog_level = \"DEBUG\"\n\n{text}"),
         )
         .unwrap();
         let mut settings = Settings::load(&path).unwrap();
