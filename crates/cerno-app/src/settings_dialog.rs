@@ -229,10 +229,8 @@ struct Open {
 /// How a save went.
 #[derive(Debug)]
 enum Saved {
-    /// The file has these settings now.
-    Done(Box<Settings>),
-    /// It has these, but something else went wrong.
-    But(Box<Settings>, String),
+    /// The file has these settings now. The text says what else went wrong.
+    Done(Box<Settings>, Option<String>),
     /// The settings stay as they were.
     Failed(String),
 }
@@ -490,11 +488,7 @@ impl Open {
         };
         self.saving = None;
         let failed = match result {
-            Ok(Saved::Done(settings)) => {
-                self.saved = *settings;
-                return true;
-            }
-            Ok(Saved::But(settings, why)) => {
+            Ok(Saved::Done(settings, problem)) => {
                 // Cancel can't take these back any more.
                 self.limit = settings.cache_limit_mb.to_string();
                 self.show_presets(&settings.presets);
@@ -502,8 +496,10 @@ impl Open {
                 self.draft.clone_from(&settings);
                 self.typed.clear();
                 self.saved = *settings;
-                log::warn!("{why}");
-                self.problem = Some(why);
+                if let Some(why) = &problem {
+                    log::warn!("{why}");
+                }
+                self.problem = problem;
                 return true;
             }
             Ok(Saved::Failed(why)) => why,
@@ -804,11 +800,8 @@ impl Save {
             let why = "The settings are saved. Cerno uses the folder from its next start.";
             problems.push(why.to_owned());
         }
-        if problems.is_empty() {
-            Saved::Done(Box::new(now))
-        } else {
-            Saved::But(Box::new(now), problems.join(" "))
-        }
+        let problem = (!problems.is_empty()).then(|| problems.join(" "));
+        Saved::Done(Box::new(now), problem)
     }
 }
 
@@ -1107,7 +1100,7 @@ mod tests {
         let (end, wait) = std::sync::mpsc::channel::<()>();
         let task = Task::start(&harness.ctx.clone(), "test", move || {
             let _ = wait.recv_timeout(Duration::from_secs(10));
-            Saved::Done(Box::default())
+            Saved::Done(Box::default(), None)
         });
         harness.state_mut().open.as_mut().unwrap().saving = Some(task);
         harness.run_ok();
