@@ -807,31 +807,6 @@ mod tests {
         found.into_iter().next()
     }
 
-    /// The text of each element named `name` in `xmp`, unescaped.
-    fn texts(xmp: &str, name: &str) -> Vec<String> {
-        use quick_xml::events::Event;
-        let mut reader = quick_xml::Reader::from_str(xmp);
-        let (mut text, mut found) = (None::<String>, Vec::new());
-        loop {
-            let before = reader.buffer_position() as usize;
-            let event = reader.read_event().unwrap();
-            let after = reader.buffer_position() as usize;
-            match event {
-                Event::Start(e) if e.name().as_ref() == name => {
-                    text = Some(String::new());
-                }
-                Event::Text(_) | Event::GeneralRef(_) => {
-                    if let Some(text) = &mut text {
-                        text.push_str(&quick_xml::escape::unescape(&xmp[before..after]).unwrap());
-                    }
-                }
-                Event::End(_) => found.extend(text.take()),
-                Event::Eof => return found,
-                _ => {}
-            }
-        }
-    }
-
     fn header_with(choices: &MetadataChoices) -> Vec<u8> {
         let credits = choices.credits().unwrap();
         header(Some(camera_block()), SHRUNK, &choices.remove, &credits).0
@@ -852,19 +827,19 @@ mod tests {
             .unwrap();
         assert_eq!(text(&exif, Tag::Artist).unwrap(), set.artist);
         let xmp = xmp_of(&header).unwrap();
-        assert_eq!(
-            texts(&xmp, "rdf:li"),
-            [set.artist.as_str(), set.copyright.as_str()]
-        );
-        assert!(xmp.contains("<dc:creator>") && xmp.contains("<dc:rights>"));
+        let artist = "<dc:creator><rdf:Seq><rdf:li>Ana &lt;&quot;AL&quot;&gt; &amp; Lima</rdf:li></rdf:Seq></dc:creator>";
+        let copyright = "<dc:rights><rdf:Alt><rdf:li xml:lang=\"x-default\">© 2026 Ana Lima&apos;s</rdf:li></rdf:Alt></dc:rights>";
+        assert!(xmp.contains(&[artist, copyright].concat()), "{xmp}");
         // Each is left out of the XMP when it isn't set.
         let copyright_only = MetadataChoices {
             artist: String::new(),
             ..set.clone()
         };
         let xmp = xmp_of(&header_with(&copyright_only)).unwrap();
-        assert!(!xmp.contains("dc:creator"));
-        assert_eq!(texts(&xmp, "rdf:li"), [set.copyright.as_str()]);
+        assert!(
+            !xmp.contains("dc:creator") && xmp.contains(copyright),
+            "{xmp}"
+        );
     }
 
     #[test]
