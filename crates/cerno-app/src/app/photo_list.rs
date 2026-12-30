@@ -5,7 +5,7 @@ use eframe::egui::{self, emath::GuiRounding};
 
 use super::{
     App, CELL_MARGIN, Changing, DASH, LINE_ABOVE, LINE_BELOW, LINE_GAP, OUTLINE_GAP, STRIP_BOX,
-    TAG_PADDING, cell_height, forget_scroll, is_click, paint_fitted, start_afresh,
+    TAG_PADDING, cell_height, forget_scroll, is_click, paint_fitted,
 };
 use crate::bursts::{Line, Place};
 use crate::crop;
@@ -42,8 +42,7 @@ impl App {
         let in_view = &mut self.in_view;
         // The mouse wheel scrolls the strip sideways, without Shift.
         ui.style_mut().always_scroll_the_only_direction = true;
-        let area_name = "strip";
-        start_afresh(ui, area_name, self.picks);
+        let area_name = ("strip", self.picks);
         let mut area = egui::ScrollArea::horizontal()
             .id_salt(area_name)
             .auto_shrink(false);
@@ -128,8 +127,7 @@ impl App {
         let selection = &self.selection;
         let in_view = &mut self.in_view;
         let lines = rows.len().div_ceil(columns);
-        let area_name = "grid";
-        start_afresh(ui, area_name, self.picks);
+        let area_name = ("grid", self.picks);
         let mut area = egui::ScrollArea::vertical()
             .id_salt(area_name)
             .auto_shrink(false);
