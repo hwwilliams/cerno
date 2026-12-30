@@ -604,4 +604,5 @@ These are transitions that Cerno gets wrong or lacks today:
 
 - A photo whose permissions are put right stays failed, because no event leads out of that state (#473).
 - After an undo on photos that weren't read yet, a mark key goes by marks that aren't known (#474).
-- A sidecar that is a link isn't read again when the file it leads to changes (#472).
+- A photo that is a link isn't loaded again when the file it leads to changes (#510).
+- A link to a drive that doesn't answer can hold up the news of every other photo (#511).
