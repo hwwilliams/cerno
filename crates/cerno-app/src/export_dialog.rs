@@ -234,9 +234,13 @@ struct Sidecars {
     applied: usize,
     /// How many have a tilted one, which it doesn't (D-184).
     tilted: usize,
+    /// How many have a crop that can't be read, which it doesn't apply.
+    unreadable_crop: usize,
     borders: usize,
     /// How many have a sidecar that can't be read. An export that asks for crops or borders leaves them out.
     unreadable: usize,
+    /// How many have a sidecar that opens but holds a turn that isn't a number from 1 to 8.
+    unreadable_turn: usize,
     /// Whether some haven't been read yet, so the counts may still go up.
     reading: bool,
 }
@@ -252,9 +256,11 @@ impl Sidecars {
                     match marks.crop(key) {
                         Some(SavedCrop::Straight(_)) => sidecars.applied += 1,
                         Some(SavedCrop::Tilted) => sidecars.tilted += 1,
-                        Some(SavedCrop::Damaged) | None => {}
+                        Some(SavedCrop::Damaged) => sidecars.unreadable_crop += 1,
+                        None => {}
                     }
                     sidecars.borders += usize::from(marks.border(key).is_some());
+                    sidecars.unreadable_turn += usize::from(marks.has_unreadable_turn(key));
                 }
             }
         }
@@ -282,9 +288,29 @@ impl Sidecars {
                 1 => text += " 1 has a tilted crop, so it's exported whole.",
                 n => text += &format!(" {n} have a tilted crop, so they're exported whole."),
             }
+            match self.unreadable_crop {
+                0 => {}
+                1 => text += " 1 has a crop that can't be read, so it's exported whole.",
+                n => {
+                    text +=
+                        &format!(" {n} have a crop that can't be read, so they're exported whole.");
+                }
+            }
         }
         if picked.border && self.borders > 0 {
             text += &format!(" {} with a border.", self.borders);
+        }
+        match self.unreadable_turn {
+            0 => {}
+            1 => {
+                text +=
+                    " 1 has a turn that can't be read, so a saved turn could be missing from it."
+            }
+            n => {
+                text += &format!(
+                    " {n} have a turn that can't be read, so saved turns could be missing from them."
+                )
+            }
         }
         match self.unreadable {
             0 => {}
@@ -298,17 +324,28 @@ impl Sidecars {
     }
 
     /// The same, for an export without crops and borders. It turns each photo as its sidecar says, or as the
-    /// camera did when the sidecar can't be read.
+    /// camera did when the sidecar or its turn can't be read.
     fn turns_text(&self) -> String {
         if self.reading {
             return " Still checking the sidecars.".to_owned();
         }
-        match self.unreadable {
-            0 => String::new(),
-            1 => " 1 has a sidecar that can't be read, so a saved turn could be missing from it."
-                .to_owned(),
-            n => format!(
+        match (self.unreadable, self.unreadable_turn) {
+            (0, 0) => String::new(),
+            (1, 0) => {
+                " 1 has a sidecar that can't be read, so a saved turn could be missing from it."
+                    .to_owned()
+            }
+            (n, 0) => format!(
                 " {n} have a sidecar that can't be read, so saved turns could be missing from them."
+            ),
+            (0, 1) => " 1 has a turn that can't be read, so a saved turn could be missing from it."
+                .to_owned(),
+            (0, n) => format!(
+                " {n} have a turn that can't be read, so saved turns could be missing from them."
+            ),
+            (a, b) => format!(
+                " {} have a sidecar or turn that can't be read, so saved turns could be missing from them.",
+                a + b
             ),
         }
     }
@@ -1492,6 +1529,41 @@ mod tests {
         assert_eq!(
             summary(&shoot, false, false),
             " Still checking the sidecars."
+        );
+
+        // A damaged crop and an unreadable turn are counted too.
+        let bad_crop = concat!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">"#,
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+            r#"<rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" "#,
+            r#"crs:HasCrop="True" crs:CropLeft="0.1"/>"#,
+            r#"</rdf:RDF></x:xmpmeta>"#,
+        );
+        let bad_turn = concat!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">"#,
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+            r#"<rdf:Description xmlns:tiff="http://ns.adobe.com/tiff/1.0/" "#,
+            r#"tiff:Orientation="9"/>"#,
+            r#"</rdf:RDF></x:xmpmeta>"#,
+        );
+        fs::write(shoot.root.join("a.xmp"), bad_crop).unwrap();
+        fs::write(shoot.root.join("b.xmp"), bad_turn).unwrap();
+        let _ = fs::remove_file(shoot.root.join("c.xmp"));
+        read(&mut shoot);
+        assert_eq!(
+            summary(&shoot, true, true),
+            " 1 has a crop that can't be read, so it's exported whole. \
+             1 has a turn that can't be read, so a saved turn could be missing from it."
+        );
+        assert_eq!(
+            summary(&shoot, false, false),
+            " 1 has a turn that can't be read, so a saved turn could be missing from it."
+        );
+        fs::write(shoot.root.join("c.xmp"), "<not a sidecar").unwrap();
+        read(&mut shoot);
+        assert_eq!(
+            summary(&shoot, false, false),
+            " 2 have a sidecar or turn that can't be read, so saved turns could be missing from them."
         );
     }
 
