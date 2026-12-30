@@ -708,7 +708,7 @@ mod tests {
     fn a_start_after_the_window_closed_waits_for_its_cerno_to_end() {
         let (_tmp, folder) = runtime();
         let (server, woken) = serve(&folder);
-        server.mailbox().close();
+        server.mailbox().close(None);
         let ending = thread::spawn(move || {
             thread::sleep(Duration::from_millis(300));
             drop(server);

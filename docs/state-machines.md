@@ -541,6 +541,7 @@ The [kill tests](test-plan.md#kill-tests) stop Cerno partway through these steps
 | Closed | The process ends | The lock is free |
 
 - The mailbox holds one request. A newer folder takes the place of an older one, and a request to come to the front never takes a folder's place.
+- A window that closes with a folder not yet opened starts Cerno again on it (`closing_the_window_keeps_a_folder_that_waits_to_open`, `closing_the_window_keeps_a_folder_it_hasnt_taken`).
 - A closed mailbox takes nothing, so a start after that never hands its folder to a Cerno that won't open it.
 
 ### A folder from outside
@@ -604,4 +605,3 @@ These are transitions that Cerno gets wrong or lacks today:
 - After an undo on photos that weren't read yet, a mark key goes by marks that aren't known (#474).
 - A sidecar that is a link isn't read again when the file it leads to changes (#472).
 - The key of a move target rewrites a photo that already has that mark, when the photo wasn't read yet and its mark writes the folder in another way (#475).
-- A folder from a later start is dropped when the window closes after accepting it and before opening it (#491).

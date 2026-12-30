@@ -117,6 +117,9 @@ fn main() -> eframe::Result {
         }),
         ..Default::default()
     };
+    // Asked for what the window never opened, once it has closed.
+    #[cfg(target_os = "linux")]
+    let closing = requests.clone();
     let place = Place::of_this_copy();
     let offer = Offer::at(&place);
     let restart = Restart::default();
@@ -189,15 +192,38 @@ fn main() -> eframe::Result {
     // Once the window has closed and its files are saved, the new version opens on the same folder
     // (D-135). This comes after the socket closes, so the new version doesn't hand its folder to
     // this one, and after the marker is finished, so it doesn't report a crash.
-    if ended.is_ok()
-        && let Some(folder) = restart.take()
-        && let Err(e) = place.relaunch(folder.as_deref())
-    {
-        log::error!("Can't start the new version: {e}");
+    // A folder that was accepted and hasn't opened when the window closes opens in a new one (#491).
+    // Only on Linux does a later start quit once its folder is accepted.
+    #[cfg(target_os = "linux")]
+    let left_over = closing.left_over();
+    #[cfg(not(target_os = "linux"))]
+    let left_over = None;
+    if ended.is_ok() {
+        start_again(&place, restart.take(), left_over);
     }
     // The window logs "Closed" as it goes, so this is for a window that never opened.
     log::logger().flush();
     ended
+}
+
+/// Starts Cerno again once its window has closed, for an update that asked to `restart`, or on the
+/// folder or photo `left_over` that the window never opened.
+fn start_again(place: &Place, restart: Option<Option<PathBuf>>, left_over: Option<PathBuf>) {
+    let started = match (restart, left_over) {
+        (Some(folder), left_over) => place.relaunch(left_over.or(folder).as_deref()),
+        (None, Some(path)) => match place {
+            // Its program is inside a mount that goes when this process ends.
+            Place::AppImage(_) => place.relaunch(Some(&path)),
+            _ => std::process::Command::new(this_program())
+                .arg(path)
+                .spawn()
+                .map(drop),
+        },
+        (None, None) => return,
+    };
+    if let Err(e) = started {
+        log::error!("Can't start Cerno again: {e}");
+    }
 }
 
 /// What starts this same Cerno again. On Linux, it still does after an update has replaced the file.

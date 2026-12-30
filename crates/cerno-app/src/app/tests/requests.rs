@@ -371,3 +371,28 @@ fn a_folder_from_a_later_start_waits_for_the_export_to_end() {
     let exported = fs::read_dir(tmp.path().join("export")).unwrap().count();
     assert_eq!(exported, 2);
 }
+
+/// The sender has quit by the time a folder waits, so closing the window has to keep it (#491).
+#[test]
+fn closing_the_window_keeps_a_folder_that_waits_to_open() {
+    let (_tmp, mailbox, mut harness) = plan_taking_requests();
+    let second = shoot(&["z.jpg"]);
+    harness.get_by_label("c").click();
+    harness.run();
+    opens_later(&mut harness, &mailbox, second.path(), "this dialog closes");
+    drop(harness);
+    let left_over = mailbox
+        .left_over()
+        .map(|path| fs::canonicalize(path).unwrap());
+    assert_eq!(left_over, Some(fs::canonicalize(second.path()).unwrap()));
+}
+
+#[test]
+fn closing_the_window_keeps_a_folder_it_hasnt_taken() {
+    let app = App::new(&egui::Context::default(), None, None);
+    let (mailbox, harness) = taking_requests(app);
+    let second = shoot(&["z.jpg"]);
+    mailbox.put(Request::Open(second.path().into()));
+    drop(harness);
+    assert_eq!(mailbox.left_over(), Some(second.path().into()));
+}
