@@ -335,7 +335,7 @@ impl Watching {
 /// limit on watched folders, so Cerno looks at the files now and then.
 struct Links {
     /// Those of each folder that has any, and the file each one leads to as last looked at. None when
-    /// there's no file.
+    /// there was no file, or it couldn't be looked at.
     folders: HashMap<PathBuf, HashMap<PathBuf, Option<Found>>>,
     /// When to look next.
     at: Instant,
@@ -348,8 +348,9 @@ struct Links {
 /// What a look at the files that sidecars link to found.
 #[derive(Debug)]
 pub(crate) struct Looked {
-    /// The links that lead to another file than before, to a changed one, or to none any more.
-    changed: Vec<(PathBuf, Option<Found>)>,
+    /// The links that lead to another file than before, to a changed one, or to none any more. Those
+    /// whose file couldn't be looked at too.
+    changed: Vec<(PathBuf, io::Result<Option<Found>>)>,
     took: Duration,
 }
 
@@ -369,9 +370,10 @@ impl Links {
         if linked.is_empty() {
             return;
         }
-        // One known already keeps what it had. If its file changed since, the next look finds that.
+        // One known already keeps what it had. If its file changed since, the next look finds that. One
+        // that leads nowhere now has its sidecar left out, so its file is news again once it's back.
         let linked = linked.into_iter().map(|(path, now)| {
-            let file = old.get(&path).copied().unwrap_or(now);
+            let file = old.get(&path).map_or(now, |old| now.and(*old));
             (path, file)
         });
         self.folders.insert(folder.to_path_buf(), linked.collect());
@@ -397,8 +399,8 @@ impl Links {
                 .into_iter()
                 .take_while(|_| !cancel.load(Ordering::Relaxed))
                 .filter_map(|(path, old)| {
-                    let now = linked_file(&path).unwrap_or(old);
-                    (now != old).then_some((path, now))
+                    let now = linked_file(&path);
+                    (now.as_ref().ok() != Some(&old)).then_some((path, now))
                 })
                 .collect();
             let took = began.elapsed();
@@ -410,25 +412,30 @@ impl Links {
     }
 
     /// Takes in what a look found. Gives the links that are still there and lead to something else now.
+    /// An error is no news, as when a network drive doesn't answer. The file is news once it can be
+    /// looked at again, since the sidecar may have been read meanwhile.
     fn take_in(&mut self, looked: Looked) -> Vec<PathBuf> {
         self.looking = false;
         self.at = Instant::now() + LOOK.max(4 * looked.took);
         let changed = looked.changed.into_iter().filter_map(|(path, now)| {
             let links = self.folders.get_mut(path.parent()?)?;
-            *links.get_mut(&path)? = now;
-            Some(path)
+            let file = links.get_mut(&path)?;
+            let is_news = now.is_ok();
+            *file = now.unwrap_or(None);
+            is_news.then_some(path)
         });
         changed.collect()
     }
 }
 
-/// The file that the link at `path` leads to. None when there's none. An error is no news of the file,
-/// as when a network drive doesn't answer.
+/// The file that the link at `path` leads to. None when there's none.
 fn linked_file(path: &Path) -> io::Result<Option<Found>> {
     match std::fs::metadata(path) {
         Ok(meta) => Ok(Some(Found::new(&meta))),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
+        Err(e) => match e.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => Ok(None),
+            _ => Err(e),
+        },
     }
 }
 
@@ -1897,7 +1904,9 @@ mod tests {
         let f = away.join("f.xmp");
         let before = linked_file(&f).unwrap();
         let saved = fs::metadata(&f).unwrap().modified().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
         while linked_file(&f).unwrap() == before {
+            assert!(Instant::now() < deadline, "its time never moved");
             let mut kept = File::options().write(true).open(&f).unwrap();
             kept.write_all(b"other").unwrap();
             kept.set_modified(saved).unwrap();
@@ -1938,6 +1947,54 @@ mod tests {
     }
 
     #[test]
+    fn a_linked_sidecar_is_news_once_its_file_can_be_read_again() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = shoot(&["shoot/a.jpg", "away/a.xmp"]);
+        let (root, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
+        let (link, between) = (root.join("a.xmp"), tmp.path().join("between"));
+        symlink(between.join("a.xmp"), &link).unwrap();
+        // The sidecar's file stays as it is all along. Only the way there changes.
+        let lead_to = |to: &Path| {
+            _ = fs::remove_file(&between);
+            symlink(to, &between).unwrap();
+        };
+        lead_to(&away);
+        let (send, heard) = mpsc::channel();
+        let mut links = Links::new(send);
+        links.note(&root, list(&root).unwrap().linked_sidecars);
+        let look = |links: &mut Links| {
+            links.at = Instant::now();
+            links.look(Arc::new(AtomicBool::new(false)));
+            let Ok(Message::Looked(looked)) = heard.recv_timeout(Duration::from_secs(20)) else {
+                panic!("the look never ended");
+            };
+            links.take_in(looked)
+        };
+        let nothing = [""; 0].map(PathBuf::from);
+        assert_eq!(look(&mut links), nothing);
+
+        // A link to itself gives an error, as a drive that doesn't answer does.
+        lead_to(&between);
+        assert_eq!(look(&mut links), nothing);
+        assert_eq!(look(&mut links), nothing);
+        lead_to(&away);
+        assert_eq!(look(&mut links), [link.clone()]);
+        assert_eq!(look(&mut links), nothing);
+
+        // Its folder is read again meanwhile, which leaves the sidecar out.
+        lead_to(&tmp.path().join("none"));
+        links.note(&root, list(&root).unwrap().linked_sidecars);
+        lead_to(&away);
+        links.note(&root, list(&root).unwrap().linked_sidecars);
+        assert_eq!(look(&mut links), [link.clone()]);
+
+        // A file in the place of a folder on the way.
+        lead_to(&away.join("a.xmp"));
+        assert_eq!(look(&mut links), [link]);
+    }
+
+    #[test]
     fn only_folders_with_linked_sidecars_are_looked_at_and_one_look_at_a_time() {
         let tmp = shoot(&["a.jpg", "a.xmp", "sub/b.jpg", ".away/b.xmp"]);
         let root = tmp.path();
@@ -1964,7 +2021,7 @@ mod tests {
             assert_eq!(follower.watching.links.due(), None, "it's looking");
             // The drive took a minute to answer.
             let looked = |path: &Path| Looked {
-                changed: vec![(path.to_path_buf(), None)],
+                changed: vec![(path.to_path_buf(), Ok(None))],
                 took: Duration::from_secs(60),
             };
             let links = &mut follower.watching.links;
