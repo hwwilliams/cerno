@@ -1412,9 +1412,10 @@ mod tests {
 
     #[test]
     fn values_are_escaped_and_read_back() {
-        let target = "./a & <b> \"c\"";
-        let xml = with_mark(None, moved(target).as_ref()).unwrap().unwrap();
-        assert_eq!(mark_of(&xml), moved(target));
+        for target in ["./a & <b> \"c\"", " été/üppig "] {
+            let xml = with_mark(None, moved(target).as_ref()).unwrap().unwrap();
+            assert_eq!(mark_of(&xml), moved(target));
+        }
     }
 
     #[test]
