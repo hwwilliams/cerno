@@ -165,8 +165,10 @@ fn a_panic_in_the_window_counts_as_closing_on_an_error() {
     let name = "a_panic_in_the_window_counts_as_closing_on_an_error";
     if let Some(folder) = std::env::var_os(CRASH_CHILD).map(PathBuf::from) {
         let mut harness = crashing_window(&folder);
+        harness.state_mut().settings.pick_folder =
+            Box::new(|_| panic!("set off on purpose in the window by a test"));
         harness.run();
-        PANIC_IN_WINDOW.store(true, std::sync::atomic::Ordering::Relaxed);
+        harness.get_by_label(OPEN_FOLDER).click();
         harness.step();
         unreachable!("the frame panics");
     }
