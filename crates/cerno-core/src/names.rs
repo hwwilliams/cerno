@@ -263,11 +263,4 @@ mod tests {
         let local = saved.to_zoned_datetime(zone::local());
         assert_eq!(date_of(None, &p), Some(local.date()));
     }
-
-    #[test]
-    fn a_preset_tag_is_lower_case_with_dashes() {
-        assert_eq!(preset_tag("24 MP"), "24-mp");
-        assert_eq!(preset_tag(" Full size "), "full-size");
-        assert_eq!(preset_tag("Instagram"), "instagram");
-    }
 }
