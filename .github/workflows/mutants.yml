@@ -10,7 +10,6 @@ on:
     paths:
       - "crates/cerno-core/**"
       - ".cargo/mutants.toml"
-      - "tools/mutants-summary.py"
       - ".github/workflows/mutants.yml"
 
 permissions:
@@ -63,14 +62,14 @@ jobs:
             --in-diff "$RUNNER_TEMP/pull-request.diff" --jobs 2 --output "$RUNNER_TEMP" ||
             status=$?
           # 2 means a change was missed, 3 that one timed out, and 124 that the run ran out of
-          # time. The summary reports each of them. Any other failure, such as tests that fail
-          # without a change, fails the run.
+          # time. Any other failure, such as tests that fail without a change, fails the run.
           case $status in 0 | 2 | 3 | 124) ;; *) exit "$status" ;; esac
-      # Not when a step before it failed, since then nothing was tested.
+      # cargo-mutants' own lists. It writes none when the pull request changes no line it can change.
       - name: Write the summary
         if: always() && steps.mutants.outcome != 'skipped'
         run: |
-          failed=()
-          if [[ "${{ steps.mutants.outcome }}" == failure ]]; then failed=(--run-failed); fi
-          python3 tools/mutants-summary.py "$RUNNER_TEMP/mutants.out" "${failed[@]}" |
-            tee -a "$GITHUB_STEP_SUMMARY"
+          for list in missed timeout; do
+            printf '### %s\n\n```\n' "$list"
+            cat "$RUNNER_TEMP/mutants.out/$list.txt" || echo "No list. The step before says why."
+            printf '```\n\n'
+          done >> "$GITHUB_STEP_SUMMARY"
