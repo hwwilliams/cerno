@@ -3,7 +3,7 @@
 //! The rest come in short batches, so the current photo never waits long. The groups under the
 //! thumbnails need them all (D-99).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -37,6 +37,8 @@ pub struct Details {
     /// The photos being read. The next ones start once it's done, so the photo that's current by then
     /// comes first.
     loading: Option<Task<Vec<(PathBuf, Loaded)>>>,
+    /// The photos whose file may have become readable since that began. One that fails is tried again.
+    retry: HashSet<PathBuf>,
     /// Leaves out the details asked for before the window started over or their photo changed.
     generations: Generations,
     version: u64,
@@ -61,6 +63,7 @@ impl Details {
             near: Vec::new(),
             rest: VecDeque::new(),
             loading: None,
+            retry: HashSet::new(),
             generations: Generations::default(),
             version: 0,
         }
@@ -81,7 +84,11 @@ impl Details {
             return;
         };
         self.loading = None;
+        let retry = std::mem::take(&mut self.retry);
         for (key, loaded) in read.unwrap_or_default() {
+            if loaded.details.is_none() && retry.contains(&key) {
+                continue;
+            }
             if loaded.generation == self.generations.of(&key) {
                 // A read that failed leaves the cache as it was, maybe with the old ones.
                 if loaded.details.is_some() {
@@ -186,6 +193,22 @@ impl Details {
     /// before show until the new ones come.
     pub fn renew(&mut self, key: &Path) {
         self.generations.change(key);
+    }
+
+    /// Has the details of a photo that failed read again when they're next asked for, since its file may
+    /// be readable now. Those that loaded stay. Returns whether they had failed. `want_all` then has to
+    /// ask for them, unless the photo is near the current one.
+    pub fn retry(&mut self, key: &Path) -> bool {
+        // It may be refused just now.
+        if self.loading.is_some() && !self.is_done(key) {
+            self.retry.insert(key.to_path_buf());
+        }
+        let failed = (self.loaded.get(key.as_os_str())).is_some_and(|l| l.details.is_none());
+        if failed {
+            self.loaded.remove(key.as_os_str());
+            self.version += 1;
+        }
+        failed
     }
 
     /// Whether the photo's details, by its key, have loaded since it last changed or can't be read, so
@@ -355,6 +378,33 @@ mod tests {
         assert!(want_a(&mut details));
         finish(&mut details);
         assert_eq!(details.get(key(&a)), None);
+    }
+
+    #[test]
+    fn only_details_that_failed_are_tried_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = plain(tmp.path(), "a");
+        let mut details = Details::new(&egui::Context::default(), None);
+        let load = |details: &mut Details| {
+            details.want([(key(&a), &a)]);
+            let loads = details.loading.is_some();
+            finish(details);
+            loads
+        };
+        std::fs::remove_file(key(&a)).unwrap();
+        assert!(load(&mut details));
+        assert!(!load(&mut details));
+        assert!(details.retry(key(&a)));
+        // It's refused just before its file is there.
+        details.want([(key(&a), &a)]);
+        assert!(!details.retry(key(&a)), "nothing is known of it");
+        finish(&mut details);
+        assert!(!details.is_done(key(&a)));
+        plain(tmp.path(), "a");
+        assert!(load(&mut details));
+        assert!(details.get(key(&a)).is_some());
+        assert!(!details.retry(key(&a)));
+        assert!(!load(&mut details), "it's read already");
     }
 
     #[test]

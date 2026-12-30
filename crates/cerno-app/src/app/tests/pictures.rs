@@ -465,6 +465,69 @@ fn a_folder_with_no_photos_lets_go_of_the_last_ones_pictures() {
     assert!(matches!(app.picture.get(&key), Shown::Loading));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_photo_loads_once_its_file_can_be_read_and_one_that_shows_doesnt_load_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let [a, b] = ["a.jpg", "b.jpg"].map(|name| tmp.path().join(name));
+    let allow = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for path in [&a, &b] {
+        fs::write(path, crate::thumbs::tests::jpeg(600, 400)).unwrap();
+        // Long enough ago that Cerno doesn't keep an eye on it.
+        let file = File::options().write(true).open(path).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    }
+    allow(&a, 0o000);
+    // Root can read any file.
+    if fs::read(&a).is_ok() {
+        return;
+    }
+    let app = App::new(&egui::Context::default(), Some(tmp.path().into()), None);
+    let mut app = app.with_settings(None, Settings::default(), None);
+    settle(&mut app);
+    let mut harness = crate::one_device::builder()
+        .with_size([1000.0, 900.0])
+        .build_eframe(|cc| styled(cc, app));
+    // What shows of a photo: its thumbnail, its picture and its shot details.
+    let shown = |app: &mut App, key: &Path| {
+        let thumb = match app.thumbs.get(key) {
+            Thumb::Ready(texture) => Some(texture.id()),
+            _ => None,
+        };
+        let picture = matches!(app.picture.get(key), Shown::Ready(_));
+        (thumb, picture, app.details.get(key).is_some())
+    };
+    waits::until(&mut harness, "a's failure and b's picture", |h| {
+        let app = h.state_mut();
+        let failed = matches!(app.thumbs.get(&a), Thumb::Failed)
+            && matches!(app.picture.get(&a), Shown::Failed)
+            && app.details.is_done(&a);
+        failed && matches!(shown(app, &b), (Some(_), true, true))
+    });
+    harness.key_press(egui::Key::E);
+    step_until(&mut harness, "the export dialog", |h| {
+        h.query_by_label_contains("Export 1 photo").is_some()
+    });
+    let size = "24 MP: 600 × 400 px (0.2 MP), quality 90";
+    assert!(harness.query_by_label(size).is_none());
+    let before = shown(harness.state_mut(), &b);
+
+    // The news of b comes first or with that of a.
+    allow(&b, 0o600);
+    allow(&a, 0o600);
+    waits::until(&mut harness, "a's thumbnail, picture and details", |h| {
+        matches!(shown(h.state_mut(), &a), (Some(_), true, true))
+    });
+    step_until(&mut harness, size, |h| h.query_by_label(size).is_some());
+    // On macOS, the news of a file goes on telling that it was made.
+    if cfg!(target_os = "linux") {
+        assert_eq!(shown(harness.state_mut(), &b), before);
+    }
+}
+
 #[test]
 fn a_picture_in_a_border_loads_in_steps_up_to_the_raws_preview() {
     assert_eq!(stepped(1.0, None), 1.0);
