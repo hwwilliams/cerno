@@ -227,32 +227,12 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 
 ## Scope
 
+This table lists what isn't built yet. The [changelog](../CHANGELOG.md) lists what is built.
+
 | Tier | Feature |
 |---|---|
-| First build | Browser view in both layouts (strip and grid), with a recursive folder tree (D-31) |
-| First build | Full view; next and previous with preloading; fit and 100% zoom |
-| First build | RAF and JPEG pairing (D-01) |
-| First build | Mark for delete or for a move target; filter by mark; review and edit the plan; apply in one step; trash; clear marks |
-| First build | Cerno's own look: colours, typeface, thumbnail line, mark keys, outlines and contrast (D-109 to D-112, D-118 to D-121) |
-| First build | Shot details on screen (shutter speed, aperture, ISO, focal length, lens) |
-| First build | Release builds for Linux and macOS, with a licence notices file (D-78, D-79, D-80, D-124) |
-| First build | Update Cerno from inside the app, so every published copy can (D-134, D-135) |
-| First build | A log file on disk (D-147 to D-152) |
-| First build | Crash reports (D-154 to D-159), and a button that copies the system details for a bug report |
-| First build | The changes in each version, shown in the update dialog |
-| First build | Open a folder in the Cerno that's already open, or drop it on the window or the Dock icon (D-140 to D-142, D-160, D-161) |
-| First build | Linux packages for Debian, Ubuntu, Fedora, openSUSE and Arch, beside the AppImage (D-175) |
-| First build | A guide to reporting a bug or sending a change, with issue forms |
 | First build | README with screenshots (D-81) |
-| Next | Export: shrink JPEGs to a size preset; convert RAF to JPEG; remove GPS and other metadata |
-| Next | Crop, free or by ratio, saved in XMP, applied at export |
-| Next | Two photos side by side: the next one, or any two selected |
-| Next | Film recipes, named in Settings and shown on the photos that match (D-58) |
-| Next | Border, with shot details as text (D-56) |
-| Next | Open a photo in Cerno from the file manager (D-176) |
-| Next | GIF, PNG, WebP, SVG, BMP and ICO files as still pictures, to look at only (D-180) |
-| Next | JPEGs whose names end in `.jfif` or `.jpe` (D-70) |
-| Next | Marks and ratings for all the selected photos at once (D-190) |
+| Next | Rate all the selected photos at once (D-190) |
 | Next | Choose which actions go on to the next photo (D-191) |
 | Next | Star ratings, with a filter (D-187 to D-189) |
 | Next | Show a photo with a wider color space in the right colors (D-194) |
@@ -269,15 +249,6 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Later | Show HDR photos in HDR (D-198), and Radiance HDR and OpenEXR files (D-204) |
 | Later | Mark and export PNG and WebP files (D-193, D-199) |
 | Later | Play animated GIFs, and then animated PNG and WebP files (D-205) |
-| Later | Show the focus point, and zoom to it (D-98) |
-| Later | Group bursts and brackets in the strip and grid (D-99, D-131) |
-| Later | Show clipped highlights (D-100) |
-| Later | Go to the next unmarked photo (D-101) |
-| Later | Open a photo in another app, or show it in its folder (D-102) |
-| Later | Pick up photos and sidecars that other apps add or change (D-103) |
-| Later | Return to the last photo viewed in each folder (D-104) |
-| Later | Turn a photo 90° (D-105) |
-| Later | Sharpen developed raws (D-108) |
 | Later | Show Cerno in other languages (D-126, D-133) |
 | Out of scope | Library-wide catalog and search; color labels; raw editing beyond conversion; card import (D-11); AVIF and JPEG XL photos; the formats that D-204 rules out; an AppImage for ARM64 Linux |
 
