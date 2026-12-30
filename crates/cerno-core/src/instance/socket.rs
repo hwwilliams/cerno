@@ -115,7 +115,7 @@ fn is_between_cernos(e: &io::Error) -> bool {
 /// Takes the lock in `folder`, making the folder when it isn't there, and listens on its socket. None
 /// when another Cerno holds the lock. A socket whose lock no one holds was left by a Cerno that crashed,
 /// and this one takes its place.
-fn claim(folder: &Path) -> io::Result<Option<Claimed>> {
+pub fn claim(folder: &Path) -> io::Result<Option<Claimed>> {
     make_private(folder)?;
     let file = OpenOptions::new()
         .read(true)
@@ -708,7 +708,7 @@ mod tests {
     fn a_start_after_the_window_closed_waits_for_its_cerno_to_end() {
         let (_tmp, folder) = runtime();
         let (server, woken) = serve(&folder);
-        server.mailbox().close(None);
+        server.mailbox().close(None, |_| true);
         let ending = thread::spawn(move || {
             thread::sleep(Duration::from_millis(300));
             drop(server);

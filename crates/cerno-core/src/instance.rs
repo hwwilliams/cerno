@@ -2,14 +2,14 @@
 //! or photo.
 //! On Linux the request comes through a socket, and the window takes it from a mailbox.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[cfg(target_os = "linux")]
 mod socket;
 
 #[cfg(target_os = "linux")]
-pub use socket::{Claimed, Server, Start, folder, start};
+pub use socket::{Claimed, Server, Start, claim, folder, start};
 
 /// What a later start asks of the Cerno that runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,12 +62,13 @@ impl Mailbox {
     /// and a later start then waits for it to end (D-141).
     ///
     /// `waiting` is a folder or photo the window had taken and not yet opened. It's kept for
-    /// [`Mailbox::left_over`], unless a newer one is still in the mailbox.
-    pub fn close(&self, waiting: Option<PathBuf>) {
+    /// [`Mailbox::left_over`], unless a newer one is still in the mailbox and `opens` says the window
+    /// would open it.
+    pub fn close(&self, waiting: Option<PathBuf>, opens: impl FnOnce(&Path) -> bool) {
         let mut held = self.held();
         held.closed = true;
         held.left_over = match held.request.take() {
-            Some(Request::Open(newer)) => Some(newer),
+            Some(Request::Open(newer)) if opens(&newer) => Some(newer),
             _ => waiting,
         };
     }
@@ -108,26 +109,31 @@ mod tests {
         let untaken = Mailbox::default();
         untaken.put(Request::Open("/newer".into()));
         assert_eq!(untaken.left_over(), None);
-        untaken.close(Some("/older".into()));
+        untaken.close(Some("/older".into()), |_| true);
         assert_eq!(untaken.left_over(), Some("/newer".into()));
         assert_eq!(untaken.left_over(), None);
 
         let front = Mailbox::default();
         front.put(Request::Front);
-        front.close(Some("/taken".into()));
+        front.close(Some("/taken".into()), |_| true);
         assert_eq!(front.left_over(), Some("/taken".into()));
 
         let nothing = Mailbox::default();
         nothing.put(Request::Front);
-        nothing.close(None);
+        nothing.close(None, |_| true);
         assert_eq!(nothing.left_over(), None);
+
+        let refused = Mailbox::default();
+        refused.put(Request::Open("/elsewhere".into()));
+        refused.close(Some("/taken".into()), |_| false);
+        assert_eq!(refused.left_over(), Some("/taken".into()));
     }
 
     #[test]
     fn a_closed_mailbox_takes_no_more_requests() {
         let mailbox = Mailbox::default();
         assert!(mailbox.put(Request::Open("/a".into())));
-        mailbox.close(None);
+        mailbox.close(None, |_| true);
         assert_eq!(mailbox.take(), None);
         assert!(!mailbox.put(Request::Front));
         assert_eq!(mailbox.take(), None);
