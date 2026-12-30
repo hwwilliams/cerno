@@ -5,7 +5,7 @@ use std::io;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use crate::file::LinkedFile;
+use crate::export::Found;
 use crate::pairing::{FileType, Photo, file_type, pair};
 
 /// A folder in the tree, with its own photos and its subfolders.
@@ -107,7 +107,7 @@ pub(crate) struct Listing {
     pub(crate) dirs: Vec<PathBuf>,
     /// The sidecars that are links, those to nothing included, and the file each one leads to as it
     /// was then.
-    pub(crate) linked_sidecars: Vec<(PathBuf, Option<LinkedFile>)>,
+    pub(crate) linked_sidecars: Vec<(PathBuf, Option<Found>)>,
 }
 
 pub(crate) fn is_hidden(name: &OsStr) -> bool {
@@ -145,7 +145,7 @@ pub(crate) fn list(dir: &Path) -> io::Result<Listing> {
             // `fs::metadata` follows the link, so a link to a file counts.
             let meta = std::fs::metadata(&path).ok();
             if matches!(file_type(&path), Some(FileType::Xmp)) {
-                let file = meta.as_ref().map(LinkedFile::of_meta);
+                let file = meta.as_ref().map(Found::new);
                 listing.linked_sidecars.push((path.clone(), file));
             }
             if meta.is_some_and(|meta| meta.is_file()) {
