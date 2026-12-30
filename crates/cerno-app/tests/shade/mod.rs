@@ -1,4 +1,4 @@
-//! How far a dialog has faded in, for the window tests and the dialogs' speed test.
+//! How far a dialog has faded in, for the window tests.
 
 use cerno_app::app::App;
 use cerno_app::look;
