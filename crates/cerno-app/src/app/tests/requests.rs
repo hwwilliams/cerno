@@ -371,3 +371,43 @@ fn a_folder_from_a_later_start_waits_for_the_export_to_end() {
     let exported = fs::read_dir(tmp.path().join("export")).unwrap().count();
     assert_eq!(exported, 2);
 }
+
+/// The sender has quit by the time a folder waits, so closing the window has to keep it (#491).
+#[test]
+fn closing_the_window_keeps_a_folder_that_waits_to_open() {
+    let (_tmp, mailbox, mut harness) = plan_taking_requests();
+    let second = shoot(&["z.jpg"]);
+    harness.get_by_label("c").click();
+    harness.run();
+    opens_later(&mut harness, &mailbox, second.path(), "this dialog closes");
+    drop(harness);
+    let left_over = mailbox
+        .left_over()
+        .map(|path| fs::canonicalize(path).unwrap());
+    assert_eq!(left_over, Some(fs::canonicalize(second.path()).unwrap()));
+}
+
+#[test]
+fn closing_the_window_keeps_a_folder_it_hasnt_taken() {
+    let app = App::new(&egui::Context::default(), None, None);
+    let (mailbox, harness) = taking_requests(app);
+    let second = shoot(&["z.jpg"]);
+    mailbox.put(Request::Open(second.path().into()));
+    drop(harness);
+    assert_eq!(mailbox.left_over(), Some(second.path().into()));
+}
+
+/// The window still runs one frame after it's asked to close, and nothing it opens then is shown.
+#[test]
+fn a_folder_that_arrives_as_the_window_closes_is_kept() {
+    let app = App::new(&egui::Context::default(), None, None);
+    let (mailbox, mut harness) = taking_requests(app);
+    let second = shoot(&["z.jpg"]);
+    mailbox.put(Request::Open(second.path().into()));
+    let viewports = &mut harness.input_mut().viewports;
+    let root = viewports.entry(egui::ViewportId::ROOT).or_default();
+    root.events.push(egui::ViewportEvent::Close);
+    harness.step();
+    drop(harness);
+    assert_eq!(mailbox.left_over(), Some(second.path().into()));
+}

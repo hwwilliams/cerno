@@ -115,7 +115,7 @@ fn is_between_cernos(e: &io::Error) -> bool {
 /// Takes the lock in `folder`, making the folder when it isn't there, and listens on its socket. None
 /// when another Cerno holds the lock. A socket whose lock no one holds was left by a Cerno that crashed,
 /// and this one takes its place.
-fn claim(folder: &Path) -> io::Result<Option<Claimed>> {
+pub fn claim(folder: &Path) -> io::Result<Option<Claimed>> {
     make_private(folder)?;
     let file = OpenOptions::new()
         .read(true)
@@ -249,8 +249,6 @@ impl Drop for Server {
         self.stop.store(true, Ordering::SeqCst);
         // Wakes the thread, which gets an error from its wait for the next start and sees `stop`.
         let _ = rustix::net::shutdown(&self.listener, rustix::net::Shutdown::Read);
-        // Wakes any request waiting for the window to take it, so the sender doesn't wait for its deadline.
-        self.mailbox.close();
         // Before the lock is let go, so that a newer Cerno's socket is never removed.
         self.socket.remove();
         drop(self.lock.take());
@@ -263,39 +261,40 @@ fn listen(listener: &UnixListener, mailbox: &Mailbox, stop: &AtomicBool, wake: i
             return;
         }
         match stream {
-            Ok(mut stream) => answer(&mut stream, mailbox, stop, &wake),
+            Ok(mut stream) => {
+                if answer(&mut stream, mailbox, stop) {
+                    wake();
+                }
+            }
             // Such as too many open files. It waits a little rather than try again at once.
             Err(_) => thread::sleep(Duration::from_millis(50)),
         }
     }
 }
 
-/// Reads one request from `stream`, puts it in the mailbox and wakes the window. Replies only once the
-/// window has taken the request. Once this Cerno is quitting, or its window closes the mailbox before
-/// taking the request, it gets no reply, and the sender tries again with the next Cerno.
-fn answer(stream: &mut UnixStream, mailbox: &Mailbox, stop: &AtomicBool, wake: &impl Fn()) {
+/// Reads one request from `stream`, puts it in the mailbox and replies. Gives whether the mailbox got it.
+/// Once this Cerno is quitting, or its window has closed the mailbox, nothing takes the request. It then
+/// gets no reply, and the sender tries again with the next Cerno.
+fn answer(stream: &mut UnixStream, mailbox: &Mailbox, stop: &AtomicBool) -> bool {
     let request = from_this_user(stream)
         .and_then(|()| read_request(stream))
         .and_then(|bytes| Request::from_bytes(&bytes));
     if stop.load(Ordering::SeqCst) {
-        return;
+        return false;
     }
-    let reply = match request {
+    let (reply, taken) = match request {
         Ok(request) => {
-            let Some(waiting) = mailbox.put_waiting(request) else {
-                return;
-            };
-            wake();
-            if !waiting.wait() {
-                return;
+            if !mailbox.put(request) {
+                return false;
             }
-            "ok\n".to_owned()
+            ("ok\n".to_owned(), true)
         }
-        Err(why) => format!("no {why}\n"),
+        Err(why) => (format!("no {why}\n"), false),
     };
     // The sender may have gone, and it's told nothing then.
     let _ = stream.set_write_timeout(Some(READ_WAIT));
     let _ = stream.write_all(reply.as_bytes());
+    taken
 }
 
 /// Whether the program on the other end runs as the same user as this one.
@@ -504,33 +503,6 @@ mod tests {
         [OPEN, path].concat()
     }
 
-    /// Takes the next request from `mailbox`, waiting up to `WAIT`.
-    fn take_soon(mailbox: &Mailbox) -> Option<Request> {
-        let deadline = Instant::now() + WAIT;
-        loop {
-            if let Some(got) = mailbox.take() {
-                return Some(got);
-            }
-            if Instant::now() >= deadline {
-                return None;
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    /// Sends `request` from a later start while another thread takes it from `mailbox`, and gives the
-    /// reply and the request the window took.
-    fn send_and_take(
-        folder: &Path,
-        mailbox: &Mailbox,
-        request: &Request,
-    ) -> (Result<(), String>, Option<Request>) {
-        let (sender_folder, sender_request) = (folder.to_path_buf(), request.clone());
-        let sending = thread::spawn(move || sent(&sender_folder, &sender_request));
-        let got = take_soon(mailbox);
-        (sending.join().unwrap(), got)
-    }
-
     #[test]
     fn a_later_start_hands_its_folder_or_photo_to_the_cerno_that_runs() {
         let (tmp, folder) = runtime();
@@ -541,16 +513,14 @@ mod tests {
         fs::write(&photo, b"").unwrap();
         for (path, times) in [(shoot, 1), (photo, 2)] {
             let open = Request::Open(path);
-            let (reply, got) = send_and_take(&folder, &server.mailbox(), &open);
-            assert_eq!(reply, Ok(()));
-            assert_eq!(got, Some(open));
+            assert_eq!(sent(&folder, &open), Ok(()));
+            assert_eq!(server.mailbox().take(), Some(open));
             assert_eq!(woken.load(Ordering::Relaxed), times);
         }
         assert_eq!(server.mailbox().take(), None);
 
-        let (reply, got) = send_and_take(&folder, &server.mailbox(), &Request::Front);
-        assert_eq!(reply, Ok(()));
-        assert_eq!(got, Some(Request::Front));
+        assert_eq!(sent(&folder, &Request::Front), Ok(()));
+        assert_eq!(server.mailbox().take(), Some(Request::Front));
     }
 
     #[test]
@@ -624,10 +594,8 @@ mod tests {
             "no the path doesn't name a folder or a file\n"
         );
         fs::create_dir(&shoot).unwrap();
-        let mailbox = server.mailbox();
-        let taking = thread::spawn(move || take_soon(&mailbox));
         assert_eq!(send_bytes(&folder, &bytes), "ok\n");
-        assert_eq!(taking.join().unwrap(), Some(Request::Open(shoot)));
+        assert_eq!(server.mailbox().take(), Some(Request::Open(shoot)));
     }
 
     #[test]
@@ -637,14 +605,13 @@ mod tests {
         let mut stalled = UnixStream::connect(folder.join(SOCKET)).unwrap();
         stalled.write_all(b"cerno 1").unwrap();
         let started = Instant::now();
-        let (reply_sent, got) = send_and_take(&folder, &server.mailbox(), &Request::Front);
-        assert_eq!(reply_sent, Ok(()));
+        assert_eq!(sent(&folder, &Request::Front), Ok(()));
         assert!(started.elapsed() < READ_WAIT + Duration::from_secs(2));
         assert_eq!(
             reply(&mut stalled),
             "no the request didn't arrive in time\n"
         );
-        assert_eq!(got, Some(Request::Front));
+        assert_eq!(server.mailbox().take(), Some(Request::Front));
     }
 
     #[test]
@@ -664,14 +631,13 @@ mod tests {
             })
         };
         let started = Instant::now();
-        let (reply_sent, got) = send_and_take(&folder, &server.mailbox(), &Request::Front);
-        assert_eq!(reply_sent, Ok(()));
+        assert_eq!(sent(&folder, &Request::Front), Ok(()));
         assert!(started.elapsed() < READ_WAIT + Duration::from_secs(2));
         assert_eq!(
             reply(&mut trickling),
             "no the request didn't arrive in time\n"
         );
-        assert_eq!(got, Some(Request::Front));
+        assert_eq!(server.mailbox().take(), Some(Request::Front));
         trickle.join().unwrap();
     }
 
@@ -685,12 +651,11 @@ mod tests {
         for shoot in &shoots {
             fs::create_dir(shoot).unwrap();
             send_bytes(&folder, &[0xff; 5000]);
-            let request = Request::Open(shoot.clone());
-            let (reply_sent, got) = send_and_take(&folder, &server.mailbox(), &request);
-            assert_eq!(reply_sent, Ok(()));
-            assert_eq!(got, Some(request));
+            assert_eq!(sent(&folder, &Request::Open(shoot.clone())), Ok(()));
         }
         assert_eq!(woken.load(Ordering::Relaxed), 50);
+        let last = shoots.last().unwrap().clone();
+        assert_eq!(server.mailbox().take(), Some(Request::Open(last)));
         assert_eq!(server.mailbox().take(), None);
     }
 
@@ -698,17 +663,13 @@ mod tests {
     fn a_start_waits_for_a_cerno_that_has_the_lock_but_isnt_answering_yet() {
         let (_tmp, folder) = runtime();
         let claimed = take_lock(&folder);
-        let (tx, rx) = std::sync::mpsc::channel();
         let later = thread::spawn(move || {
             thread::sleep(Duration::from_millis(200));
-            let server = claimed.serve(|| {}).unwrap();
-            let got = take_soon(&server.mailbox());
-            tx.send(got).unwrap();
-            server
+            claimed.serve(|| {}).unwrap()
         });
         assert_eq!(sent(&folder, &Request::Front), Ok(()));
-        assert_eq!(rx.recv_timeout(WAIT), Ok(Some(Request::Front)));
-        let _server = later.join().unwrap();
+        let server = later.join().unwrap();
+        assert_eq!(server.mailbox().take(), Some(Request::Front));
     }
 
     /// A start while the open Cerno quits opens a window of its own once that Cerno has let go of the lock.
@@ -747,7 +708,7 @@ mod tests {
     fn a_start_after_the_window_closed_waits_for_its_cerno_to_end() {
         let (_tmp, folder) = runtime();
         let (server, woken) = serve(&folder);
-        server.mailbox().close();
+        server.mailbox().close(None, |_| true);
         let ending = thread::spawn(move || {
             thread::sleep(Duration::from_millis(300));
             drop(server);
@@ -784,38 +745,14 @@ mod tests {
         assert_eq!(waking.recv_timeout(WAIT), Ok(true));
     }
 
-    /// The window closes after the request reached the mailbox and before it took it (#491).
-    #[test]
-    fn a_folder_that_reaches_the_mailbox_just_before_it_closes_opens_a_new_window() {
-        let (tmp, folder) = runtime();
-        let shoot = tmp.path().join("shoot");
-        fs::create_dir(&shoot).unwrap();
-        let (woke_tx, woke_rx) = std::sync::mpsc::channel();
-        let server = take_lock(&folder)
-            .serve(move || {
-                let _ = woke_tx.send(());
-            })
-            .unwrap();
-        let sender_folder = folder.clone();
-        let request = Request::Open(shoot);
-        let starting = thread::spawn(move || start(&sender_folder, &request, WAIT).unwrap());
-        // The request is in the mailbox now, and the window hasn't taken it.
-        woke_rx.recv_timeout(WAIT).unwrap();
-        server.mailbox().close();
-        drop(server);
-        assert!(matches!(starting.join().unwrap(), Start::First(_)));
-    }
-
     /// When the folder is made again while Cerno runs, a newer Cerno's socket stays when the older quits.
     #[test]
     fn a_server_leaves_a_newer_cernos_socket_in_place() {
         let (_tmp, folder) = runtime();
         let (older, _) = serve(&folder);
         fs::remove_dir_all(&folder).unwrap();
-        let (newer, _) = serve(&folder);
+        let (_newer, _) = serve(&folder);
         drop(older);
-        let (reply_sent, got) = send_and_take(&folder, &newer.mailbox(), &Request::Front);
-        assert_eq!(reply_sent, Ok(()));
-        assert_eq!(got, Some(Request::Front));
+        assert_eq!(sent(&folder, &Request::Front), Ok(()));
     }
 }
