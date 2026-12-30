@@ -113,6 +113,17 @@ impl App {
             }
             self.marks.forget(&others);
         }
+        let mut details_failed = false;
+        for key in scan.take_maybe_readable() {
+            self.thumbs.retry(&key);
+            self.picture.retry(&key);
+            details_failed |= self.details.retry(&key);
+            self.export.retry(&key);
+        }
+        if details_failed {
+            let photos = self.show.photos().iter();
+            (self.details).want_all(photos.map(|row| (row.key.as_path(), &row.photo)));
+        }
         if let Some(why) = scan.take_unwatched() {
             // The last one may say otherwise about trying again.
             let text = list::unwatched(&why);

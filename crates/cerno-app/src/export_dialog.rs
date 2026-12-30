@@ -754,6 +754,14 @@ impl ExportDialog {
         }
     }
 
+    /// The photo's file may be readable now, so when it's the first one and its size couldn't be read,
+    /// that's tried again.
+    pub fn retry(&mut self, key: &Path) {
+        if let Some(open) = &mut self.open {
+            (open.first).take_if(|first| first.key == key && first.size.is_none());
+        }
+    }
+
     /// Whether anything was changed since the dialog opened (D-39).
     pub fn has_changes(&self) -> bool {
         (self.open.as_ref()).is_some_and(|open| open.picked != open.start)

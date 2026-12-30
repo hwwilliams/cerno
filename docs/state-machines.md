@@ -153,11 +153,14 @@ Update this page in the same pull request as a change to one of these states or 
 | Making | The photo changes before the result arrives | None, and the result is dropped |
 | Ready or failed | The photo changes | Outdated |
 | Outdated | A new thumbnail arrives | Ready or failed |
+| Failed | The permissions of the photo's file change | None |
+| Making | They change, and then it fails | None |
 | Any | The folder is opened again, or the cache is emptied | None |
 
 - An outdated thumbnail shows until the new one comes.
 - A photo is never made twice at the same time.
-- A failed thumbnail is tried again only after the photo changes, its place goes to another thumbnail, or everything starts over.
+- A failed thumbnail is tried again only after the photo or its permissions change, its place goes to another thumbnail, or everything starts over.
+- A thumbnail that's ready stays when only the permissions change. A backup can change them for a whole folder, and what the file holds is still the same.
 
 ### Shot details
 
@@ -170,6 +173,8 @@ Update this page in the same pull request as a change to one of these states or 
 | Reading | The result arrives | Loaded or failed |
 | Loaded or failed | The photo changes | Outdated |
 | Failed | The photo comes near the current one again | Waiting |
+| Failed | The permissions of the photo's file change | Waiting |
+| Reading | They change, and then the read fails | Waiting |
 | Outdated | A result of the current generation arrives | Loaded or failed |
 | Any | The folder is opened again, or the cache is emptied | Waiting |
 
@@ -187,6 +192,9 @@ Update this page in the same pull request as a change to one of these states or 
 | Ready | Another size is needed | Ready, with the other size loading |
 | Ready | That other size fails | Settled, so this picture serves any size |
 | Ready | The raw can't be developed | Ready, with the preview for good |
+| Failed | The permissions of the photo's file change | None |
+| Loading | They change, and then it fails | None |
+| Ready | They change | Ready, and what failed for it is tried again |
 | Ready | The photo turns or changes | Outdated |
 | Ready, with a developed raw | Sharpening is switched | Outdated |
 | Outdated | A new picture arrives | Ready |
@@ -602,7 +610,6 @@ Closing works in this order, so that nothing is left half done:
 
 These are transitions that Cerno gets wrong or lacks today:
 
-- A photo whose permissions are put right stays failed, because no event leads out of that state (#473).
 - After an undo on photos that weren't read yet, a mark key goes by marks that aren't known (#474).
 - A photo that is a link isn't loaded again when the file it leads to changes (#510).
 - A link to a drive that doesn't answer can hold up the news of every other photo (#511).

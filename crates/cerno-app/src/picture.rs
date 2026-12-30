@@ -41,6 +41,9 @@ pub struct Picture {
     loaded: HashMap<PathBuf, Loaded>,
     /// The photos whose raw wouldn't develop, so it isn't tried again each frame.
     undevelopable: HashSet<PathBuf>,
+    /// The pictures being made whose photo's file may have become readable since. One that fails is
+    /// tried again.
+    retry: Vec<Asked>,
     /// Whether a raw is sharpened as it's developed (D-108).
     sharpen: bool,
     /// Leaves out the pictures asked for before the window started over or their photo turned
@@ -250,6 +253,7 @@ impl Picture {
             on_screen: 0,
             loaded: HashMap::new(),
             undevelopable: HashSet::new(),
+            retry: Vec::new(),
             sharpen: true,
             generations: Generations::default(),
             workers,
@@ -272,6 +276,12 @@ impl Picture {
         }
         drop(slot);
         for Done { asked, image } in done {
+            if let Some(i) = self.retry.iter().position(|a| *a == asked) {
+                self.retry.swap_remove(i);
+                if image.is_none() {
+                    continue;
+                }
+            }
             // Asked for before the window started over or the photo turned or changed.
             if asked.generation != self.generations.of(&asked.key) {
                 continue;
@@ -578,6 +588,24 @@ impl Picture {
     pub fn renew(&mut self, key: &Path) {
         self.undevelopable.remove(key);
         self.generations.change_uncached(key);
+    }
+
+    /// Has a picture that failed load again when it's next asked for, since the photo's file may be
+    /// readable now. One that shows stays, and only what failed for it is tried again.
+    pub fn retry(&mut self, key: &Path) {
+        self.undevelopable.remove(key);
+        if let Some(loaded) = self.loaded.get_mut(key) {
+            loaded.settled = false;
+            if loaded.texture.is_none() {
+                self.loaded.remove(key);
+            }
+        }
+        // They may have been refused just before.
+        for asked in lock(&self.shared).making.iter().filter(|a| a.key == key) {
+            if !self.retry.contains(asked) {
+                self.retry.push(asked.clone());
+            }
+        }
     }
 }
 
@@ -1199,6 +1227,58 @@ mod tests {
         assert!(matches!(picture.get(&a), Shown::Failed));
         want(&mut picture, &a, &pa, 2000);
         assert!(!waiting(&picture));
+    }
+
+    #[test]
+    fn only_what_failed_of_a_picture_is_tried_again() {
+        let (a, pa) = fake("a");
+        let mut picture = idle();
+        let ask = |picture: &mut Picture, long| {
+            want(picture, &a, &pa, long);
+            waiting(picture)
+        };
+        assert!(ask(&mut picture, 100));
+        let asked = take(&picture);
+        finish(&mut picture, asked, None);
+        picture.retry(&a);
+        assert!(ask(&mut picture, 100));
+        // One refused just before the file could be read.
+        let asked = take(&picture);
+        picture.retry(&a);
+        finish(&mut picture, asked, None);
+        assert!(matches!(picture.get(&a), Shown::Loading));
+        assert!(ask(&mut picture, 100));
+        let asked = take(&picture);
+        finish(&mut picture, asked, Some([100, 50]));
+        picture.retry(&a);
+        assert!(!ask(&mut picture, 100), "it shows already");
+        // The one shown stays while a bigger one that failed is tried again.
+        for _ in 0..2 {
+            assert!(ask(&mut picture, 500));
+            let bigger = take(&picture);
+            finish(&mut picture, bigger, None);
+            assert!(!ask(&mut picture, 500));
+            picture.retry(&a);
+            assert_eq!(size(&picture, &a), Some([100, 50]));
+        }
+    }
+
+    #[test]
+    fn a_raw_that_couldnt_be_read_is_developed_once_it_can() {
+        let (a, pa) = fake("a");
+        let mut picture = idle();
+        want(&mut picture, &a, &pa, 1000);
+        let preview = take(&picture);
+        finish_raf(&mut picture, preview, Some([100, 75]), Some(100));
+        want(&mut picture, &a, &pa, 1000);
+        let raw = take(&picture);
+        assert_eq!(raw.kind, Kind::Develop);
+        finish(&mut picture, raw.clone(), None);
+        want(&mut picture, &a, &pa, 1000);
+        assert!(!waiting(&picture));
+        picture.retry(&a);
+        want(&mut picture, &a, &pa, 1000);
+        assert!(take(&picture) == raw);
     }
 
     #[test]
