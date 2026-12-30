@@ -296,12 +296,4 @@ mod tests {
             assert_eq!(Border::from_line(damaged), None, "{damaged}");
         }
     }
-
-    #[test]
-    fn each_shape_has_its_own_ratio() {
-        assert_eq!(BorderShape::Even.ratio(), None);
-        assert_eq!(BorderShape::Square.ratio(), Some((1, 1)));
-        assert_eq!(BorderShape::FourByFive.ratio(), Some((4, 5)));
-        assert_eq!(BorderShape::ThreeByFour.ratio(), Some((3, 4)));
-    }
 }

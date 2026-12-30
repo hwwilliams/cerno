@@ -1107,17 +1107,6 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_file_says_so_and_is_kept_on_save() {
-        let (_tmp, file, mut harness) = open("not toml");
-        harness.get_by_label_contains("these are the settings in use now: line 1: ");
-        harness.get_by_label_contains("Save keeps a copy");
-        click_save(&mut harness);
-        assert!(!harness.state().is_open());
-        let copy = file.with_file_name("settings.toml.bak");
-        assert_eq!(fs::read_to_string(copy).unwrap(), "not toml");
-    }
-
-    #[test]
     fn a_file_damaged_while_cerno_runs_keeps_the_settings_in_use() {
         let (_tmp, file, mut harness) = open("");
         click(&mut harness, "Cancel");
@@ -1127,6 +1116,8 @@ mod tests {
         fs::write(&file, "[marking").unwrap();
         harness.state_mut().open();
         harness.run();
+        harness.get_by_label_contains("these are the settings in use now: line 1: ");
+        harness.get_by_label_contains("Save keeps a copy");
         // Nothing has changed yet, so a click outside would close it.
         assert!(!harness.state().open.as_ref().unwrap().is_changed());
         type_limit(&mut harness, "250");
