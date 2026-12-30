@@ -1125,16 +1125,19 @@ impl<'a> Follower<'a> {
             .filter(move |photo| photo.view_only_file() == alone)
     }
 
-    /// Sends the photos whose files had their attributes changed, and those directly in a folder that
+    /// Sends the photos whose files had their attributes changed, and those anywhere under a folder that
     /// had. Returns false when the scan was cancelled.
     fn send_attributes(&mut self) -> bool {
         let mut keys = HashSet::new();
         for path in std::mem::take(&mut self.attributes) {
-            // A folder's permissions say whether the files in it can be read, too.
-            if let Some(photos) = self.folders.get(&path) {
-                keys.extend(photos.iter().filter_map(Photo::key).map(Path::to_path_buf));
-            } else if file_type(&path).is_some_and(|kind| !matches!(kind, FileType::Xmp)) {
+            if self.folders.contains_key(&path) {
+                // A folder that can't be entered keeps everything under it from being read.
+                let photos = self.under(&path).flat_map(|folder| &self.folders[folder]);
+                keys.extend(photos.filter_map(Photo::key).map(Path::to_path_buf));
+            } else {
+                // The sidecar isn't one of a photo's images.
                 let photos = self.photos_with(&path);
+                let photos = photos.filter(|photo| photo.images().any(|file| file == path));
                 keys.extend(photos.filter_map(Photo::key).map(Path::to_path_buf));
             }
         }
@@ -1474,7 +1477,15 @@ mod tests {
     #[test]
     fn a_change_of_permissions_alone_isnt_a_change_to_the_photo() {
         use crate::file::tests::set_mode;
-        let tmp = shoot(&["a.raf", "a.jpg", "a.gif", "a.xmp", "x/b.jpg", "x/c.jpg"]);
+        let tmp = shoot(&[
+            "a.raf",
+            "a.jpg",
+            "a.gif",
+            "a.xmp",
+            "a.jpeg",
+            "x/b.jpg",
+            "x/y/c.jpg",
+        ]);
         let root = tmp.path();
         let mut scan = watch(root);
         let_late_news_pass(&mut scan);
@@ -1496,13 +1507,13 @@ mod tests {
                 assert_eq!(scan.take_changes(), []);
             }
         };
-        told("a.raf", 0o600, &["a.jpg"]);
-        told("a.gif", 0o600, &["a.gif"]);
+        told("a.raf", 0o600, &["a.jpeg"]);
         // Nothing comes of the sidecar, or it would be there with the next.
         told("a.xmp", 0o600, &[]);
+        told("a.gif", 0o600, &["a.gif"]);
         told("a.jpg", 0o600, &["a.jpg"]);
-        // A folder that isn't open to anyone keeps its files from being read, too.
-        told("x", 0o700, &["x/b.jpg", "x/c.jpg"]);
+        // The system tells of this folder alone, and it also kept the one under it from being read.
+        told("x", 0o700, &["x/b.jpg", "x/y/c.jpg"]);
     }
 
     #[test]
