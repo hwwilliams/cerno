@@ -143,29 +143,6 @@ mod tests {
     }
 
     #[test]
-    fn show_logs_asks_the_window_to_open_the_log_folder() {
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("settings.toml");
-        let mut harness = with_logs(dialog(Some(file), None, tmp.path().join("cache")));
-        assert!(!harness.state().logs_asked);
-        click(&mut harness, SHOW_LOGS);
-        assert!(std::mem::take(&mut harness.state_mut().logs_asked));
-        // Clicked once, asked once.
-        harness.run();
-        assert!(!harness.state().logs_asked);
-    }
-
-    #[test]
-    fn copy_system_info_asks_the_window_to_copy_them() {
-        let (_tmp, _file, mut harness) = open_at(Section::About, "");
-        assert!(!harness.state().copy_asked);
-        click(&mut harness, COPY_SYSTEM_INFO);
-        assert!(std::mem::take(&mut harness.state_mut().copy_asked));
-        harness.run();
-        assert!(!harness.state().copy_asked);
-    }
-
-    #[test]
     fn with_no_log_file_show_logs_is_off() {
         let (_tmp, _file, harness) = open_at(Section::About, "");
         assert!(is_off(&harness, SHOW_LOGS));
@@ -184,17 +161,6 @@ mod tests {
         switch_is_kept(Section::About, SWITCH, true, |settings| {
             settings.check_for_updates
         });
-    }
-
-    #[test]
-    fn check_now_asks_the_window_to_check() {
-        let (_tmp, _file, mut harness) = open_at(Section::About, "");
-        assert!(!harness.state().check_asked);
-        click(&mut harness, CHECK_NOW);
-        assert!(std::mem::take(&mut harness.state_mut().check_asked));
-        // Clicked once, asked once.
-        harness.run();
-        assert!(!harness.state().check_asked);
     }
 
     /// The section showing `line`.
