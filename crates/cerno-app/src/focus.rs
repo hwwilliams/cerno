@@ -26,7 +26,6 @@ pub fn show(ui: &mut egui::Ui, space: egui::Rect, at: egui::Pos2) {
         let stroke = egui::Stroke::new(width, colour);
         painter.rect_stroke(square, 0.0, stroke, egui::StrokeKind::Middle);
     }
-    let id = ui.make_persistent_id("focus point");
-    let response = ui.interact(square.intersect(space), id, egui::Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Focus point"));
+    let square = square.intersect(space);
+    look::name_painted(ui, "focus point", square, egui::Role::Image, "Focus point");
 }

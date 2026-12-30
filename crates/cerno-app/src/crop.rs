@@ -41,9 +41,7 @@ pub fn show(ui: &mut egui::Ui, space: egui::Rect, picture: egui::Rect, crop: Cro
             painter.vline(x, y, stroke);
         }
     }
-    let id = ui.make_persistent_id("saved crop");
-    let response = ui.interact(shown, id, egui::Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Saved crop"));
+    look::name_painted(ui, "saved crop", shown, egui::Role::Image, "Saved crop");
 }
 
 /// The dashes of a `line`, of which only the part in `shown` is needed. A photo zoomed in can be many

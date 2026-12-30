@@ -153,11 +153,8 @@ pub fn show(
         .filter(|text| !matches!(text.part, Part::Place))
         .map(|text| text.galley.text());
     let texts: Vec<&str> = texts.filter(|text| !text.is_empty()).collect();
-    let read_out = |id: &str, rect: egui::Rect, label: &str| {
-        let id = ui.make_persistent_id(id);
-        let response = ui.interact(rect, id, egui::Sense::hover());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
-    };
+    let read_out =
+        |id, rect, label: &str| look::name_painted(ui, id, rect, egui::Role::Label, label);
     if !texts.is_empty() {
         let label = format!("Shot details: {}", texts.join(", "));
         read_out("shot details", block.intersect(space), &label);

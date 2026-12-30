@@ -11,6 +11,7 @@ use crate::border_mode::{self, BorderMode};
 use crate::border_preview;
 use crate::crop_mode::{self, BarButton, CropMode, ToSave};
 use crate::list::Row;
+use crate::look;
 use crate::marks::Given;
 use crate::picture::Shown;
 use crate::tools::Tool;
@@ -52,10 +53,7 @@ impl App {
         let shown = picture_of(&self.picture, self.changing(), &key, &photo);
         self.drawn = (!matches!(shown, Shown::Loading)).then(|| key.clone());
         let is_ready = matches!(shown, Shown::Ready(_));
-        let label = match shown {
-            Shown::Ready(_) => format!("Picture of {name}"),
-            _ => format!("Loading the picture of {name}"),
-        };
+        let label = shown.label(&name);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
         match shown {
             Shown::Ready(texture) => {
@@ -277,10 +275,7 @@ impl App {
         });
         let shown = picture_of(&self.picture, self.changing(), &key, &photo);
         self.drawn = (!matches!(shown, Shown::Loading)).then(|| key.clone());
-        let label = match shown {
-            Shown::Ready(_) => format!("Picture of {name}"),
-            _ => format!("Loading the picture of {name}"),
-        };
+        let label = shown.label(&name);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
         let Some(mode) = &mut self.border_mode else {
             return;
@@ -300,11 +295,8 @@ impl App {
                 if let Some(whole) = mode.preview.show(&painter, space, &texture, part)
                     && let Some((width, height)) = mode.preview.full()
                 {
-                    let id = ui.make_persistent_id("photo and border");
-                    let whole = ui.interact(whole, id, egui::Sense::hover());
                     let label = format!("Photo and border, {width} × {height} pixels");
-                    whole
-                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
+                    look::name_painted(ui, "photo and border", whole, egui::Role::Image, &label);
                 } else {
                     let size = egui::vec2(size.0 as f32, size.1 as f32);
                     texture.paint_part(&painter, self.zoom.rect(size, space, ppp), part);
