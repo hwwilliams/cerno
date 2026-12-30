@@ -181,8 +181,8 @@ struct Loaded {
     /// The EXIF orientation it was turned by.
     orientation: u16,
     /// A picture of another size failed, so this one serves any size until the window starts
-    /// over, instead of the other being tried again each frame. An outdated raw doesn't serve, but
-    /// its preview isn't tried again.
+    /// over or the photo's file may be readable (`Picture::retry`), instead of the other being tried
+    /// again each frame. An outdated raw doesn't serve, but its preview isn't tried again.
     settled: bool,
     /// Whether the raw it's developed from was sharpened. None when it's made from a JPEG.
     sharpened: Option<bool>,
