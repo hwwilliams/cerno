@@ -8,7 +8,7 @@ use eframe::egui::{self, collapsing_header::CollapsingState, emath::GuiRounding}
 
 use super::{
     Act, App, DROP_LINE, Dialog, FOLDER_GONE, OPEN_FOLDER, STRIP_BOX, cell_height, display_name,
-    export_part, export_width, forget_scroll, in_the_middle, may_have_more, one_line, start_afresh,
+    export_part, export_width, forget_scroll, in_the_middle, may_have_more, one_line,
 };
 use crate::browse::{self, Layout};
 use crate::dialog;
@@ -379,9 +379,9 @@ impl App {
             return;
         };
         let mut picked = None;
-        start_afresh(ui, "tree", self.opens);
+        let area_name = ("tree", self.opens);
         let mut area = egui::ScrollArea::vertical()
-            .id_salt("tree")
+            .id_salt(area_name)
             // Never taller than its space, so it stays off the preview under it.
             .min_scrolled_height(0.0);
         // Once the user does something in the tree, it stays where it is.
@@ -399,7 +399,7 @@ impl App {
         let room = self.tree_room;
         let back = (self.tree_left_at).take_if(|at| scanned.is_listed() || *at <= room);
         if let Some(at) = back {
-            forget_scroll(ui, "tree");
+            forget_scroll(ui, area_name);
             area = area.vertical_scroll_offset(at);
         }
         let shown = area.show(ui, |ui| {

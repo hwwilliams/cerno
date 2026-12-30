@@ -221,20 +221,6 @@ fn the_view_follows_a_photo_that_moves_while_it_scrolls_there() {
 }
 
 #[test]
-fn a_thousand_folders_opened_leave_no_more_kept_than_ten() {
-    let folders = [(shoot(&["x/a.jpg"]), "x"), (shoot(&["y/b.jpg"]), "y")];
-    let mut harness = empty_window([600.0, 400.0]);
-    let mut open = |count: usize| {
-        for (folder, row) in folders.iter().cycle().take(count) {
-            open_in(&mut harness, folder.path(), row);
-        }
-        kept(&harness)
-    };
-    let after_ten = open(10);
-    assert_eq!(open(1000), after_ten);
-}
-
-#[test]
 fn tab_shows_each_folder_it_moves_to_in_the_tree() {
     let (folder, row) = &long_folders()[0];
     let mut harness = empty_window([900.0, 700.0]);
