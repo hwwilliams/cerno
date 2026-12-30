@@ -46,7 +46,6 @@ impl CrashWarning {
         let report = ending.report().filter(|_| show).map(PathBuf::from);
         if close {
             self.ending = None;
-            ctx.request_repaint();
         }
         (report, room)
     }

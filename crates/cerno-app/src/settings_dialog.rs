@@ -444,11 +444,7 @@ impl SettingsDialog {
             }
             Some(Button::CheckNow) => self.check_asked = true,
             Some(Button::ShowLogs) => self.logs_asked = true,
-            Some(Button::CopySystemInfo) => {
-                self.copy_asked = true;
-                // The window copies it in the next frame.
-                ctx.request_repaint();
-            }
+            Some(Button::CopySystemInfo) => self.copy_asked = true,
             None => {}
         }
         emptied

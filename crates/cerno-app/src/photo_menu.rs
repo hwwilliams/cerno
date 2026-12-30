@@ -142,7 +142,6 @@ impl PhotoMenu {
             });
         if !open || picked.is_some() {
             self.open = None;
-            ctx.request_repaint();
         }
         picked
     }
