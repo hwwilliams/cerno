@@ -1979,7 +1979,7 @@ mod tests {
         assert_eq!(look(&mut links), nothing);
         assert_eq!(look(&mut links), nothing);
         lead_to(&away);
-        assert_eq!(look(&mut links), [link.clone()]);
+        assert_eq!(look(&mut links), [link.as_path()]);
         assert_eq!(look(&mut links), nothing);
 
         // Its folder is read again meanwhile, which leaves the sidecar out.
@@ -1987,7 +1987,7 @@ mod tests {
         links.note(&root, list(&root).unwrap().linked_sidecars);
         lead_to(&away);
         links.note(&root, list(&root).unwrap().linked_sidecars);
-        assert_eq!(look(&mut links), [link.clone()]);
+        assert_eq!(look(&mut links), [link.as_path()]);
 
         // A file in the place of a folder on the way.
         lead_to(&away.join("a.xmp"));
@@ -2025,7 +2025,7 @@ mod tests {
                 took: Duration::from_secs(60),
             };
             let links = &mut follower.watching.links;
-            assert_eq!(links.take_in(looked(&link)), [link.clone()]);
+            assert_eq!(links.take_in(looked(&link)), [link.as_path()]);
             assert!(links.due().unwrap() > Instant::now() + Duration::from_secs(200));
             // What was found of a link that's gone by then doesn't count.
             fs::rename(root.join("sub"), root.join(".sub")).unwrap();
