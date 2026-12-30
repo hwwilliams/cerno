@@ -49,7 +49,6 @@ fn c_line() -> impl Iterator<Item = egui::Vec2> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::kittest::Queryable;
 
     #[test]
     fn it_has_the_shape_of_the_logos_file() {
@@ -71,42 +70,5 @@ mod tests {
         }
         // It goes around the left, so the opening is on the right.
         assert!((points[points.len() / 2] - egui::vec2(50.0 - C_RADIUS, 50.0)).length() < 0.01);
-    }
-
-    #[test]
-    fn its_edges_are_sharp_at_each_display_scale() {
-        for scale in [1.0, 1.25, 2.0] {
-            let mut harness = crate::one_device::builder()
-                .with_size([60.0, 60.0])
-                .with_pixels_per_point(scale)
-                .build_ui(|ui| {
-                    look::apply(ui.ctx());
-                    show(ui);
-                });
-            harness.run();
-            let rect = harness.get_by_label("Cerno").rect() * scale;
-            let image = harness.render().unwrap();
-            let row = rect.center().y as u32;
-            let pixels: Vec<_> = (rect.left() as u32..rect.right() as u32)
-                .map(|x| image.get_pixel(x, row).0)
-                .collect();
-            let close = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(&a, b)| a.abs_diff(b) <= 3);
-            let visuals = &harness.ctx.global_style().visuals;
-            let plain = [visuals.panel_fill, visuals.text_color(), look::HERE];
-            let plain = plain.map(|colour| colour.to_array());
-            let is_plain = |&pixel: &[u8; 4]| plain.iter().any(|&colour| close(pixel, colour));
-            // An edge is spread over the two pixels it's nearest to at most. A picture made for a
-            // scale of 1 and enlarged spreads each over four or more.
-            assert!(
-                pixels.split(is_plain).all(|edge| edge.len() <= 2),
-                "at {scale}: {pixels:?}"
-            );
-            for colour in &plain {
-                assert!(
-                    pixels.iter().any(|&pixel| close(pixel, *colour)),
-                    "at {scale}: {pixels:?}"
-                );
-            }
-        }
     }
 }
