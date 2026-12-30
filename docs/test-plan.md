@@ -16,7 +16,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 - `cargo run --release -p cerno-core --example develop_speed -- test-photos <output folder>` times developing the raws of the sample set at full size, without sharpening and with it. It saves both in the output folder, to compare with the camera JPEGs at 100%.
 - `cargo test --release -p cerno-core --test develop_quality -- --ignored --nocapture` develops the raw of each of the thirteen sample pairs and compares it with its camera JPEG. Pairs added to the set later are left out, since the limits were worked out on these. It uses the two measures that tuned the tone curve (D-106) and the sharpening (D-108), as [Findings](product.md#findings-from-the-sample-files-x100vi) describes them. It prints each photo's numbers, so a failure shows which photo moved. It fails when the brightness sum rises more than 5% above 575, or when the median detail falls below 95% or rises above 105%. Run it before taking a rawler update, and after a change to the develop code. It develops one raw at a time, since each takes up to 1.2 GB.
 - `cargo test --release -p cerno-app --test open_speed -- --ignored --nocapture` times opening a folder of 3,000 photos made from the sample set. It gives the time to the first screen of thumbnails and to the last photo's shot details, with the cache empty and filled. It writes 800 MB under `target/` and deletes it at the end. The run with the files on the disk needs Linux.
-- `cargo test --release -p cerno-app --test step_speed -- --ignored --nocapture` times stepping through 3,000 photos linked to the sample set, at fit and at 100%, with clipped highlights off and on. It also gives the most memory the pictures took. It takes about three minutes.
+- `cargo test --release -p cerno-app --test step_speed -- --ignored --nocapture` times stepping through 3,000 photos linked to the sample set, at fit and at 100%, with clipped highlights off and on. It also gives the most memory the pictures took. It takes a little over two minutes.
 - `cargo test --release -p cerno-app --test copy_speed -- --ignored --nocapture` times each frame while 3,000 RAF+JPG photos are copied into the open folder, in the strip and in the grid. The photos are the starts of the sample set's files, written under `target/`. Each RAF goes up to the end of its preview, and each JPEG has its first 128 KB. That is all Cerno reads to show them there, and it's about 12 GB for each of the two parts instead of 180 GB.
 - `cargo test --release -p cerno-app --test export_speed -- --ignored --nocapture` times each frame while the window steps through 3,000 photos and marks some of them, as all 3,000 export behind it. It measures 20 seconds, then presses Stop. The photos link to the sample set, and the links and the exported files are made in `target/`.
 - `MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072 nice cargo test --release -p cerno-app --test soak -- --ignored --nocapture` drives the window for an hour to find leaks (#234). It runs on Linux only, because it counts the open files and the watched folders in `/proc`.
@@ -309,7 +309,7 @@ It builds the speed tests from the commit where the branch left `origin/main`, a
 | `open_speed` | 8 minutes |
 | `copy_speed` | 12 minutes |
 | `develop_speed` | 24 minutes |
-| `step_speed` | 35 minutes |
+| `step_speed` | 25 minutes |
 
 The times are from a small server with a Core i5-8259U (4 cores) and a SATA SSD on USB. The first build takes several minutes more.
 
