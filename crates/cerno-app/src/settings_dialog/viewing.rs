@@ -6,7 +6,7 @@
 use cerno_core::{Detail, ShutterUnit};
 use eframe::egui;
 
-use super::Open;
+use super::{Open, checkboxes};
 use crate::look;
 
 /// The switch for the square on the focus point.
@@ -60,16 +60,7 @@ impl Open {
         ui.label(look::bold_text("Shot details"));
         ui.weak("What the overlay shows. I turns the overlay on and off.");
         ui.add_space(8.0);
-        for detail in Detail::ALL {
-            let mut shown = self.draft.overlay.contains(&detail);
-            if look::checkbox(ui, &mut shown, name(detail)).changed() {
-                if shown {
-                    self.draft.overlay.insert(detail);
-                } else {
-                    self.draft.overlay.remove(&detail);
-                }
-            }
-        }
+        checkboxes(ui, &Detail::ALL, name, &mut self.draft.overlay);
 
         ui.add_space(16.0);
         ui.label(look::bold_text("Shutter speeds are written as"));
@@ -105,43 +96,20 @@ impl Open {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use cerno_core::Settings;
-    use egui_kittest::Harness;
 
+    use super::super::Section;
     use super::super::tests::{
-        click, click_save, dialog, is_off, is_ticked, open_at, shown, switch_is_kept,
+        checkboxes_are_kept, click, click_save, dialog, is_off, is_ticked, open_at, shown,
+        switch_is_kept,
     };
-    use super::super::{Section, SettingsDialog};
     use super::*;
-
-    /// The details ticked.
-    fn ticked(harness: &Harness<'_, SettingsDialog>) -> BTreeSet<Detail> {
-        let details = Detail::ALL.into_iter();
-        details
-            .filter(|detail| is_ticked(harness, name(*detail)))
-            .collect()
-    }
 
     #[test]
     fn each_detail_can_be_shown_and_hidden() {
-        let (_tmp, file, mut harness) = open_at(Section::Viewing, "");
-        let default = Settings::default().overlay;
-        let mut before = default.clone();
-        assert_eq!(ticked(&harness), before);
-        let all = BTreeSet::from(Detail::ALL);
-        for expected in [&all - &default, BTreeSet::new(), all, default] {
-            for detail in before.symmetric_difference(&expected) {
-                click(&mut harness, name(*detail));
-            }
-            click_save(&mut harness);
-            assert_eq!(Settings::load(&file).unwrap().overlay, expected);
-            harness.state_mut().open();
-            harness.run();
-            assert_eq!(ticked(&harness), expected);
-            before = expected;
-        }
+        checkboxes_are_kept(Section::Viewing, &Detail::ALL, name, |settings| {
+            settings.overlay
+        });
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use cerno_core::Metadata;
 use eframe::egui;
 
-use super::{Open, typed_field};
+use super::{Open, checkboxes, typed_field};
 use crate::look;
 
 /// The field for the artist's name.
@@ -51,16 +51,7 @@ impl Open {
         }
         ui.label(look::bold_text("Remove from exported files"));
         ui.add_space(8.0);
-        for kind in Metadata::ALL {
-            let mut removed = self.draft.remove_metadata.contains(&kind);
-            if look::checkbox(ui, &mut removed, name(kind)).changed() {
-                if removed {
-                    self.draft.remove_metadata.insert(kind);
-                } else {
-                    self.draft.remove_metadata.remove(&kind);
-                }
-            }
-        }
+        checkboxes(ui, &Metadata::ALL, name, &mut self.draft.remove_metadata);
 
         ui.add_space(16.0);
         ui.label(look::bold_text("Add to exported files"));
@@ -84,43 +75,19 @@ impl Open {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use cerno_core::Settings;
-    use egui_kittest::Harness;
 
+    use super::super::Section;
     use super::super::tests::{
-        click, click_save, dialog, is_off, is_ticked, open_at, shown, type_in,
+        checkboxes_are_kept, click, click_save, dialog, is_off, open_at, shown, type_in,
     };
-    use super::super::{Section, SettingsDialog};
     use super::*;
-
-    /// The kinds ticked.
-    fn ticked(harness: &Harness<'_, SettingsDialog>) -> BTreeSet<Metadata> {
-        let kinds = Metadata::ALL.into_iter();
-        kinds
-            .filter(|kind| is_ticked(harness, name(*kind)))
-            .collect()
-    }
 
     #[test]
     fn each_kind_can_be_removed_and_kept() {
-        let (_tmp, file, mut harness) = open_at(Section::Metadata, "");
-        let default = Settings::default().remove_metadata;
-        let mut before = default.clone();
-        assert_eq!(ticked(&harness), before);
-        let all = BTreeSet::from(Metadata::ALL);
-        for expected in [&all - &default, BTreeSet::new(), all, default] {
-            for kind in before.symmetric_difference(&expected) {
-                click(&mut harness, name(*kind));
-            }
-            click_save(&mut harness);
-            assert_eq!(Settings::load(&file).unwrap().remove_metadata, expected);
-            harness.state_mut().open();
-            harness.run();
-            assert_eq!(ticked(&harness), expected);
-            before = expected;
-        }
+        checkboxes_are_kept(Section::Metadata, &Metadata::ALL, name, |settings| {
+            settings.remove_metadata
+        });
     }
 
     #[test]
