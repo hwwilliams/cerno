@@ -1,6 +1,7 @@
 //! The Settings dialog, over the browser view or full view (D-54). A list on the left switches
 //! between its sections. Save keeps the changes, and Cancel and Esc drop them.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -824,6 +825,25 @@ impl Save {
     }
 }
 
+/// Draws a checkbox for each of `all`, ticked when `set` has it. `name` names each one.
+fn checkboxes<T: Ord + Copy>(
+    ui: &mut egui::Ui,
+    all: &[T],
+    name: fn(T) -> &'static str,
+    set: &mut BTreeSet<T>,
+) {
+    for item in all {
+        let mut on = set.contains(item);
+        if look::checkbox(ui, &mut on, name(*item)).changed() {
+            if on {
+                set.insert(*item);
+            } else {
+                set.remove(item);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -959,6 +979,37 @@ mod tests {
             harness.state_mut().open();
             harness.run();
             assert_eq!(is_ticked(&harness, label), expected);
+        }
+    }
+
+    /// Ticks and unticks the checkboxes of `all` in `section`, and checks that a save keeps which are
+    /// ticked. `name` names each one, and `ticked_in` gives those the settings have.
+    pub(super) fn checkboxes_are_kept<T: Ord + Copy + std::fmt::Debug>(
+        section: Section,
+        all: &[T],
+        name: fn(T) -> &'static str,
+        ticked_in: fn(Settings) -> BTreeSet<T>,
+    ) {
+        let (_tmp, file, mut harness) = open_at(section, "");
+        let ticked = |harness: &_| -> BTreeSet<T> {
+            let on = |item: &&T| is_ticked(harness, name(**item));
+            all.iter().filter(on).copied().collect()
+        };
+        let default = ticked_in(Settings::default());
+        let mut before = default.clone();
+        assert_eq!(ticked(&harness), before);
+        let every: BTreeSet<T> = all.iter().copied().collect();
+        for expected in [&every - &default, BTreeSet::new(), every, default] {
+            for item in before.symmetric_difference(&expected) {
+                click(&mut harness, name(*item));
+            }
+            click_save(&mut harness);
+            let settings = Settings::load(&file).unwrap();
+            assert_eq!(ticked_in(settings), expected);
+            harness.state_mut().open();
+            harness.run();
+            assert_eq!(ticked(&harness), expected);
+            before = expected;
         }
     }
 
