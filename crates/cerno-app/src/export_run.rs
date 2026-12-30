@@ -142,6 +142,11 @@ pub struct Outcome {
     left_out: usize,
     /// Those saved whole, since Cerno doesn't apply a tilted crop (D-184).
     tilted: usize,
+    /// Those saved whole, since Cerno couldn't read their crops.
+    unreadable_crop: usize,
+    /// Those that could be missing a saved turn, because the sidecar's turn can't be read or (with crops
+    /// and borders both off) the sidecar can't be opened.
+    missing_turn: usize,
     /// Each photo that wasn't exported, and why.
     failed: Vec<(String, io::Error)>,
     /// Every folder that got a file.
@@ -389,6 +394,8 @@ fn carry_out(
                 outcome.exported += 1;
                 outcome.left_out += usize::from(!exported.left_out.is_empty());
                 outcome.tilted += usize::from(exported.tilted);
+                outcome.unreadable_crop += usize::from(exported.unreadable_crop);
+                outcome.missing_turn += usize::from(exported.missing_turn);
                 outcome.folders.insert(job.named.folder.clone());
             }
             Ok(Done::Skipped) => outcome.skipped += 1,
@@ -513,6 +520,23 @@ impl Outcome {
             }
             n => parts.push(format!(
                 "{n} were saved whole, since Cerno can't apply their tilted crops."
+            )),
+        }
+        match self.unreadable_crop {
+            0 => {}
+            1 => parts.push("1 was saved whole, since Cerno couldn't read its crop.".to_owned()),
+            n => parts.push(format!(
+                "{n} were saved whole, since Cerno couldn't read their crops."
+            )),
+        }
+        match self.missing_turn {
+            0 => {}
+            1 => parts.push(
+                "1 could be missing a saved turn, since Cerno couldn't read its sidecar or turn."
+                    .to_owned(),
+            ),
+            n => parts.push(format!(
+                "{n} could be missing a saved turn, since Cerno couldn't read their sidecars or turns."
             )),
         }
         (!parts.is_empty()).then(|| parts.join(" "))
@@ -808,13 +832,16 @@ mod tests {
             };
         let outcome = carry_out(order, &Progress::default(), || (), export);
         let done = "Exported 1 photo to ./export. 1 was saved without metadata that Cerno \
-                    couldn't read. 1 was saved whole, since Cerno can't apply its tilted crop.";
+                    couldn't read. 1 was saved whole, since Cerno can't apply its tilted crop. \
+                    1 was saved whole, since Cerno couldn't read its crop. 1 could be missing a \
+                    saved turn, since Cerno couldn't read its sidecar or turn.";
         assert_eq!(outcome.done().as_deref(), Some(done));
         let why = "Can't export 2 photos. The first is a: it won't read";
         assert_eq!(outcome.problems(), [why]);
     }
 
-    /// What an export says of a photo, with metadata left out and a tilted crop or with neither.
+    /// What an export says of a photo, with metadata left out, a tilted crop, an unreadable crop and a
+    /// missing turn, or with none.
     fn exported(left_out: bool) -> Exported {
         Exported {
             width: 30,
@@ -827,6 +854,8 @@ mod tests {
                 false => Vec::new(),
             },
             tilted: left_out,
+            unreadable_crop: left_out,
+            missing_turn: left_out,
         }
     }
 

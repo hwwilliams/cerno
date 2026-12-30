@@ -19,9 +19,9 @@ use crate::picture::{
     MOST_EXPORT_PIXELS, RafSizes, invalid, is_bigger, raf_sizes, raw_size, size, srgb_picture,
     upright,
 };
-use crate::preview::{exif_block, jpeg_header, raf_preview_header, whole_jpeg};
+use crate::preview::{camera_orientation, exif_block, jpeg_header, raf_preview_header, whole_jpeg};
 use crate::settings::{MB, export_folder_shape, full_folder};
-use crate::sidecar::{sidecar_path, turn_and_fields, turn_of};
+use crate::sidecar::{sidecar_path, turn_and_fields};
 use crate::thumb::{Rgb, fit};
 use crate::xmp::Fields;
 
@@ -146,16 +146,26 @@ fn frame(
 }
 
 /// The orientation to turn the photo's files by, and what its sidecar holds: the crop when `crop` asks
-/// for it, and the border when `border` does. Only those need a sidecar that can be read, so that no
-/// photo is exported whole or without its border by mistake.
+/// for it, the border when `border` does, and whether a saved turn could be missing. Only crops and
+/// borders need a sidecar that can be opened, so that no photo is exported whole or without its border
+/// by mistake. With both off, an unreadable sidecar falls back to the camera's orientation and sets
+/// `unreadable_turn`.
 fn saved_for(photo: &Photo, crop: bool, border: bool) -> io::Result<(Option<u16>, Fields)> {
-    if !crop && !border {
-        return Ok((turn_of(photo), Fields::default()));
-    }
-    let (turned, saved) = turn_and_fields(photo)?;
+    let (turned, saved) = match turn_and_fields(photo) {
+        Ok(read) => read,
+        Err(_) if !crop && !border => {
+            let missing = Fields {
+                unreadable_turn: true,
+                ..Fields::default()
+            };
+            return Ok((camera_orientation(photo).ok(), missing));
+        }
+        Err(e) => return Err(e),
+    };
     let asked = Fields {
         crop: saved.crop.filter(|_| crop),
         border: saved.border.filter(|_| border),
+        unreadable_turn: saved.unreadable_turn,
         ..Fields::default()
     };
     Ok((turned, asked))
@@ -247,6 +257,11 @@ struct Made {
     moved: bool,
     /// Whether the photo has a tilted crop that wasn't applied.
     tilted: bool,
+    /// Whether the photo has a crop that can't be read, so it wasn't applied.
+    unreadable_crop: bool,
+    /// Whether a saved turn could be missing, because the sidecar's turn can't be read or (with crops
+    /// and borders both off) the sidecar can't be opened.
+    missing_turn: bool,
 }
 
 /// What `export_picture` does, keeping the EXIF and the turn of the JPEG it starts from.
@@ -308,6 +323,8 @@ fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
         exif: exif_block(&jpeg.jpeg),
         moved: jpeg.orientation != 1 || cropped || bordered,
         tilted: saved.crop == Some(SavedCrop::Tilted),
+        unreadable_crop: saved.crop == Some(SavedCrop::Damaged),
+        missing_turn: saved.unreadable_turn,
     })
 }
 
@@ -451,6 +468,11 @@ pub struct Exported {
     pub left_out: Vec<LeftOut>,
     /// Whether the photo was exported whole, since its crop is tilted (D-184).
     pub tilted: bool,
+    /// Whether the photo was exported whole, since its crop can't be read.
+    pub unreadable_crop: bool,
+    /// Whether a saved turn could be missing, because the sidecar's turn can't be read or (with crops
+    /// and borders both off) the sidecar can't be opened.
+    pub missing_turn: bool,
 }
 
 /// Saves `photo` as a JPEG at `to`, as `export` says, in a folder that's there already. The file
@@ -482,6 +504,8 @@ pub fn export_photo(
         exif,
         moved,
         tilted,
+        unreadable_crop,
+        missing_turn,
     } = made_picture(photo, export)?;
     let (width, height) = (rgb.width, rgb.height);
     let shape = Shape {
@@ -501,6 +525,8 @@ pub fn export_photo(
         source,
         left_out,
         tilted,
+        unreadable_crop,
+        missing_turn,
     })
 }
 
@@ -1497,6 +1523,8 @@ mod tests {
                 source: Source::Jpeg,
                 left_out: Vec::new(),
                 tilted: false,
+                unreadable_crop: false,
+                missing_turn: false,
             }
         );
         assert_eq!(decoded_size(&file), (300, 200));
@@ -2295,5 +2323,53 @@ mod tests {
         // The export doesn't swap in the other file.
         assert!(export_picture(&p, &sized(None, false)).is_err());
         assert!(export_picture(&p, &sized(None, true)).is_ok());
+    }
+
+    #[test]
+    fn unreadable_crops_turns_and_sidecars_are_reported_when_exported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let xmp = tmp.path().join("a.xmp");
+        let with_crop = Export {
+            crop: true,
+            ..sized(None, false)
+        };
+        let plain = Export {
+            crop: false,
+            border: None,
+            ..sized(None, false)
+        };
+        let bad_crop = concat!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">"#,
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+            r#"<rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" "#,
+            r#"crs:HasCrop="True" crs:CropLeft="0.1"/>"#,
+            r#"</rdf:RDF></x:xmpmeta>"#,
+        );
+        fs::write(&xmp, bad_crop).unwrap();
+        let saved = export_to(&p, &with_crop, &out.path().join("crop.jpg"), IfTaken::Keep).unwrap();
+        assert_eq!((saved.width, saved.height), (60, 40));
+        assert!(saved.unreadable_crop && !saved.tilted && !saved.missing_turn);
+        let saved = export_to(&p, &plain, &out.path().join("no_crop.jpg"), IfTaken::Keep).unwrap();
+        assert!(!saved.unreadable_crop && !saved.missing_turn);
+
+        let bad_turn = concat!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">"#,
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+            r#"<rdf:Description xmlns:tiff="http://ns.adobe.com/tiff/1.0/" "#,
+            r#"tiff:Orientation="9"/>"#,
+            r#"</rdf:RDF></x:xmpmeta>"#,
+        );
+        fs::write(&xmp, bad_turn).unwrap();
+        for (name, export) in [("turn_crop.jpg", &with_crop), ("turn_plain.jpg", &plain)] {
+            let saved = export_to(&p, export, &out.path().join(name), IfTaken::Keep).unwrap();
+            assert!(saved.missing_turn && !saved.unreadable_crop, "{name}");
+        }
+
+        fs::write(&xmp, "<not a sidecar").unwrap();
+        let saved = export_to(&p, &plain, &out.path().join("broken.jpg"), IfTaken::Keep).unwrap();
+        assert!(saved.missing_turn && !saved.unreadable_crop);
+        assert!(export_to(&p, &with_crop, &out.path().join("skip.jpg"), IfTaken::Keep).is_err());
     }
 }
