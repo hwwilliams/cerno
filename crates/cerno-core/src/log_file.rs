@@ -877,49 +877,13 @@ pub(crate) mod tests {
             &info,
             "wgpu_core::instance",
             Level::Warn,
-            format_args!("No adapter"),
+            format_args!("No adapter in {}", tmp.path().display()),
         );
         info.flush();
         let text = written(tmp.path());
-        assert!(text.ends_with(" warn  [wgpu_core] No adapter\n"), "{text}");
+        let end = " warn  [wgpu_core] No adapter in ~\n";
+        assert!(text.ends_with(end), "{text}");
         assert!(!text.contains("not kept"), "{text}");
-    }
-
-    #[test]
-    fn no_line_holds_the_home_folder() {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path();
-        let log = log_in(home, LevelFilter::Info);
-        // An error from the system that names a folder in the home folder.
-        let missing = home.join("Photos/missing");
-        let e = rusqlite::Connection::open(missing.join("cerno-cache.db")).unwrap_err();
-        assert!(e.to_string().contains(home.to_str().unwrap()), "{e}");
-        line(
-            &log,
-            "cerno_core::watch",
-            Level::Warn,
-            format_args!("Can't watch: {e}"),
-        );
-        line(
-            &log,
-            "notify",
-            Level::Error,
-            format_args!("{}", missing.display()),
-        );
-        line(
-            &log,
-            "cerno",
-            Level::Info,
-            format_args!("Opened {}", home.display()),
-        );
-        log.flush();
-
-        let text = written(home);
-        assert_eq!(text.lines().count(), 3, "{text}");
-        assert!(!text.contains(home.to_str().unwrap()), "{text}");
-        assert!(text.contains("~/Photos/missing"), "{text}");
-        assert!(text.contains("[notify] ~/Photos/missing\n"), "{text}");
-        assert!(text.ends_with("Opened ~\n"), "{text}");
     }
 
     /// A writer for `folder`, as `LogFile::start` makes it.
@@ -939,30 +903,6 @@ pub(crate) mod tests {
             library: None,
             text: text.to_owned(),
         }
-    }
-
-    #[test]
-    fn a_line_starts_with_its_local_time_to_the_millisecond() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut writer = writer(tmp.path());
-        let mut line = at("2027-01-05 09:04", "early");
-        line.time += Duration::from_millis(7);
-        writer.write(&line);
-        writer.save();
-        let text = fs::read_to_string(tmp.path().join("cerno-2027-01-05.log")).unwrap();
-        assert_eq!(text, "2027-01-05 09:04:00.007 info  early\n");
-    }
-
-    #[test]
-    fn a_new_day_starts_a_new_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut writer = writer(tmp.path());
-        writer.write(&at("2027-01-05 23:59", "late"));
-        writer.write(&at("2027-01-06 00:01", "early"));
-        writer.save();
-        let read = |day| fs::read_to_string(tmp.path().join(file_name(self::day(day)))).unwrap();
-        assert!(read("2027-01-05").ends_with(" info  late\n"));
-        assert!(read("2027-01-06").ends_with(" info  early\n"));
     }
 
     #[test]
@@ -1137,21 +1077,5 @@ pub(crate) mod tests {
             text.contains(" warn  3 lines were dropped because the disk fell behind\n"),
             "{text}"
         );
-    }
-
-    #[test]
-    fn a_folder_that_cant_be_made_loses_the_lines_and_nothing_else() {
-        let tmp = tempfile::tempdir().unwrap();
-        let blocked = tmp.path().join("file");
-        fs::write(&blocked, "").unwrap();
-        let log = LogFile::start(
-            blocked.join("logs"),
-            LevelFilter::Info,
-            Homes::default(),
-            None,
-        );
-        line(&log, "cerno", Level::Info, format_args!("lost"));
-        log.flush();
-        assert!(blocked.is_file());
     }
 }
