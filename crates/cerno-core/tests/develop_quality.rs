@@ -25,6 +25,9 @@ const MOST_BRIGHTNESS: f32 = TUNED_BRIGHTNESS * 1.05;
 /// noise that counts as fine detail.
 const LEAST_DETAIL: f64 = 0.95;
 
+/// The most of that detail it may hold. More comes from too much sharpening.
+const MOST_DETAIL: f64 = 1.05;
+
 /// The names of the sample pairs the limits were worked out on. The brightness measure adds up over
 /// the pairs, so pairs added to the samples later are left out.
 const SAMPLES: [&str; 13] = [
@@ -93,18 +96,19 @@ fn developed_raws_keep_their_tuning() {
     details.sort_by(f64::total_cmp);
     let detail = details[details.len() / 2];
     println!(
-        "brightness {brightness:.0} (at most {:.0}), median detail {:.0}% (at least {:.0}%)",
+        "brightness {brightness:.0} (at most {:.0}), median detail {:.0}% ({:.0}% to {:.0}%)",
         MOST_BRIGHTNESS,
         detail * 100.0,
-        LEAST_DETAIL * 100.0
+        LEAST_DETAIL * 100.0,
+        MOST_DETAIL * 100.0
     );
     assert!(
         brightness <= MOST_BRIGHTNESS,
         "the developed raws are further from their JPEGs' brightness: {brightness:.0}"
     );
     assert!(
-        detail >= LEAST_DETAIL,
-        "the developed raws hold less of their JPEGs' fine detail: {:.0}%",
+        (LEAST_DETAIL..=MOST_DETAIL).contains(&detail),
+        "the developed raws hold too little or too much of their JPEGs' fine detail: {:.0}%",
         detail * 100.0
     );
 }
