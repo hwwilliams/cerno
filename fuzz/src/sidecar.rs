@@ -2,9 +2,9 @@
 //! writes them into it so they read back the same. Every byte outside Cerno's own fields stays as
 //! it was (D-85), and a sidecar that was valid XML still is.
 //!
-//! roxmltree checks the last two. It is strict about XML, so those two checks cover only text that
-//! it reads. Cerno reads only such text too, since roxmltree checks each sidecar before quick-xml
-//! reads it. quick-xml still finds the bytes that Cerno's edit changes, which these checks test.
+//! roxmltree checks the last two. It reads every sidecar that Cerno reads, since Cerno checks each
+//! one with it before quick-xml reads it. quick-xml still finds the bytes that Cerno's edit changes,
+//! which these checks test.
 
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -163,14 +163,14 @@ pub fn check(data: &[u8]) {
 
 /// The crop's fields in a sidecar's text as they're written, with a tilted crop's too, whose edges and
 /// angle `fields` doesn't give.
-fn crop_fields(xml: &str) -> Option<[Option<String>; 6]> {
-    let seen = Seen::read(xml)?;
-    Some(CROP_FIELDS.map(|field| seen.first(CRS_NS, field)))
+fn crop_fields(xml: &str) -> [Option<String>; 6] {
+    let seen = Seen::read(xml);
+    CROP_FIELDS.map(|field| seen.first(CRS_NS, field))
 }
 
 /// The bytes of each border field, including duplicates and damaged fields.
 fn border_fields(xml: Option<&str>) -> Vec<&str> {
-    let Some(seen) = xml.and_then(Seen::read) else {
+    let Some(seen) = xml.map(Seen::read) else {
         return Vec::new();
     };
     let mut fields = Vec::new();
@@ -255,49 +255,45 @@ fn picked_border(pick: u8) -> Option<Border> {
 fn read_back(before: &str, after: Option<&str>, clears: bool) -> Fields {
     let old = Seen::read(before);
     let Some(after) = after else {
-        if let Some(old) = old {
-            assert!(
-                old.flag("Created") && old.made_and_empty(&old.added()),
-                "Cerno deletes only a sidecar it made that has nothing else in it (D-42)"
-            );
-        }
+        assert!(
+            old.flag("Created") && old.made_and_empty(&old.added()),
+            "Cerno deletes only a sidecar it made that has nothing else in it (D-42)"
+        );
         return Fields::default();
     };
     let read = fields(after).expect("Cerno reads the sidecar it wrote");
-    if let Some(old) = old {
-        let new = Seen::read(after).expect("a sidecar that was valid XML still is");
-        let has_border_fields = !border_fields(Some(after)).is_empty();
-        assert!(
-            !has_border_fields || !old.flag("Created") || new.flag("Created"),
-            "Cerno keeps Created while any border field stays"
-        );
-        let left_empty =
-            read == Fields::default() && !has_border_fields && new.made_and_empty(&[CERNO_NS]);
-        assert!(
-            !(clears && old.flag("Created") && left_empty),
-            "Cerno deletes a sidecar it made once nothing else is in it (D-88)"
-        );
-        let mut added = old.added();
-        added.extend(new.added());
-        assert_eq!(new.bom, old.bom, "a byte order mark stays as it was");
-        assert_eq!(
-            new.without_cernos_fields(&added),
-            old.without_cernos_fields(&added),
-            "every byte outside Cerno's fields stays as it was"
-        );
-        assert_eq!(
-            new.rating(),
-            old.rating(),
-            "another app's rating stays, also under a delete mark (D-84)"
-        );
-    }
+    let new = Seen::read(after);
+    let has_border_fields = !border_fields(Some(after)).is_empty();
+    assert!(
+        !has_border_fields || !old.flag("Created") || new.flag("Created"),
+        "Cerno keeps Created while any border field stays"
+    );
+    let left_empty =
+        read == Fields::default() && !has_border_fields && new.made_and_empty(&[CERNO_NS]);
+    assert!(
+        !(clears && old.flag("Created") && left_empty),
+        "Cerno deletes a sidecar it made once nothing else is in it (D-88)"
+    );
+    let mut added = old.added();
+    added.extend(new.added());
+    assert_eq!(new.bom, old.bom, "a byte order mark stays as it was");
+    assert_eq!(
+        new.without_cernos_fields(&added),
+        old.without_cernos_fields(&added),
+        "every byte outside Cerno's fields stays as it was"
+    );
+    assert_eq!(
+        new.rating(),
+        old.rating(),
+        "another app's rating stays, also under a delete mark (D-84)"
+    );
     read
 }
 
 /// A sidecar Cerno made, without Cerno's fields.
 static EMPTY: LazyLock<String> = LazyLock::new(|| {
     let made = with_mark(None, Some(&Mark::Delete)).unwrap().unwrap();
-    let seen = Seen::read(&made).expect("Cerno's own sidecar is valid XML");
+    let seen = Seen::read(&made);
     seen.without_cernos_fields(&seen.added())
 });
 
@@ -343,8 +339,9 @@ struct Seen<'a> {
 }
 
 impl<'a> Seen<'a> {
-    /// None when roxmltree finds the text isn't valid XML.
-    fn read(xml: &'a str) -> Option<Seen<'a>> {
+    /// Panics when roxmltree can't read the text. Every text that gets here is one that Cerno read or
+    /// wrote, so it has to be valid XML.
+    fn read(xml: &'a str) -> Seen<'a> {
         let (bom, body) = match xml.strip_prefix(BOM) {
             Some(body) => (true, body),
             None => (false, xml),
@@ -353,8 +350,9 @@ impl<'a> Seen<'a> {
             allow_dtd: true,
             ..ParsingOptions::default()
         };
-        let doc = Document::parse_with_options(body, options).ok()?;
-        Some(Seen { bom, body, doc })
+        let doc = Document::parse_with_options(body, options)
+            .expect("roxmltree reads each sidecar that Cerno reads or writes");
+        Seen { bom, body, doc }
     }
 
     /// Each `rdf:Description` that isn't inside another, in order. These hold Cerno's fields.
@@ -623,14 +621,14 @@ pub(crate) const SEEDS: [(&str, &[u8], &str); 6] = [
 mod tests {
     use super::*;
 
-    fn without_cernos_fields(xml: &str) -> Option<String> {
-        let seen = Seen::read(xml)?;
-        Some(seen.without_cernos_fields(&seen.added()))
+    fn without_cernos_fields(xml: &str) -> String {
+        let seen = Seen::read(xml);
+        seen.without_cernos_fields(&seen.added())
     }
 
     #[test]
     fn cernos_fields_are_cut_out_and_another_apps_namespace_stays() {
-        let left = without_cernos_fields(BRIDGE).unwrap();
+        let left = without_cernos_fields(BRIDGE);
         assert!(
             !left.contains("Rating") && !left.contains("Orientation"),
             "{left}"
@@ -643,13 +641,13 @@ mod tests {
     #[test]
     fn a_namespace_cerno_added_is_cut_out() {
         let made = with_mark(None, Some(&Mark::Delete)).unwrap().unwrap();
-        assert!(!without_cernos_fields(&made).unwrap().contains("xmlns:xmp"));
+        assert!(!without_cernos_fields(&made).contains("xmlns:xmp"));
     }
 
     #[test]
     fn another_apps_rating_is_read_under_a_delete_mark() {
-        assert_eq!(Seen::read(BRIDGE).unwrap().rating().as_deref(), Some("3"));
-        assert_eq!(Seen::read(DIGIKAM).unwrap().rating().as_deref(), Some("4"));
+        assert_eq!(Seen::read(BRIDGE).rating().as_deref(), Some("3"));
+        assert_eq!(Seen::read(DIGIKAM).rating().as_deref(), Some("4"));
     }
 
     /// Cerno leaves a comment out of a value, so the check has to as well.
@@ -660,12 +658,7 @@ mod tests {
         for pick in 0..=u8::MAX {
             check(&[[pick].as_slice(), xml.as_bytes()].concat());
         }
-        assert_eq!(Seen::read(&xml).unwrap().rating().as_deref(), Some("4"));
-    }
-
-    #[test]
-    fn a_text_that_isnt_xml_has_nothing_to_compare() {
-        assert!(Seen::read("<a><b></a>").is_none());
+        assert_eq!(Seen::read(&xml).rating().as_deref(), Some("4"));
     }
 
     #[test]
@@ -677,9 +670,8 @@ mod tests {
             .into_iter()
             .chain([straight.as_str()])
         {
-            // Both readers take it, so every check runs.
+            // Cerno reads it, so every check runs.
             fields(xml).unwrap();
-            without_cernos_fields(xml).unwrap();
             for pick in 0..=u8::MAX {
                 let picks = [pick, 0x80 | (pick / 4)];
                 check(&[picks.as_slice(), xml.as_bytes()].concat());
@@ -718,7 +710,7 @@ mod tests {
     #[should_panic(expected = "Cerno deletes a sidecar it made once nothing else is in it")]
     fn keeping_an_empty_sidecar_cerno_made_fails() {
         let made = with_mark(None, Some(&Mark::Delete)).unwrap().unwrap();
-        let seen = Seen::read(&made).unwrap();
+        let seen = Seen::read(&made);
         let cleared = seen.without_cernos_fields(&seen.added());
         read_back(&made, Some(&cleared), true);
     }
