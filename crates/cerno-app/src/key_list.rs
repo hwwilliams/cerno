@@ -29,7 +29,7 @@ pub const COMMAND_ENTER: &str = if MAC { "Cmd+Enter" } else { "Ctrl+Enter" };
 const COMMAND_SCROLL: &str = if MAC { "Cmd+scroll" } else { "Ctrl+scroll" };
 const COMMAND_CLICK: &str = if MAC { "Cmd+click" } else { "Ctrl+click" };
 
-/// The keys that work, in the order they're listed. A group with no keys yet doesn't show.
+/// The keys that work, in the order they're listed.
 const GROUPS: &[Group] = &[
     Group {
         name: "Moving around",
@@ -180,11 +180,11 @@ impl Open {
         let height = dialog::list_height(ui, room, top);
         dialog::list_area(height).show(ui, |ui| {
             dialog::scroll_with_keys(ui, true);
-            let groups: Vec<&Group> = GROUPS.iter().filter(|g| !g.keys.is_empty()).collect();
             let columns = if ui.available_width() < TWO_COLUMNS {
-                vec![&groups[..]]
+                vec![GROUPS]
             } else {
-                let (left, right) = groups.split_at(balance(&groups));
+                // The columns are most even this way.
+                let (left, right) = GROUPS.split_at(2);
                 vec![left, right]
             };
             ui.columns(columns.len(), |uis| {
@@ -206,16 +206,6 @@ impl Open {
         };
         egui::Sides::new().show(ui, |_| {}, done).1
     }
-}
-
-/// How many of `groups` go in the first of two columns, for columns as even as they can be with
-/// the groups whole and in order.
-fn balance(groups: &[&Group]) -> usize {
-    // The heading takes about as much space as two rows.
-    let height = |groups: &[&Group]| groups.iter().map(|g| g.keys.len() + 2).sum::<usize>();
-    (0..=groups.len())
-        .min_by_key(|&at| height(&groups[..at]).max(height(&groups[at..])))
-        .unwrap_or(0)
 }
 
 fn show_group(ui: &mut egui::Ui, group: &Group) {
@@ -310,13 +300,11 @@ mod tests {
     }
 
     #[test]
-    fn only_groups_with_keys_show() {
+    fn all_the_groups_show() {
         let harness = shown(egui::vec2(1000.0, 700.0));
         for group in GROUPS {
-            let heading = harness.query_by_label(group.name);
-            assert_eq!(heading.is_some(), !group.keys.is_empty(), "{}", group.name);
+            harness.get_by_label(group.name);
         }
-        harness.get_by_label("Previous / next photo");
     }
 
     #[test]
@@ -380,15 +368,5 @@ mod tests {
             harness.get_by_label("Done").rect(),
         );
         assert!(end.bottom() < done.top(), "the last key shows over Done");
-    }
-
-    #[test]
-    fn the_columns_are_as_even_as_whole_groups_allow() {
-        const KEY: Keys = keys(&[], "");
-        let group = |keys| Group { name: "", keys };
-        let (short, long) = (group(&[KEY]), group(&[KEY, KEY, KEY, KEY]));
-        assert_eq!(balance(&[]), 0);
-        assert_eq!(balance(&[&short, &short, &long]), 2);
-        assert_eq!(balance(&[&long, &short, &short]), 1);
     }
 }
