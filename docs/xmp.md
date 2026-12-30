@@ -103,7 +103,7 @@ When one of the fields is missing or can't be read, the photo counts as having n
 - **Only when it is well-formed XML with namespaces.** Cerno can't read a sidecar that breaks one of XML's rules, such as two attributes with no space between them. It can't read one with a DTD either, because the entities a DTD declares could make other apps see fields that Cerno doesn't. The same goes for a sidecar with a second byte order mark, a prefix that nothing declares, or a name with two colons. It also goes for one that declares the prefix `xmlns`, or that binds `xml` to another namespace. Writing to it could leave a file that no app reads, so Cerno leaves it as it is. Its photo then shows that the mark can't be read, and can't be marked, turned or cropped, or get a border.
 - **Never as missing when it's a link to a missing file.** The photo's mark, crop, border and turn aren't known then, so its sidecar counts as one that can't be read. Export then does [what it does for any sidecar that can't be read](ui.md#export-dialog), and Cerno writes no new one. A photo with no sidecar at all is exported.
 - **When its photo comes into view.** Cerno reads the mark, the rating, the turn, the crop and the border in the background.
-- **When another app changes it.** Cerno reads it again while the folder is open (D-103). A mark made in Cerno that is still waiting to be written stays, and is then written over the other app's change.
+- **When another app changes it.** Cerno reads it again while the folder is open (D-103). A mark made in Cerno that is still waiting to be written stays, and is then written over the other app's change. When the sidecar is a link, a change to the file it leads to shows [a few seconds later](ui.md#folder-tree).
 
 ## What happens to it
 

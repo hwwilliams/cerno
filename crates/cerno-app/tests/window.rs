@@ -1255,6 +1255,29 @@ fn a_mark_and_a_turn_from_another_app_show() {
     wait_for_both_upright(&mut harness, "a  ·");
 }
 
+#[test]
+fn a_mark_and_a_turn_from_another_app_show_through_a_linked_sidecar() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (shoot, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
+    for folder in [&shoot, &away] {
+        std::fs::create_dir(folder).unwrap();
+        put(folder, "a.jpg", &split_jpeg(RED, BLUE));
+    }
+    put(&away, "a.xmp", rated(3).as_bytes());
+    std::os::unix::fs::symlink(away.join("a.xmp"), shoot.join("a.xmp")).unwrap();
+    let mut harness = open(&shoot);
+    press(&mut harness, egui::Key::I);
+    wait_for_label(&mut harness, "a  ·  JPG only");
+    // Only the file that the sidecar links to changes, and it's in a folder that isn't open.
+    put(&away, "a.xmp", rated(-1).as_bytes());
+    wait_for_label(&mut harness, "a  ·  JPG only  ·  marked for delete");
+    put(&away, "a.xmp", rated(3).as_bytes());
+    wait_for_label(&mut harness, "a  ·  JPG only");
+    let photo = cerno_core::pair([away.join("a.jpg")]).remove(0);
+    cerno_core::turn_photo(&photo, cerno_core::Turn::Right).unwrap();
+    wait_for_both_upright(&mut harness, "a  ·");
+}
+
 /// A sidecar as another app writes it, with this rating.
 fn rated(rating: i32) -> String {
     format!(
