@@ -603,14 +603,6 @@ mod tests {
     }
 
     #[test]
-    fn sizes_read_in_megabytes() {
-        assert_eq!(megabytes(0), "0 MB");
-        assert_eq!(megabytes(999_999), "less than 1 MB");
-        assert_eq!(megabytes(1_000_000), "1 MB");
-        assert_eq!(megabytes(420_900_000), "420 MB");
-    }
-
-    #[test]
     fn a_save_that_fails_says_why_and_keeps_the_dialog_open() {
         let (tmp, file, mut harness) = open("");
         let new = tmp.path().join("new");

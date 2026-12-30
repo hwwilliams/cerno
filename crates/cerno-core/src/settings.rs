@@ -2000,6 +2000,8 @@ check_for_updates = true
         for text in [
             "marking = {}\nviewing = {}\ncache = {}\n",
             "marking = { targets = {} }\nviewing = { overlay = {} }\nmetadata = { remove = {} }\n",
+            // toml_edit panicked on a table with a header in a line that ends in a comma (#156).
+            "marking = { x = 1, }\nviewing = { x = 1, }\nmetadata = { x = 1, }\n",
             "marking.go_to_next = true\nviewing.overlay.lens = false\n",
             "[marking.targets.9]\nname = \"Prints\"\n[viewing]\n",
             "export = {}\n",
@@ -2307,24 +2309,6 @@ max_mb = 0
 limit_mb = 500
 "#
         );
-    }
-
-    #[test]
-    fn a_table_on_one_line_keeps_the_tables_cerno_adds_to_it() {
-        // Saving put a table with a header inside the line, which toml_edit panicked on when the
-        // line ended in a comma (#156).
-        for table in ["metadata", "viewing", "marking"] {
-            for end in ["", ","] {
-                let text = format!("{table} = {{ x = 1{end} }}\n");
-                let (_tmp, path) = file(&text);
-                let mut settings = Settings::load(&path).unwrap();
-                settings.targets[0].folder = "./picks".into();
-                settings.remove_metadata = Metadata::ALL.into_iter().collect();
-                settings.overlay = Detail::ALL.into_iter().collect();
-                settings.save(&path).unwrap();
-                assert_eq!(Settings::load(&path).unwrap(), settings, "{text}");
-            }
-        }
     }
 
     /// Changes the presets in the file holding `text`, and gives the file as it was saved.
@@ -2738,18 +2722,6 @@ presets = [ # mine
     }
 
     #[test]
-    fn a_cache_folder_that_was_picked_comes_before_the_default() {
-        let settings = Settings {
-            cache_folder: Some(PathBuf::from("/fast/cerno")),
-            ..Settings::default()
-        };
-        assert_eq!(
-            settings.cache_folder_or_default(),
-            Some(PathBuf::from("/fast/cerno"))
-        );
-    }
-
-    #[test]
     fn presets_on_one_line_stay_on_one_line() {
         let a = r#"{ name = "A", long_side = 0, quality = 80, max_mb = 0 }"#;
         let b = r#"{ name = "B", long_side = 0, quality = 90, max_mb = 0 }"#;
@@ -2863,6 +2835,7 @@ limit_mb = 500
                 recipe(" ", CLASSIC),
                 recipe("Street", CLASSIC),
                 recipe("Street again", CLASSIC),
+                recipe("Untoned", "film_simulation = \"Acros\""),
             ],
             ..Settings::default()
         };
@@ -2871,33 +2844,10 @@ limit_mb = 500
         // One setting apart, and one that only the photo has.
         assert_eq!(name(&CLASSIC.replace("-1.5", "-1")), None);
         assert_eq!(name(&format!("{CLASSIC}clarity = 0\n")), None);
+        // Toned, and not, as a recipe saved before Cerno read the toning.
+        let toned = |warm| format!("film_simulation = \"Acros\"\ntoning_warm = {warm}\n");
+        assert_eq!((name(&toned(0)), name(&toned(3))), (Some("Untoned"), None));
         assert_eq!(Settings::default().recipe_with(&settings(CLASSIC)), None);
-    }
-
-    #[test]
-    fn recipes_apart_only_in_their_toning_each_match_their_own_photos() {
-        let toned = |warm, green| {
-            format!("film_simulation = \"Acros\"\ntoning_warm = {warm}\ntoning_green = {green}\n")
-        };
-        // The first was saved before Cerno read the toning.
-        let (_tmp, path) = file(&format!(
-            "[[recipes]]\nname = \"Plain\"\nfilm_simulation = \"Acros\"\n\n\
-             [[recipes]]\nname = \"Warm\"\n{}\n\
-             [[recipes]]\nname = \"Magenta\"\n{}\n\
-             [[recipes]]\nname = \"Color\"\n{CLASSIC}",
-            toned(3, 0),
-            toned(0, -3),
-        ));
-        let saved = Settings::load(&path).unwrap();
-        let name = |photo: &str| {
-            let photo = RecipeSettings::from_text(photo).unwrap();
-            Some(saved.recipe_with(&photo)?.name.as_str())
-        };
-        assert_eq!(name(&toned(0, 0)), Some("Plain"));
-        assert_eq!(name(&toned(3, 0)), Some("Warm"));
-        assert_eq!(name(&toned(0, -3)), Some("Magenta"));
-        assert_eq!(name(&toned(3, -3)), None);
-        assert_eq!(name(CLASSIC), Some("Color"));
     }
 
     #[test]

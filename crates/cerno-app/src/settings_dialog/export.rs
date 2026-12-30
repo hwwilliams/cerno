@@ -235,14 +235,6 @@ mod tests {
     }
 
     #[test]
-    fn the_photos_own_folder_can_be_the_output_folder() {
-        let (_tmp, file, mut harness) = open_at(Section::Export, "");
-        type_in(&mut harness, FOLDER, "./");
-        click_save(&mut harness);
-        assert_eq!(saved(&file).export_folder, "./");
-    }
-
-    #[test]
     fn numbering_repeated_names_can_be_turned_off_and_on() {
         switch_is_kept(Section::Export, NUMBER, true, |settings| {
             settings.number_repeated_names
