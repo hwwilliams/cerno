@@ -147,16 +147,8 @@ impl App {
                 Some(short) => {
                     // egui's own tooltip for a text that's cut short would show the `~`.
                     let label = egui::Label::new(short).truncate();
-                    let response = ui.add(label.show_tooltip_when_elided(false));
-                    // Like `on_hover_text`, but the whole path is only put together when the
-                    // tooltip shows or a screen reader is on.
-                    let describe =
-                        |node: &mut egui::accesskit::Node| node.set_description(whole().text());
-                    ui.ctx().accesskit_node_builder(response.id, describe);
-                    response.on_hover_ui(|ui| {
-                        ui.set_max_width(ui.spacing().tooltip_width);
-                        ui.label(whole());
-                    })
+                    ui.add(label.show_tooltip_when_elided(false))
+                        .on_hover_text(whole())
                 }
                 None => ui.add(egui::Label::new(whole()).truncate()),
             }

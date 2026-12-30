@@ -335,14 +335,7 @@ impl App {
         let current = self.current.index();
         let is_in = move |i, row: &Row| Some(i) == current || self.selection.contains(&row.key);
         let rows = self.rows.iter().enumerate();
-        // Most often there's no selection to look through all the photos for.
-        let (skip, take) = match current {
-            Some(i) if self.selection.is_empty() => (i, 1),
-            _ => (0, usize::MAX),
-        };
-        rows.skip(skip)
-            .take(take)
-            .filter(move |(i, row)| is_in(*i, row) && row.can_be_marked())
+        rows.filter(move |(i, row)| is_in(*i, row) && row.can_be_marked())
             .map(|(_, row)| row)
     }
 
