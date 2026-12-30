@@ -2,7 +2,7 @@
 
 Cerno is a fast photo browser and culling tool for Linux and macOS (Apple Silicon). It's built for getting through large shoots of JPEG and Fujifilm raw (RAF) files quickly.
 
-Cerno is in early development and has no release yet. The [product page](docs/product.md) says what Cerno does and why. The [UI page](docs/ui.md) covers its views and keys. The work is planned in the [First build milestone](https://github.com/hwwilliams/cerno/milestone/1).
+Cerno is in early development and has no release yet. The [product page](docs/product.md) says what Cerno does and why. The [UI page](docs/ui.md) covers its views and keys. The work is planned in [GitHub issues](https://github.com/hwwilliams/cerno/issues).
 
 ## Build from source
 
