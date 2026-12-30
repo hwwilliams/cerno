@@ -344,7 +344,7 @@ Cerno is built for a 3,000-photo shoot on a local SSD or NVMe drive (D-09). The 
 | Copy 3,000 photos into the open folder with another app | The window stays responsive, and the photos join as they arrive. |
 | Zoom to 100% on a RAF+JPG photo | The full camera JPEG within 0.2 s. |
 
-The measured decode times behind these targets are under [Findings](product.md#findings-from-the-sample-files-x100vi). A change that touches one of these paths is [compared with `main`](#comparing-a-change-with-main), and its pull request records the result with the date.
+A change that touches one of these paths is [compared with `main`](#comparing-a-change-with-main), and its pull request records the result with the date.
 
 ### Comparing a change with main
 
@@ -366,7 +366,7 @@ It builds the speed tests from the commit where the branch left `origin/main`, a
 | `develop_speed` | 24 minutes |
 | `step_speed` | 35 minutes |
 
-The times are from the server under [Findings](product.md#findings-from-the-sample-files-x100vi). The first build takes several minutes more.
+The times are from a small server with a Core i5-8259U (4 cores) and a SATA SSD on USB. The first build takes several minutes more.
 
 - **What counts as slower:** a number is slower when every run of the change is worse than every run of the base, and the medians differ by at least 10%. A smaller change doesn't show here. The [benchmarks](#benchmarks) find those in cerno-core.
 - **Other programs:** the script waits until they take under 5% of the processor, and repeats a run that they disturbed. So no other build or test can run at the same time. It doesn't see how busy the disk is, so stop large copies too. It gives up after an hour of waiting, and `--wait` changes that.

@@ -65,14 +65,14 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-45 | An export folder that starts with `./` is inside each photo's own folder. When a file with the export name already exists, a number is added by default. Skip and Replace are the other choices. Replace never overwrites a photo's own files. |
 | D-46 | Export file names come from a pattern in Settings. When two photos would get the same name, a setting decides whether a number is added to the end or the export is blocked. |
 | D-47 | Export runs in the background with a progress bar, so culling can go on. A Stop button beside the bar finishes the photo it's on and keeps the files already saved. Closing Cerno does the same. One export runs at a time, and it can hold any number of photos. |
-| D-48 | The starting size presets are 24 MP (6000 px long side, quality 90), Full size (quality 85), Under 10 MB (full size, quality 95, at most 10 MB), 4K (3840 px, quality 90), Share (2048 px, quality 85) and Instagram (1440 px, quality 90). The measured sizes are under [Findings](#findings-from-the-sample-files-x100vi). |
+| D-48 | The starting size presets are 24 MP (6000 px long side, quality 90), Full size (quality 85), Under 10 MB (full size, quality 95, at most 10 MB), 4K (3840 px, quality 90), Share (2048 px, quality 85) and Instagram (1440 px, quality 90). |
 | D-49 | A preset's JPEG quality is from 50 to 100. A preset can set a maximum file size. Export then lowers the quality until the file fits, to 50 at the lowest. A photo that is still too big isn't saved, and Cerno says so. |
 | D-50 | The crop ratios include 3:4, the shape Instagram uses for portrait posts. |
 | D-51 | Export saves sRGB JPEGs. Adobe RGB and Display P3 come later, with a default in Settings and a choice in the export dialog. |
 | D-52 | Settings can add an artist name and a copyright line to exported files. |
 | D-53 | In crop mode, C steps through Free, 3:2, 1:1, 4:5, 3:4 and 16:9. R has no use, so there is one crop key to learn. |
 | D-54 | Settings has seven sections, picked from a list on the left: Marking, Viewing, Export, Metadata, Recipes, Cache and About (user, 2026-12-23). It opens on the section used last. |
-| D-55 | The cache holds a 512 px thumbnail and the shot details of each photo, with no full-size previews. A 3,000-photo shoot takes about 100–150 MB. The default limit is 1 GB, and the photos viewed longest ago are dropped first when it is full. Settings takes the limit in whole megabytes, 100 or more. The measured sizes are under [Findings](#findings-from-the-sample-files-x100vi). |
+| D-55 | The cache holds a 512 px thumbnail and the shot details of each photo, with no full-size previews. A 3,000-photo shoot takes about 100–150 MB. The default limit is 1 GB, and the photos viewed longest ago are dropped first when it is full. Settings takes the limit in whole megabytes, 100 or more. |
 | D-56 | A photo can have a border, which can hold shot details as text. It is saved in the sidecar and added at export, around the crop if there is one. A border can be added before or after cropping. |
 | D-57 | A border can be any colour, with white and black one click away. Its width runs from 0% to 12% of the long side, 4% by default. Its shape is even, or padded out to 1:1, 4:5 or 3:4. Its text is any of camera, exposure, recipe name, film simulation, recipe settings, date and file name. The camera name has a line to itself. The other pieces have a dot between them and wrap onto more lines, and the bottom border grows to hold them, like a Polaroid. D-59 sets how the lines are arranged. Saving with photos selected gives them all the same border. |
 | D-58 | Settings keeps a list of named film recipes. A recipe is saved from a photo's settings, since the camera doesn't store the name. A photo whose settings match a saved recipe shows its name in the overlay and the border. D-69 says which settings count. |
@@ -83,9 +83,9 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-63 | Border text has a fourth layout, Bottom bar, in the style of the Leica frames on Xiaomi phones. It is a two-line bar that never grows: camera name over date and file name on the left, exposure over recipe name and film on the right. It leaves out the recipe settings. |
 | D-64 | Border text comes in two sizes in every layout. The camera name and exposure are full size, and everything else is smaller and lighter. |
 | D-65 | Borders carry no brand logos. The camera name is plain text. |
-| D-66 | Cerno decodes and encodes JPEGs with libjpeg-turbo and resizes with fast_image_resize, with no libvips. It decodes raw files with rawler, which is written in Rust and develops 2.5 times faster than LibRaw. The spike's numbers are under [Findings](#findings-from-the-sample-files-x100vi). |
+| D-66 | Cerno decodes and encodes JPEGs with libjpeg-turbo and resizes with fast_image_resize, with no libvips. It decodes raw files with rawler, which is written in Rust. In the [imaging trial](https://github.com/hwwilliams/cerno/tree/f9b4984/spikes/imaging) on 2026-12-21, rawler developed 2.5 times faster than LibRaw, and libvips was no faster than these libraries. |
 | D-67 | A photo with only a RAF exports from the RAF's 4416 px preview when the chosen size is no larger, which keeps the camera's look and film simulation. That covers every preset except Full size and 24 MP. Bigger exports, and zooming in past the preview, develop the raw with a tone curve and the DR brightness added (D-106). For a cropped photo, the chosen size is that of the crop. So the raw is also developed when the crop's part of the preview is smaller than that size. The developed raw has no film simulation. |
-| D-68 | The UI is built with egui (D-19). In the spike both egui and iced were smooth for the views as designed, and egui used about half the memory. It drops one frame when a 40 MP photo first shows at 100% zoom. The numbers are under [Findings](#findings-from-the-sample-files-x100vi). |
+| D-68 | The UI is built with egui (D-19). In the [toolkit trial](https://github.com/hwwilliams/cerno/tree/f9b4984/spikes/toolkit) on 2026-12-21, both egui and iced were smooth for the views as designed, and egui used about half the memory. egui drops one frame when a 40 MP photo first shows at 100% zoom. |
 | D-69 | Recipe matching (D-58) compares D-Range Priority along with the other recipe settings. It ignores Smooth Skin. It also compares the toning of a black and white photo, from cool to warm and from magenta to green (user, 2026-12-27). The toning counts only with the Acros and Monochrome film simulations, because the camera tones no others. A saved recipe that has no toning counts as 0 for both. |
 | D-70 | `.jpeg`, `.jpe` and `.jfif` count as JPEG extensions, like `.jpg`. Some browsers save a JPEG as `.jfif` (user, 2026-12-25). Extensions match in any case. |
 | D-71 | A RAF and a JPEG pair only when their base names match exactly, letter case included. `DSCF1234.RAF` and `dscf1234.jpg` are two photos. |
@@ -114,7 +114,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-94 | libjpeg-turbo is built into Cerno from its source, so the AppImage and the `.app` need no copy of it on the user's machine (D-66). Building Cerno needs `cmake` and `nasm`. |
 | D-95 | The cache (D-55) is an SQLite database, built into Cerno through rusqlite. By default it lives in the system's cache folder: `~/.cache/cerno` on Linux and `~/Library/Caches/cerno` on macOS. Settings can pick another folder (D-115). The file is named `cerno-cache.db`. Windows leaves a `Thumbs.db` in photo folders, so the cache keeps clear of that name. A thumbnail is kept against the path, size and time saved of the file it came from (the JPEG, or the RAF when there is no JPEG), so a changed file gets a new one. The turn in the photo's sidecar (D-105) counts too, so a turned photo gets a new thumbnail. A JPEG with no orientation goes by its RAF's, so its thumbnail is made again when that RAF is changed or removed. |
 | D-96 | Cerno's logo is a C around a blue dot. `assets/logo/` holds it as SVG, as PNG at several sizes, and as icon files for macOS (`cerno.icns`) and Windows (`cerno.ico`). `cerno-icon` is the app icon, on a dark rounded square. `cerno-mark` is the C and its dot without the square, and `cerno-lockup` adds the name beside it. It replaces the placeholder icon (D-82). |
-| D-97 | In the browser view, the picture of a RAF+JPG pair is the RAF's 4416 px preview, decoded at the scale that fits its space, so stepping from photo to photo is quick. The imaging spike found it looks the same as the camera JPEG. A JPEG-only photo shows its JPEG, and zooming to 100% shows the camera JPEG. |
+| D-97 | In the browser view, the picture of a RAF+JPG pair is the RAF's 4416 px preview, decoded at the scale that fits its space, so stepping from photo to photo is quick. The preview looks the same as the camera JPEG there. A JPEG-only photo shows its JPEG, and zooming to 100% shows the camera JPEG. |
 | D-98 | A small square marks where the camera focused. F shows or hides it, and a switch in Settings under Viewing decides whether it shows when Cerno starts (user, 2026-12-24). The switch is on by default. Cerno reads the point from `FocusPixel` in the Fujifilm maker notes. Shift+Z zooms to 100% centred on that point. A photo with no focus point shows no square, and Shift+Z then zooms like Z. |
 | D-99 | Frames from one burst or bracket are grouped in the strip and grid. Cerno groups them by `SequenceNumber` in the Fujifilm maker notes. The next photo in the same folder joins a group when its number is higher than the one before. The frames that are left stay a group when the first one is gone (user, 2026-12-22). `ImageCount`, the camera's own count of its photos, tells one burst from the next. D-131 covers edited copies. The status bar shows a grouped frame's place, such as "Burst 2 of 5". |
 | D-100 | H shows clipped highlights. A pixel whose red, green and blue are all at full brightness shows in solid red. It reads the picture on screen, and stays on while stepping until H is pressed again. |
@@ -289,7 +289,7 @@ No question is open now. The last number used is O-17.
 
 ## Findings from the sample files (X100VI)
 
-Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 16 threads), unless a bullet says otherwise.
+Measured on 2026-12-20 with command-line tools, unless a bullet says otherwise.
 
 - **Sizes:** the full image is 7728 × 5152 (40 MP). The camera JPEG is 15–26 MB and the RAF is 35–53 MB (lossless compressed).
 - **Previews inside the files:**
@@ -297,18 +297,7 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
   - The camera JPEG holds a 640 × 480 preview, which has black bars because it is 4:3, and a 160 × 120 thumbnail. The preview is a 36–44 KB JPEG near the start of the file, in a FlashPix block named `/FUJIFILM/Preview`.
   - The RAF preview is sRGB and carries the same orientation tag as the file. At 1200 px it matches the camera JPEG (PSNR 35–48 dB).
   - The 640 × 480 preview has no tags of its own and is stored unrotated. Cerno rotates it by the file's orientation tag.
-- **Decode times:** measured inside a Rust program on 2026-12-21 (the [imaging trial](https://github.com/hwwilliams/cerno/tree/f9b4984/spikes/imaging), D-66), one thread, files already in memory. Medians over the eleven samples:
-  - Full camera JPEG with libjpeg-turbo: 156 ms. zune-jpeg, a decoder written in Rust: 150 ms.
-  - The camera JPEG at 1/2, 1/4 and 1/8 size: 135, 121 and 110 ms. Scaled decoding saves little, because most of the time goes to reading the 25 MB of compressed data.
-  - The camera JPEG's 640 × 480 preview: 0.5 ms (Pillow with libjpeg-turbo).
-  - The RAF's 4416 × 2944 preview: 34 ms in full, 22 ms at 1/8 size.
-  - Resizing with fast_image_resize (Lanczos3): full size to 2560 px in 58 ms, from the half-size decode in 19 ms, and to 512 px from the 1/8 decode in under 1 ms.
-  - Encoding a JPEG with libjpeg-turbo at quality 85: 52 ms at full size. Resizing to 2048 px and encoding takes 37 ms.
-  - libvips (`vipsthumbnail`) is no faster: about 140 ms for a 512 px thumbnail and 190 ms for 2560 px, after taking off its 20 ms start-up.
-- **Raw decode times** (same spike):
-  - rawler: 128 ms to unpack and 530 ms to develop to RGB, so about 0.66 s in total. It reads all eleven RAF files.
-  - LibRaw 0.22.3: 150 ms to unpack and 1.7 s to develop at full size. At half size the develop takes 46 ms.
-  - Neither looks like the camera JPEG. Both lack Fujifilm's tone curve, the extra stop of brightness that DR 200% expects, and the film simulation. rawler's result is also darker than LibRaw's.
+- **Reading a camera JPEG at a smaller size** saves little time. With libjpeg-turbo, one thread took 156 ms in full and 110 ms at 1/8 size on 2026-12-21, because most of the time goes to reading the 25 MB of compressed data.
 - **Tone curve for a developed raw** (D-106): tuned on 2026-12-21 against all thirteen sample pairs, each developed by rawler and shrunk to 600 or 800 px.
   - The measure is how far the brightness at 5%, 25%, 50%, 75% and 95% of each picture's pixels lies from its camera JPEG's, summed over the pairs.
   - With the DR brightness and sRGB gamma alone, the developed raws have lighter shadows and darker highlights than the JPEGs, and the sum is 1355 levels.
@@ -323,45 +312,6 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
   - On the develop's own pixels, the `develop_quality` test measured 77% without sharpening and 98% with it on 2026-12-24. Saving as JPEG adds noise that counts as fine detail, which is why the copies came out higher.
   - The camera JPEGs have less grain, since the camera removes noise. Cerno doesn't. Sharpening adds about a third to the finest grain in plain areas.
   - Developing at full size takes about 0.9 s, against 0.57 s with the bilinear filter. Sharpening is 0.05 s of that. It peaks at 1.2 GB of memory (the `develop_speed` example, samples already in memory).
-- **Thumbnails with every core busy** (16 threads, same spike): 110 a second from the full camera JPEG at 1/8 size, which is 27 s for 3,000 photos. From the RAF preview: 513 a second, or 5.8 s for 3,000 photos. One thread manages 9 and 43 a second.
-- **Cerno's thumbnails** (the `thumb_speed` example on 2026-12-21, two runs with the samples already in memory): 1.4–2.3 ms a photo from the camera JPEG's 640 × 480 preview on one thread, and about 5,500–5,900 a second on 16 threads. From the RAF preview at 1/8 size: 22–27 ms on one thread, and about 375 a second on 16.
-- **Stepping through photos** (the `step_speed` test on 2026-12-22, D-107): 3,000 photos linked to the thirteen sample pairs, in full view at 1920 × 1080. The samples were already in memory, and nothing was drawn on a GPU.
-  - Four photos a second at fit: 200 of 200 showed in the first frame.
-  - Four photos a second at 100%: 40 of 40 showed at full size in the first frame.
-  - Holding →: 60 photos a second, on a test that draws 60 frames a second. None were skipped.
-  - The pictures and thumbnails took 33 MB at most at fit, and 470 MB at 100%.
-- **Opening a folder** (the `open_speed` test on 2026-12-22, D-99): 3,000 photos in one folder, in the grid at 1400 × 900, five runs each. Nothing was drawn on a GPU. Cerno reads every photo's shot details in the background, which delays the first screen of thumbnails by a few milliseconds at most.
-  - With an empty cache and the files on the NVMe drive, the first screen showed in 71–78 ms, and in 66–70 ms without reading the details. The last photo's details came in 0.83–0.86 s.
-  - With an empty cache and the files in memory, the first screen showed in 68–71 ms, and in 65–73 ms without the details. The last photo's details came in about 0.2 s.
-  - With the cache filled, the first screen showed in 31–33 ms, and in 31–37 ms without the details. The last photo's details came in about 50 ms.
-- **The speed tests on a small server** (2026-12-27, #337): a Core i5-8259U with 4 cores and 8 threads, and a SATA SSD on USB. Each test ran ten times on the same code, with other programs taking under 5% of the processor. The photos came from six sample pairs, which were in memory except where the table says otherwise. Each number is the median of the ten runs, with the lowest and the highest.
-
-  | What | Median | Lowest to highest |
-  |---|---|---|
-  | Open 3,000 photos from the disk: first screen, every photo's details | 189 ms, 3.19 s | 162–193 ms, 2.83–3.23 s |
-  | Open them from memory: first screen, every photo's details | 211 ms, 708 ms | 174–232 ms, 567–726 ms |
-  | Open them with the cache filled: first screen, every photo's details | 110 ms, 162 ms | 90–126 ms, 139–178 ms |
-  | Four photos a second at fit: shown in the first frame | 200 of 200 | the same in every run |
-  | Four photos a second at 100%: shown in the first frame | 1 of 40 | the same in every run |
-  | Holding → at fit | 39 photos a second | 38–40 |
-  | Scroll the grid: 99% of the frames took less than | 7.4 ms | 6.9–8.4 ms |
-  | Copy 3,000 photos in, with the strip open: 99% of the frames | 17.9 ms | 16.4–19.5 ms |
-  | Copy 3,000 photos in, with the grid open: 99% of the frames | 15.2 ms | 13.9–16.1 ms |
-  | Step and mark during an export: 99% of the frames | 14.2 ms | 13.0–15.4 ms |
-  | Thumbnails from the JPEG preview: one thread, 8 threads | 3.7 ms, 994 a second | 3.6–3.8 ms, 888–1,030 |
-  | Thumbnails from the RAF preview: one thread, 8 threads | 46 ms, 100 a second | 46–50 ms, 96–102 |
-  | Develop a raw at full size: without sharpening, with it | 3.84 s, 4.24 s | 3.71–3.86 s, 4.15–4.29 s |
-
-  - The slowest single frame varies by about a third from run to run, so it can't show a small change.
-  - Reading from the USB drive is steady. Five reads of a 400 MB file gave 363–418 MB a second.
-  - With other programs taking 91% of the processor at a low priority, 99% of the frames while scrolling took up to 20–29 ms.
-- **UI toolkit:** egui 0.38 and iced 0.14 ran the same scripted test on 2026-12-21 (the [toolkit trial](https://github.com/hwwilliams/cerno/tree/f9b4984/spikes/toolkit), D-19). Both draw with wgpu. The window was 1600 × 1000 at 1.45 scaling on a 4K 60 Hz screen, with an RTX 5070 Ti under KDE Wayland. Each app ran three or four times.
-  - **Scrolling 3,000 thumbnails** at 2,400 px a second: both held 60 fps with no frame over 25 ms. 93–94% of the visible cells had their thumbnail while scrolling.
-  - **Full view with the 40 MP camera JPEG:** egui drops about one frame each time it uploads a new photo (31–34 slow frames over 30 photos). iced dropped 0–2.
-  - **Full view with the 13 MP RAF preview:** both kept up, even stepping every 50 ms, and showed 59 of 60 photos. egui had 1–4 slow frames and iced had none.
-  - **Memory:** egui peaked at 570 MB with the preview and 1.15 GB with the full JPEG. iced peaked at 1.05 GB and 1.7 GB.
-  - **First frame:** 270–480 ms after start for both.
-  - **Code:** each test app is about 120 lines. egui's scroll area builds only the visible rows by itself. iced needed that done by hand.
 - **What this means for the design:**
   - Stepping through photos needs preloading: about 160 ms per full JPEG is too slow to do on demand.
   - Thumbnails can come from the camera JPEG's 640 × 480 preview, with the bars cut off. Cerno then reads only the start of each file, not all 25 MB.
@@ -393,13 +343,3 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
   - 2026-12-20_0032 and 0034 also read 1 and 3. 2026-12-20_0037 and DSCF2446 read 1, and the sample set lacks the rest of their brackets (read again on 2026-12-22).
   - `DriveMode` reads Single on every sample, bracketed ones too.
   - None of the samples comes from continuous shooting. Testing D-99 on a burst needs such a sample.
-- **Export sizes:** three camera JPEGs (15.6, 25.5 and 26.1 MB) were resized with Pillow (Lanczos) and saved again on 2026-12-20. The results:
-  - Full size at quality 85: 2.7–9.1 MB.
-  - 6000 px long edge (24 MP) at quality 90: 2.9–8.6 MB.
-  - 3840 px at quality 90: 1.4–4.2 MB.
-  - 2048 px at quality 85: 0.4–1.0 MB.
-  - 1080 px at quality 85: 0.1–0.3 MB.
-- **Cache entry sizes:** four camera JPEGs were resized with Pillow on 2026-12-20.
-  - A 256 px thumbnail at quality 80 is 9–14 KB.
-  - A 512 px thumbnail at quality 80 is 24–53 KB.
-  - A 2560 px preview at quality 85 is 0.3–1.5 MB. Previews for a 3,000-photo shoot would take about 0.8–4.4 GB.
