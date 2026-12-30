@@ -43,11 +43,7 @@ Tests marked `#[ignore]` read the owner's sample photos, which aren't in the rep
 
 ### Speed tests
 
-The speed tests time Cerno in a release build. The [test plan](docs/test-plan.md#sample-files) lists each one with its command, and the [speed targets](docs/test-plan.md#speed-targets) say how fast Cerno has to be. Most of them read the owner's sample photos, so they run only where those photos are. The scan test works on any folder of RAF+JPG photos:
-
-```sh
-cargo run --release -p cerno-core --example scan_speed -- <folder>
-```
+The speed tests time Cerno in a release build. The [test plan](docs/test-plan.md#sample-files) lists each one with its command, and the [speed targets](docs/test-plan.md#speed-targets) say how fast Cerno has to be. Most of them read the owner's sample photos, so they run only where those photos are.
 
 On Linux, `tools/speed.py` tells whether your change made Cerno slower than `main`. The test plan says [how to run it and how to read the result](docs/test-plan.md#comparing-a-change-with-main).
 
