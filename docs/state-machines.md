@@ -113,6 +113,7 @@ Update this page in the same pull request as a change to one of these states or 
 | Any | The folder is opened again | Unasked, but a value being written stays until its write ends |
 
 - Every write is carried out in the order the user made it, also when the photo is forgotten or the window closes (`closing_the_window_finishes_every_write_of_a_group`).
+- Setting or clearing a mark leaves the sidecar unwritten when it already holds the same mark. Once that write ends, the photo doesn't count as changed, and undo has nothing to take back for it. Two move folders still match when one has a trailing slash, or starts with `~/` in place of the home folder's full path (`marking_an_unread_group_for_the_same_folder_written_another_way_leaves_it_alone`). A folder typed in another letter case makes a different mark.
 - A write that ends counts for its photo unless a newer write is on its way. This also goes for a photo that was forgotten and read again meanwhile (`a_mark_written_after_its_photo_was_forgotten_and_read_shows`, `only_the_last_of_two_writes_shows_after_its_photo_was_forgotten`).
 - A read asked for before the photo was forgotten is dropped (`what_was_read_before_a_photo_left_is_dropped`).
 - After a write fails, the photo shows what its sidecar holds, and a message says why.
