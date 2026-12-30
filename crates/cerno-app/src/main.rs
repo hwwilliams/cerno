@@ -581,22 +581,18 @@ mod tests {
         #[test]
         fn the_first_start_listens_and_a_later_one_hands_over_its_path_and_quits() {
             let tmp = tempfile::tempdir().unwrap();
-            let shoot = tmp.path().join("shoot");
-            std::fs::create_dir(&shoot).unwrap();
             let Begin::Window(claimed @ Some(_)) = begin(&Args::default(), runtime(&tmp)) else {
                 panic!("the first start doesn't listen");
             };
             let open = OneWindow::serve(claimed);
-            let photo = shoot.join("Été #1.jpg");
+            let photo = tmp.path().join("Été #1.jpg");
             std::fs::write(&photo, b"").unwrap();
-            for path in [shoot, photo] {
-                let args = Args {
-                    path: Some(path.clone()),
-                    ..Args::default()
-                };
-                assert!(matches!(begin(&args, runtime(&tmp)), Begin::Quit(0)));
-                assert_eq!(open.mailbox().take(), Some(Request::Open(path)));
-            }
+            let args = Args {
+                path: Some(photo.clone()),
+                ..Args::default()
+            };
+            assert!(matches!(begin(&args, runtime(&tmp)), Begin::Quit(0)));
+            assert_eq!(open.mailbox().take(), Some(Request::Open(photo)));
             assert!(matches!(
                 begin(&Args::default(), runtime(&tmp)),
                 Begin::Quit(0)

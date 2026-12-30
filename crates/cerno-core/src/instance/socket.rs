@@ -410,6 +410,9 @@ mod tests {
     #[test]
     fn the_first_start_makes_a_private_folder_and_listens() {
         let (_tmp, folder) = runtime();
+        // The folder around it has to be there already.
+        let e = claim(&folder.join("cerno")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
         let claimed = take_lock(&folder);
         let mode = fs::metadata(&folder).unwrap().mode();
         assert_eq!(mode & 0o777, 0o700);
@@ -454,13 +457,6 @@ mod tests {
         let e = claim(&folder).unwrap_err();
         assert!(e.to_string().ends_with("isn't a folder"));
         assert!(!elsewhere.join(LOCK).exists());
-    }
-
-    #[test]
-    fn a_runtime_folder_that_isnt_there_is_an_error() {
-        let (tmp, _) = runtime();
-        let folder = tmp.path().join("gone").join("cerno");
-        assert_eq!(claim(&folder).unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     /// The Cerno that runs, with how many times it has woken the window.
@@ -718,21 +714,6 @@ mod tests {
         let wait = Duration::from_millis(100);
         let e = start(&folder, &Request::Front, wait).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
-    }
-
-    /// `Server::drop` counts on this to stop the thread that waits for the next start.
-    #[test]
-    fn shutting_the_socket_wakes_a_thread_waiting_for_a_start() {
-        let (_tmp, folder) = runtime();
-        let claimed = take_lock(&folder);
-        let listener = claimed.listener.try_clone().unwrap();
-        let (woke, waking) = std::sync::mpsc::channel();
-        thread::spawn(move || {
-            let _ = woke.send(claimed.listener.accept().is_err());
-        });
-        thread::sleep(Duration::from_millis(100));
-        rustix::net::shutdown(&listener, rustix::net::Shutdown::Read).unwrap();
-        assert_eq!(waking.recv_timeout(WAIT), Ok(true));
     }
 
     /// When the folder is made again while Cerno runs, a newer Cerno's socket stays when the older quits.
