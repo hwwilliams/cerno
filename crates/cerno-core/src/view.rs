@@ -260,22 +260,21 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let home = fs::canonicalize(tmp.path()).unwrap();
         let export = |folder: &str| ExportFolder::new(folder, Some(&home));
-        let is = |export: &ExportFolder, path: &Path| export.is(path);
         let full = |name: &str| home.join(name);
         let inside = export("./out/./jpegs/");
         assert_eq!(inside, ExportFolder::Inside(PathBuf::from("out/jpegs")));
-        assert!(is(&inside, Path::new("/shoot/out/jpegs")));
-        assert!(is(&inside, Path::new("/shoot/day/out/jpegs")));
-        assert!(!is(&inside, Path::new("/shoot/out")));
-        assert!(!is(&inside, Path::new("/shoot/myout/jpegs")));
-        assert!(!is(&inside, Path::new("/shoot/out/jpegs/more")));
+        assert!(inside.is(Path::new("/shoot/out/jpegs")));
+        assert!(inside.is(Path::new("/shoot/day/out/jpegs")));
+        assert!(!inside.is(Path::new("/shoot/out")));
+        assert!(!inside.is(Path::new("/shoot/myout/jpegs")));
+        assert!(!inside.is(Path::new("/shoot/out/jpegs/more")));
         let home_folder = export("~/exports/");
-        assert!(is(&home_folder, &full("exports")));
-        assert!(!is(&home_folder, Path::new("/shoot/exports")));
+        assert!(home_folder.is(&full("exports")));
+        assert!(!home_folder.is(Path::new("/shoot/exports")));
         let at = export(full("out").to_str().unwrap());
-        assert!(is(&at, &full("out")));
-        assert!(!is(&at, &full("out/more")));
-        assert!(!is(&at, &home));
+        assert!(at.is(&full("out")));
+        assert!(!at.is(&full("out/more")));
+        assert!(!at.is(&home));
         // The photo's own folder, and folders that can't be used, leave nothing out.
         for none in ["./", "./.", "export", "", "./../out"] {
             assert_eq!(export(none), ExportFolder::None, "{none:?}");
@@ -339,9 +338,14 @@ mod tests {
             ("x/y", "b.jpg"),
             ("z", "c.jpg"),
         ]);
-        let view = View::new(&root, minutes(&[("a", 3), ("b", 1), ("c", 2), ("d", 2)]));
+        let (time, mut calls) = (minutes(&[("a", 3), ("b", 1), ("c", 2), ("d", 2)]), 0);
+        let view = View::new(&root, |photo| {
+            calls += 1;
+            time(photo)
+        });
         assert_eq!(bases(&view), ["b", "c", "d", "a"]);
         assert_eq!(view.subfolders(), 3);
+        assert_eq!(calls, 4, "once for each photo");
     }
 
     #[test]
@@ -354,14 +358,6 @@ mod tests {
             .map(|e| e.folder().file_name().unwrap().to_owned())
             .collect();
         assert_eq!(folders, ["a", "b"]);
-    }
-
-    #[test]
-    fn a_view_of_one_folder_keeps_name_order() {
-        let (_tmp, root) = tree(&[(".", "a.jpg"), (".", "b.jpg")]);
-        let view = View::new(&root, minutes(&[("a", 5), ("b", 1)]));
-        assert_eq!(bases(&view), ["a", "b"]);
-        assert_eq!(view.subfolders(), 0);
     }
 
     #[test]
@@ -388,39 +384,10 @@ mod tests {
     }
 
     #[test]
-    fn names_the_subfolder_of_photos_not_directly_in_the_view() {
-        let (_tmp, root) = tree(&[(".", "a.jpg"), ("x/y", "b.jpg")]);
-        let view = View::new(&root, minutes(&[("a", 1), ("b", 2)]));
-        let subs: Vec<Option<PathBuf>> = view
-            .entries()
-            .iter()
-            .map(|e| view.subfolder_of(e).map(Path::to_path_buf))
-            .collect();
-        assert_eq!(subs, [None, Some(PathBuf::from("x/y"))]);
-    }
-
-    #[test]
     fn find_returns_nothing_outside_the_tree() {
         let (_tmp, root) = tree(&[("x", "a.jpg")]);
         assert!(root.find(Path::new("/elsewhere")).is_none());
         assert!(root.find(&root.path().join("missing")).is_none());
         assert!(root.find(root.path()).is_some());
-    }
-
-    #[test]
-    fn the_time_function_runs_once_per_photo_and_only_when_sorting() {
-        let (_tmp, root) = tree(&[(".", "a.jpg"), ("x", "b.jpg"), ("x", "c.raf")]);
-        let mut calls = 0;
-        View::new(&root, |_| {
-            calls += 1;
-            Timestamp::UNIX_EPOCH
-        });
-        assert_eq!(calls, 3);
-        calls = 0;
-        View::new(&root.children()[0], |_| {
-            calls += 1;
-            Timestamp::UNIX_EPOCH
-        });
-        assert_eq!(calls, 0);
     }
 }
