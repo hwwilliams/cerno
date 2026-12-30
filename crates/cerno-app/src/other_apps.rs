@@ -253,28 +253,12 @@ fn select(file: &Path) -> zbus::Result<()> {
     let bus = zbus::blocking::connection::Builder::session()?
         .method_timeout(LIMIT)
         .build()?;
+    let uri = format!("file://{}", cerno_core::trash::escaped(file));
     // The second one is an ID for a startup notification, which Cerno doesn't give.
-    let files = (vec![file_uri(file)], "");
+    let files = (vec![uri], "");
     let path = "/org/freedesktop/FileManager1";
     bus.call_method(Some(NAME), path, Some(NAME), "ShowItems", &files)?;
     Ok(())
-}
-
-/// The `file:` address of `path`. Every byte that could mean something else there is written as
-/// `%` and its number.
-#[cfg(not(target_os = "macos"))]
-fn file_uri(path: &Path) -> String {
-    use std::fmt::Write;
-    let mut uri = "file://".to_owned();
-    for &byte in path.as_os_str().as_encoded_bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'.' | b'_' | b'~' => {
-                uri.push(byte.into());
-            }
-            _ => write!(uri, "%{byte:02X}").expect("writing to a string"),
-        }
-    }
-    uri
 }
 
 #[cfg(test)]
@@ -423,21 +407,6 @@ mod tests {
         assert!(!logs.exists());
         let failure = Action::OpenFolder.failure(&logs);
         assert_eq!(failure, format!("Can't open the folder {}", logs.display()));
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn an_address_keeps_every_byte_of_the_name() {
-        assert_eq!(file_uri(Path::new("/a/B-1_2.~jpg")), "file:///a/B-1_2.~jpg");
-        assert_eq!(
-            file_uri(Path::new(ODD)),
-            "file:///shoots/%C3%A9t%C3%A9%20%27a%27%20%22b%22%20%231%20100%2520%20%24%28x%29%3B%26\
-             /%E5%86%99%E7%9C%9F%3F.RAF"
-        );
-        // A name that isn't UTF-8.
-        use std::os::unix::ffi::OsStrExt;
-        let odd = std::ffi::OsStr::from_bytes(b"/a\xff.jpg");
-        assert_eq!(file_uri(Path::new(odd)), "file:///a%FF.jpg");
     }
 
     #[test]
