@@ -44,7 +44,9 @@ jobs:
       # on a developer's computer, so nothing else checks them. The Release workflow skips a pull
       # request that changes only the script for a release's notes, so that one is checked here too.
       - name: Check the scripts in tools and the release notes' script
-        run: shellcheck -x tools/*.sh tools/mac-runner/*.sh packaging/release/*.sh
+        run: |
+          shellcheck -x tools/*.sh tools/mac-runner/*.sh packaging/release/*.sh
+          python3 tools/test_speed.py
       # The Mac app's own features (#79). The other checks build with the test libraries, which
       # turn more on, so they'd pass with these wrong. Without Metal, Cerno wouldn't start.
       - name: Check the Mac app's graphics features
