@@ -183,7 +183,7 @@ impl Settings {
         }
         let folder = target.folder.as_str();
         if let Some(problem) = folder_problem(folder) {
-            return Some(problem);
+            return Some(TargetProblem::Folder(problem));
         }
         // A mark holds only the folder (D-41), so nothing would tell the two apart. Compared as
         // paths, since "./picks/" is "./picks" too.
@@ -1053,17 +1053,12 @@ pub fn full_folder<'a>(folder: &'a str, home: Option<&Path>) -> Cow<'a, Path> {
 
 /// Why photos can't be moved to `folder`, whichever target has it. A mark in a sidecar may name one
 /// that Settings never had.
-pub(crate) fn folder_problem(folder: &str) -> Option<TargetProblem> {
+pub(crate) fn folder_problem(folder: &str) -> Option<FolderProblem> {
     let shape = folder_shape(folder, false);
     if shape != Some(FolderProblem::Empty) && !xmp::can_hold(folder) {
-        return Some(TargetProblem::BadCharacter);
+        return Some(FolderProblem::NotText);
     }
-    shape.map(|problem| match problem {
-        FolderProblem::Empty => TargetProblem::NoFolder,
-        FolderProblem::NotText => TargetProblem::BadCharacter,
-        FolderProblem::NotInside => TargetProblem::NotInside,
-        FolderProblem::NotFull => TargetProblem::NotFull,
-    })
+    shape
 }
 
 /// What's wrong with the way `folder` is written as the export folder. `./` alone is each photo's own
@@ -1173,15 +1168,8 @@ impl NameTag {
 /// Why a move target can't be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetProblem {
-    /// It has a name, and no folder.
-    NoFolder,
-    /// The folder has a character that a sidecar can't hold, or the sign that stands in for a part
-    /// that isn't UTF-8 text.
-    BadCharacter,
-    /// The folder starts with `./`, and isn't one inside the shoot.
-    NotInside,
-    /// The folder starts with none of `./`, `~/` and `/`.
-    NotFull,
+    /// Its folder can't be used.
+    Folder(FolderProblem),
     /// This other target has the same folder. Counted from 0.
     SameAs(usize),
 }
@@ -1293,7 +1281,8 @@ pub enum PresetProblem {
 pub enum FolderProblem {
     /// There is none.
     Empty,
-    /// It has a NUL character, or the sign that stands in for a part that isn't UTF-8 text.
+    /// It has a NUL character, or the sign that stands in for a part that isn't UTF-8 text. For a move
+    /// target, it may have another character that a sidecar can't hold.
     NotText,
     /// It starts with `./`, and goes outside the photo's own folder. For a move target, it also
     /// names no folder inside it.
@@ -1973,7 +1962,7 @@ limit_mb = 2000
 
     #[test]
     fn a_target_that_cant_be_used_says_why() {
-        use TargetProblem::*;
+        use FolderProblem::*;
         for (name, folder, problem) in [
             ("", "", None),
             ("Picks", "./picks", None),
@@ -1982,10 +1971,10 @@ limit_mb = 2000
             ("Prints", "/photos/été/prints", None),
             ("Prints", "~/Pictures/Prints", None),
             ("Hidden", "./.picks", None),
-            ("Picks", "", Some(NoFolder)),
-            ("Picks", " ", Some(NoFolder)),
-            ("Bell", "./a\u{7}b", Some(BadCharacter)),
-            ("Cafe", "/photos/caf\u{fffd}", Some(BadCharacter)),
+            ("Picks", "", Some(Empty)),
+            ("Picks", " ", Some(Empty)),
+            ("Bell", "./a\u{7}b", Some(NotText)),
+            ("Cafe", "/photos/caf\u{fffd}", Some(NotText)),
             ("Shoot", "./", Some(NotInside)),
             ("Shoot", "././", Some(NotInside)),
             ("Beside", "./../other", Some(NotInside)),
@@ -2000,7 +1989,7 @@ limit_mb = 2000
             settings.targets[1] = target(name, folder);
             assert_eq!(
                 settings.target_problem(1, None),
-                problem,
+                problem.map(TargetProblem::Folder),
                 "{name:?} {folder:?}"
             );
             assert_eq!(settings.target_problem(0, None), None);
