@@ -353,6 +353,18 @@ pub fn name_for_readers(control: &egui::Response, name: String) {
     ctx.accesskit_node_builder(control.id, |node| node.set_label(name));
 }
 
+/// Tells a screen reader that what's painted in `rect` is called `name`.
+pub fn name_painted(
+    ui: &egui::Ui,
+    id: impl egui::AsIdSalt,
+    rect: egui::Rect,
+    role: egui::Role,
+    name: &str,
+) {
+    let painted = ui.interact(rect, ui.make_persistent_id(id), egui::Sense::hover());
+    painted.widget_info(|| egui::WidgetInfo::labeled(role, true, name));
+}
+
 /// The main button of a dialog or a view, which stands out from the others.
 pub fn finish_button(text: &str) -> egui::Button<'_> {
     egui::Button::new(bold_text(text).color(ON_FINISH)).fill(FINISH)

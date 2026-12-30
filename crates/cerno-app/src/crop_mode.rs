@@ -304,10 +304,8 @@ impl CropMode {
         arrows(&painter, in_view, area.room());
         if in_view.is_positive() {
             let [width, height] = area.size();
-            let id = ui.make_persistent_id("crop box");
-            let response = ui.interact(in_view, id, egui::Sense::hover());
             let label = format!("Crop, {width} × {height} pixels");
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
+            look::name_painted(ui, "crop box", in_view, egui::Role::Image, &label);
         }
     }
 

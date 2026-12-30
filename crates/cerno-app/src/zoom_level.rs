@@ -29,10 +29,8 @@ pub fn show(ui: &egui::Ui, space: egui::Rect, scale: f32) {
     let rect = egui::Align2::RIGHT_TOP.anchor_size(corner, size);
     painter.rect_filled(rect, ROUNDING, look::SHADE);
     painter.galley(rect.center() - galley.size() / 2.0, galley, colour);
-    let id = ui.make_persistent_id("zoom level");
-    let response = ui.interact(rect, id, egui::Sense::hover());
     let label = format!("Zoomed to {text}");
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+    look::name_painted(ui, "zoom level", rect, egui::Role::Label, &label);
 }
 
 /// `scale` as a percentage.
