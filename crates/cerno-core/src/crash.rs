@@ -186,7 +186,6 @@ mod tests {
     use super::*;
 
     use crate::folders::tests::vars;
-    use crate::log_file::tests::shape;
     use std::fs::File;
     use std::time::Duration;
 
@@ -307,42 +306,15 @@ mod tests {
             thread: "loader".into(),
         };
         let backtrace = "   0: cerno::main\n             at /home/ana/.cargo/registry/x.rs:3:1";
-        let written = in_local("2027-01-05T14:30:12+01:00");
+        let written = "2027-07-05T14:30:12.25+02:00[Europe/Berlin]";
+        let written: ZonedDateTime = written.parse().unwrap();
         let text = report_text("Cerno 0.1.0\nSystem: Linux", &panic, &written, &homes)
             + &backtrace_section(backtrace, &homes);
         assert!(!text.contains("/home/ana"), "{text}");
-        let local = written.strftime("%Y-%m-%d %H:%M:%S %:z");
-        let expected = format!(
-            "Cerno crash report, written {local}\n\nCerno 0.1.0\nSystem: Linux\n\nError: can't open ~/Photos/a.jpg\nPlace: crates/cerno-core/src/scan.rs:12:5\nThread: loader\n\nBacktrace:\n   0: cerno::main\n             at ~/.cargo/registry/x.rs:3:1\n"
-        );
-        assert_eq!(text, expected);
-    }
-
-    #[test]
-    fn a_report_says_when_it_was_written_with_its_offset() {
-        let panic = Panic {
-            message: "lost".into(),
-            place: None,
-            thread: "main".into(),
-        };
-        let first_line = |written: &ZonedDateTime| {
-            let text = report_text("", &panic, written, &Homes::default());
-            text.lines().next().unwrap().to_owned()
-        };
-        let first = first_line(&in_local("2027-07-05T14:30:12.25+01:00"));
-        let written = first.strip_prefix("Cerno crash report, written ").unwrap();
-        assert_eq!(shape(written), "9999±99±99 99:99:99 ±99:99");
-        let berlin = in_local("2027-07-05T14:30:12.25+01:00").in_tz("Europe/Berlin");
         assert_eq!(
-            first_line(&berlin.unwrap()),
-            "Cerno crash report, written 2027-07-05 15:30:12 +02:00"
+            text,
+            "Cerno crash report, written 2027-07-05 14:30:12 +02:00\n\nCerno 0.1.0\nSystem: Linux\n\nError: can't open ~/Photos/a.jpg\nPlace: crates/cerno-core/src/scan.rs:12:5\nThread: loader\n\nBacktrace:\n   0: cerno::main\n             at ~/.cargo/registry/x.rs:3:1\n"
         );
-    }
-
-    /// The instant `rfc3339` names, in the computer's time zone.
-    fn in_local(rfc3339: &str) -> ZonedDateTime {
-        let instant: jiff::Timestamp = rfc3339.parse().unwrap();
-        instant.to_zoned_datetime(crate::zone::local())
     }
 
     #[test]
