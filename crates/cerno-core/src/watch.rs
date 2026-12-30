@@ -9,14 +9,17 @@ use std::ffi::OsStr;
 use std::io;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
 use notify::{Event, EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use rayon::prelude::*;
 
-use crate::file::{Id, Stamp, touched_since};
+use crate::file::{Id, LinkedFile, Stamp, touched_since};
 use crate::network::is_network;
 use crate::pairing::{FileType, Photo, file_type, pair};
 use crate::scan::{Folder, Listing, is_hidden, list, walk_files};
@@ -46,6 +49,10 @@ const RETRY_MOST: Duration = Duration::from_secs(30);
 /// How long until Cerno looks again whether the open folder's path still leads to the same folder.
 /// It's longer after a look that took long, as on a network drive that stopped answering.
 const CHECK: Duration = Duration::from_secs(5);
+
+/// How long until Cerno looks again at the files that sidecars link to. It's longer after a look that
+/// took long, too.
+const LOOK: Duration = Duration::from_secs(5);
 
 /// How far the clock of a file system may be behind, for telling what changed since the scan began.
 const CLOCK_SLACK: Duration = Duration::from_secs(2);
@@ -88,6 +95,8 @@ pub(crate) enum Message {
     Lost,
     /// Cerno itself changed what these folders hold, and is done.
     ReadAgain(Vec<PathBuf>),
+    /// The files that sidecars link to have been looked at.
+    Looked(Looked),
     Stop,
 }
 
@@ -118,6 +127,8 @@ struct Watching {
     root_saved: Option<SystemTime>,
     /// The numbers of the drives the tree is on, and whether each is a network drive.
     drives: HashMap<u64, bool>,
+    /// The sidecars that are links, whose files the system says nothing about.
+    links: Links,
 }
 
 impl Watching {
@@ -135,19 +146,21 @@ impl Watching {
             .with_follow_symlinks(false);
         let root = root.to_path_buf();
         let top = root.clone();
+        let looked = send.clone();
         let hear = move |event| {
             for message in messages(&top, event) {
                 let _ = send.send(message);
             }
         };
         match RecommendedWatcher::new(hear, config) {
-            Ok(watcher) => Watching::with(root, Some(Box::new(watcher)), None),
-            Err(e) => Watching::with(root, None, failure(&e).map(Unwatched::GaveUp)),
+            Ok(watcher) => Watching::with(root, looked, Some(Box::new(watcher)), None),
+            Err(e) => Watching::with(root, looked, None, failure(&e).map(Unwatched::GaveUp)),
         }
     }
 
     fn with(
         root: PathBuf,
+        send: Sender<Message>,
         watcher: Option<Box<dyn Watcher + Send>>,
         failed: Option<Unwatched>,
     ) -> Watching {
@@ -159,13 +172,22 @@ impl Watching {
             ids: HashMap::new(),
             root_saved: None,
             drives: HashMap::new(),
+            links: Links::new(send),
         }
     }
 
     /// Watches `folder` and then lists it, so nothing that changes in between is missed.
     fn list(&mut self, folder: &Path) -> io::Result<Listing> {
         self.add(folder);
-        list(folder)
+        self.list_watched(folder)
+    }
+
+    /// Lists `folder`, which `add` has seen to.
+    fn list_watched(&mut self, folder: &Path) -> io::Result<Listing> {
+        let mut listing = list(folder)?;
+        let linked = std::mem::take(&mut listing.linked_sidecars);
+        self.links.note(folder, linked);
+        Ok(listing)
     }
 
     /// Watches `folder`, and gives whether another folder had its place when it was last listed. One
@@ -258,6 +280,7 @@ impl Watching {
     fn remove(&mut self, folder: &Path) {
         self.ids.remove(folder);
         self.unwatched.remove(folder);
+        self.links.folders.remove(folder);
         self.unwatch(folder);
     }
 
@@ -276,6 +299,7 @@ impl Watching {
         folders.for_each(|folder| self.unwatch(folder));
         self.ids.clear();
         self.drives.clear();
+        self.links.folders.clear();
         self.unwatched = Failing::new();
         // Its watches are free again, but without a watcher there are none.
         if self.watcher.is_some() {
@@ -300,6 +324,100 @@ impl Watching {
         let is_network = self.drives.get(&now.drive).is_some_and(|&network| network);
         let is_same = is_network || meta.modified().ok() == self.root_saved;
         old.drive != now.drive || *old != now && !is_same
+    }
+}
+
+/// The sidecars that are links to files. The system tells of a change to the link, and not of one to
+/// the file it leads to, which can be anywhere. Watching those files' folders could reach the system's
+/// limit on watched folders, so Cerno looks at the files now and then.
+struct Links {
+    /// Those of each folder that has any, and the file each one leads to as last looked at. None when
+    /// there's no file.
+    folders: HashMap<PathBuf, HashMap<PathBuf, Option<LinkedFile>>>,
+    /// When to look next.
+    at: Instant,
+    /// A thread is looking now.
+    looking: bool,
+    /// Where that thread says what it found.
+    send: Sender<Message>,
+}
+
+/// What a look at the files that sidecars link to found.
+#[derive(Debug)]
+pub(crate) struct Looked {
+    /// The links that lead to another file than before, to a changed one, or to none any more.
+    changed: Vec<(PathBuf, Option<LinkedFile>)>,
+    took: Duration,
+}
+
+impl Links {
+    fn new(send: Sender<Message>) -> Links {
+        Links {
+            folders: HashMap::new(),
+            at: Instant::now() + LOOK,
+            looking: false,
+            send,
+        }
+    }
+
+    /// Takes in the links that `folder` holds now.
+    fn note(&mut self, folder: &Path, linked: Vec<(PathBuf, Option<LinkedFile>)>) {
+        let old = self.folders.remove(folder).unwrap_or_default();
+        if linked.is_empty() {
+            return;
+        }
+        // One known already keeps what it had. If its file changed since, the next look finds that.
+        let linked = linked.into_iter().map(|(path, now)| {
+            let file = old.get(&path).copied().unwrap_or(now);
+            (path, file)
+        });
+        self.folders.insert(folder.to_path_buf(), linked.collect());
+    }
+
+    /// When to look next. None when no sidecar is a link, or a look is still going on.
+    fn due(&self) -> Option<Instant> {
+        (!self.folders.is_empty() && !self.looking).then_some(self.at)
+    }
+
+    /// Looks at the files, when it's time, on a thread of its own. They may be on a network drive that
+    /// stopped answering, and that doesn't keep other changes from showing.
+    fn look(&mut self, cancel: Arc<AtomicBool>) {
+        if self.due().is_none_or(|at| at > Instant::now()) {
+            return;
+        }
+        let links = self.folders.values().flatten();
+        let links: Vec<_> = links.map(|(path, old)| (path.clone(), *old)).collect();
+        let send = self.send.clone();
+        let look = move || {
+            let began = Instant::now();
+            let changed = links
+                .into_iter()
+                .take_while(|_| !cancel.load(Ordering::Relaxed))
+                .map(|(path, old)| (LinkedFile::of(&path), path, old))
+                .filter(|(now, _, old)| now != old)
+                .map(|(now, path, _)| (path, now))
+                .collect();
+            let took = began.elapsed();
+            let _ = send.send(Message::Looked(Looked { changed, took }));
+        };
+        let started = thread::Builder::new().name("links".into()).spawn(look);
+        self.looking = started.is_ok();
+        self.at = Instant::now() + LOOK;
+    }
+
+    /// Takes in what a look found. Gives the links that are still there and lead to something else now.
+    fn take_in(&mut self, looked: Looked) -> Vec<PathBuf> {
+        self.looking = false;
+        self.at = Instant::now() + LOOK.max(4 * looked.took);
+        let mut changed = looked.changed;
+        changed.retain(|(path, now)| {
+            let folder = path
+                .parent()
+                .and_then(|folder| self.folders.get_mut(folder));
+            let file = folder.and_then(|links| links.get_mut(path));
+            file.map(|file| *file = *now).is_some()
+        });
+        changed.into_iter().map(|(path, _)| path).collect()
     }
 }
 
@@ -611,12 +729,14 @@ impl<'a> Follower<'a> {
         let mut gather = GATHER;
         loop {
             // With no file to look at again, nothing needs doing until something happens, or until
-            // it's time to try the folders that can't be read or watched, or to check the top folder.
+            // it's time to try the folders that can't be read or watched, to check the top folder, or to
+            // look at the files that sidecars link to.
             if self.files.held.is_empty() {
                 let due = [
                     self.unread.due(),
                     self.watching.unwatched.due(),
                     self.check_due(),
+                    self.watching.links.due(),
                 ];
                 match next(heard, due.into_iter().flatten().min(), &mut gather) {
                     Ok(message) => {
@@ -658,6 +778,12 @@ impl<'a> Follower<'a> {
             Message::Seen { path, whole } => _ = self.seen.insert(path, whole),
             Message::Lost => self.lost = true,
             Message::ReadAgain(folders) => self.again.extend(folders),
+            Message::Looked(looked) => {
+                // As if the links themselves had changed.
+                for link in self.watching.links.take_in(looked) {
+                    self.seen.entry(link).or_insert(false);
+                }
+            }
             Message::Stop => return false,
         }
         true
@@ -666,6 +792,7 @@ impl<'a> Follower<'a> {
     /// Looks at what was heard of, and sends what changed. Returns false when the scan was cancelled.
     fn pass(&mut self) -> bool {
         self.check_root();
+        self.watching.links.look(self.out.cancel_flag());
         self.sort_seen();
         for (path, file) in &mut self.files.held {
             file.look(path);
@@ -821,7 +948,7 @@ impl<'a> Follower<'a> {
             }
             let known = self.subfolders(&folder);
             let other = self.watching.add(&folder) || all_other;
-            let photos = match list(&folder) {
+            let photos = match self.watching.list_watched(&folder) {
                 Ok(listing) => {
                     let now: HashSet<PathBuf> = listing.dirs.into_iter().collect();
                     read.gone.extend(known.difference(&now).cloned());
@@ -840,6 +967,7 @@ impl<'a> Follower<'a> {
                     continue;
                 }
                 Err(e) => {
+                    self.watching.links.folders.remove(&folder);
                     // Its watch went with it, or followed it to another place.
                     if e.kind() == io::ErrorKind::NotFound {
                         self.watching.remove(&folder);
@@ -1051,10 +1179,7 @@ mod tests {
     use std::fs::{self, File};
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc;
-    use std::sync::{Arc, Mutex};
-    use std::thread;
+    use std::sync::{Mutex, mpsc};
 
     use jiff::Timestamp;
 
@@ -1334,7 +1459,8 @@ mod tests {
         let (tx, sent) = mpsc::channel();
         let out = Out::new(tx, || {}, Arc::new(AtomicBool::new(false)));
         let failed = Some(Unwatched::GaveUp("no more".to_owned()));
-        let watching = Watching::with(root.to_path_buf(), None, failed);
+        let (send, _heard) = mpsc::channel();
+        let watching = Watching::with(root.to_path_buf(), send, None, failed);
         let mut follower = Follower::new(root, &out, watching);
         assert!(follower.scan());
         test(&mut follower, &sent);
@@ -1727,6 +1853,131 @@ mod tests {
         assert!(crate::read_sidecar(&change.photo).is_err());
     }
 
+    #[test]
+    fn a_change_to_the_file_a_sidecar_links_to_is_found() {
+        let photos = [
+            "a.jpg",
+            "b.jpg",
+            "c.jpg",
+            "d.jpg",
+            "e.jpg",
+            "f.jpg",
+            "still.jpg",
+        ];
+        let tmp = shoot(
+            &photos
+                .map(|photo| format!("shoot/{photo}"))
+                .each_ref()
+                .map(|s| &**s),
+        );
+        let (root, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
+        for file in ["a.xmp", "b.xmp", "d.xmp", "still.xmp"] {
+            add(&away, file);
+        }
+        add(&root, "sub/e.xmp");
+        let link = |to: &Path, name: &str| {
+            std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+        };
+        link(&away.join("a.xmp"), "a.xmp");
+        // Through another link.
+        std::os::unix::fs::symlink("b.xmp", away.join("link.xmp")).unwrap();
+        link(&away.join("link.xmp"), "b.xmp");
+        // To nothing yet.
+        link(&away.join("c.xmp"), "c.xmp");
+        link(&away.join("d.xmp"), "d.xmp");
+        // To a file in a folder that's watched, by another name than the photo's.
+        fs::rename(root.join("sub/e.xmp"), root.join("sub/other.xmp")).unwrap();
+        link(Path::new("sub/other.xmp"), "e.xmp");
+        link(&away.join("still.xmp"), "still.xmp");
+        fs::write(away.join("f.xmp"), b"older").unwrap();
+        link(&away.join("f.xmp"), "f.xmp");
+        let mut scan = watch(&root);
+        let_late_news_pass(&mut scan);
+
+        // By an app that keeps the time it was saved. The clock of a file system moves in steps of a few
+        // milliseconds, so this goes on until the change is in a later step than the file.
+        let f = away.join("f.xmp");
+        let before = LinkedFile::of(&f);
+        let saved = fs::metadata(&f).unwrap().modified().unwrap();
+        while LinkedFile::of(&f) == before {
+            let mut kept = File::options().write(true).open(&f).unwrap();
+            kept.write_all(b"other").unwrap();
+            kept.set_modified(saved).unwrap();
+        }
+        for file in ["a.xmp", "b.xmp", "c.xmp"] {
+            fs::write(away.join(file), b"other").unwrap();
+        }
+        fs::remove_file(away.join("d.xmp")).unwrap();
+        fs::write(root.join("sub/other.xmp"), b"other").unwrap();
+        let mut changed = BTreeMap::new();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while changed.len() < 6 {
+            assert!(Instant::now() < deadline, "only these came: {changed:?}");
+            thread::sleep(Duration::from_millis(5));
+            scan.poll();
+            for change in scan.take_changes() {
+                assert!(!change.files);
+                let base = change.photo.base().to_string_lossy().into_owned();
+                changed.insert(base, change.photo.sidecar().is_some());
+            }
+        }
+        let expected = [
+            ("a", true),
+            ("b", true),
+            ("c", true),
+            ("d", false),
+            ("e", true),
+            ("f", true),
+        ];
+        assert_eq!(
+            changed,
+            expected.map(|(base, has)| (base.to_owned(), has)).into()
+        );
+    }
+
+    #[test]
+    fn only_folders_with_linked_sidecars_are_looked_at_and_one_look_at_a_time() {
+        let tmp = shoot(&["a.jpg", "a.xmp", "sub/b.jpg", ".away/b.xmp"]);
+        let root = tmp.path();
+        let link = root.join("sub/b.xmp");
+        // A link to a photo is no sidecar.
+        std::os::unix::fs::symlink("a.jpg", root.join("c.jpg")).unwrap();
+        unwatched(root, |follower, _| {
+            let links = &mut follower.watching.links;
+            assert_eq!(links.due(), None);
+            std::os::unix::fs::symlink("../.away/b.xmp", &link).unwrap();
+            let again = |folder: &Path| Message::ReadAgain(vec![folder.to_path_buf()]);
+            follower.hear(again(&root.join("sub")));
+            assert!(follower.pass());
+            let links = &mut follower.watching.links;
+            let due = links.due().unwrap();
+            assert_eq!(links.folders.len(), 1);
+            // Reading the folder again doesn't put the next look off.
+            follower.hear(again(&root.join("sub")));
+            assert!(follower.pass());
+            assert_eq!(follower.watching.links.due(), Some(due));
+
+            follower.watching.links.at = Instant::now();
+            assert!(follower.pass());
+            assert_eq!(follower.watching.links.due(), None, "it's looking");
+            // The drive took a minute to answer.
+            let looked = |path: &Path| Looked {
+                changed: vec![(path.to_path_buf(), None)],
+                took: Duration::from_secs(60),
+            };
+            let links = &mut follower.watching.links;
+            assert_eq!(links.take_in(looked(&link)), [link.clone()]);
+            assert!(links.due().unwrap() > Instant::now() + Duration::from_secs(200));
+            // What was found of a link that's gone by then doesn't count.
+            fs::rename(root.join("sub"), root.join(".sub")).unwrap();
+            follower.hear(again(root));
+            assert!(follower.pass());
+            let links = &mut follower.watching.links;
+            assert_eq!(links.due(), None);
+            assert_eq!(links.take_in(looked(&link)), [""; 0].map(PathBuf::from));
+        });
+    }
+
     /// The photos that the updates sent so far say changed, by their base names.
     fn changed(sent: &Receiver<Update>) -> Vec<String> {
         let changes = sent.try_iter().filter_map(|update| match update {
@@ -1897,7 +2148,8 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, _sent) = mpsc::channel();
         let out = Out::new(tx, || {}, cancel.clone());
-        let watching = Watching::with(root.to_path_buf(), None, None);
+        let (send, _heard) = mpsc::channel();
+        let watching = Watching::with(root.to_path_buf(), send, None, None);
         let mut follower = Follower::new(root, &out, watching);
         assert!(follower.scan());
         let whole = Whole {

@@ -205,6 +205,11 @@ impl Out {
         self.cancel.load(Ordering::Relaxed)
     }
 
+    /// Tells a thread that sends nothing itself whether the scan was cancelled.
+    pub(crate) fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.cancel.clone()
+    }
+
     /// Sends an update unless the scan was cancelled. Returns whether the scan should go on.
     pub(crate) fn send(&self, update: Update) -> bool {
         if self.cancelled() || self.tx.send(update).is_err() {

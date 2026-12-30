@@ -5,7 +5,8 @@ use std::io;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use crate::pairing::{Photo, pair};
+use crate::file::LinkedFile;
+use crate::pairing::{FileType, Photo, file_type, pair};
 
 /// A folder in the tree, with its own photos and its subfolders.
 #[derive(Debug)]
@@ -104,6 +105,9 @@ impl Folder {
 pub(crate) struct Listing {
     pub(crate) files: Vec<PathBuf>,
     pub(crate) dirs: Vec<PathBuf>,
+    /// The sidecars that are links, those to nothing included, and the file each one leads to as it
+    /// was then.
+    pub(crate) linked_sidecars: Vec<(PathBuf, Option<LinkedFile>)>,
 }
 
 pub(crate) fn is_hidden(name: &OsStr) -> bool {
@@ -122,6 +126,7 @@ pub(crate) fn list(dir: &Path) -> io::Result<Listing> {
     let mut listing = Listing {
         files: Vec::new(),
         dirs: Vec::new(),
+        linked_sidecars: Vec::new(),
     };
     for entry in entries {
         let entry = entry?;
@@ -134,11 +139,18 @@ pub(crate) fn list(dir: &Path) -> io::Result<Listing> {
             if !is_hidden(&entry.file_name()) {
                 listing.dirs.push(path);
             }
-        } else if kind.is_file()
-            // `fs::metadata` follows the link, so a link to a file counts.
-            || (kind.is_symlink() && std::fs::metadata(&path).is_ok_and(|m| m.is_file()))
-        {
+        } else if kind.is_file() {
             listing.files.push(path);
+        } else if kind.is_symlink() {
+            // `fs::metadata` follows the link, so a link to a file counts.
+            let meta = std::fs::metadata(&path).ok();
+            if matches!(file_type(&path), Some(FileType::Xmp)) {
+                let file = meta.as_ref().map(LinkedFile::of_meta);
+                listing.linked_sidecars.push((path.clone(), file));
+            }
+            if meta.is_some_and(|meta| meta.is_file()) {
+                listing.files.push(path);
+            }
         }
     }
     listing.dirs.sort();

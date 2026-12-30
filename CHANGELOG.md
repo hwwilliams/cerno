@@ -49,3 +49,4 @@ This page lists what changed in each version of Cerno, with the newest version f
 - An export that replaces files never overwrites a photo that arrives in the folder while the export runs.
 - Crop mode says when the crop saved in a photo's sidecar can't be read, and Remove crop deletes it.
 - Marking selected photos for a move folder leaves alone a photo whose sidecar already names the same folder another way, such as `./picks/` and `./picks`. Before, Cerno rewrote that photo's sidecar and counted it as changed when it hadn't read the photo yet.
+- A sidecar can be a link to a file in another folder. When another app changes that file, Cerno shows the new mark, turn, crop and border within a few seconds. Before, the old ones stayed.
