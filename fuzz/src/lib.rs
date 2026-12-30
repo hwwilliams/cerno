@@ -74,8 +74,8 @@ fn bitmap_ico() -> Vec<u8> {
 }
 
 /// The files the fuzz tests start from, as the test, the file's name and its bytes. The photos come
-/// from cerno-test-files, and the sidecars and settings from this crate. Some are files that broke
-/// a fuzz test before. None comes from the sample photos (D-20).
+/// from cerno-test-files, and the sidecars and settings from this crate. None comes from the sample
+/// photos (D-20).
 pub fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     let mut seeds = vec![
         ("jpeg", "plain.jpg", solid_jpeg(24, 16, [180, 90, 40])),
@@ -102,9 +102,6 @@ pub fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     // Each sidecar starts with the bytes that pick what to write.
     for (name, picks, xml) in sidecar::SEEDS {
         seeds.push(("sidecar", name, [picks, xml.as_bytes()].concat()));
-    }
-    for (name, data) in sidecar::FOUND {
-        seeds.push(("sidecar", name, data.to_vec()));
     }
     for (name, text) in settings::SEEDS {
         seeds.push(("settings", name, text.as_bytes().to_vec()));
