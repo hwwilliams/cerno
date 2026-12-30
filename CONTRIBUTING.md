@@ -65,7 +65,7 @@ Fork the repo and make your change on a branch. When someone who uses Cerno woul
 
 - The line goes under `## Unreleased`, in the Added, Changed or Fixed list. Add the list's heading, such as `### Fixed`, when it isn't there yet.
 - Say what is different for the person using Cerno, in a sentence or two on one line. The update dialog shows the line as plain text, so leave out links and other Markdown.
-- A change to the tests, the docs or the code alone needs no line.
+- A change to the tests, the docs or the code alone needs no line. Neither does a fix to something that no release has yet.
 
 Then open a pull request against `main`. GitHub runs these checks on it:
 
