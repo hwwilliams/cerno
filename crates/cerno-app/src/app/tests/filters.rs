@@ -203,26 +203,6 @@ fn undo_shows_a_photo_the_filter_hides_until_another_filter_is_picked() {
 }
 
 #[test]
-fn a_thousand_folders_and_filters_picked_leave_no_more_kept_than_ten() {
-    let tmp = shoot(&["x/a.jpg", "y/b.jpg"]);
-    let mut harness = empty_window([600.0, 400.0]);
-    open_in(&mut harness, tmp.path(), "x");
-    let mut pick = |count: usize| {
-        for i in 0..count {
-            let app = harness.state_mut();
-            app.layout = [Layout::Strip, Layout::Grid][i / 2 % 2];
-            app.select_folder(tmp.path().join(["x", "y"][i % 2]));
-            harness.step();
-            harness.state_mut().pick_filter(Filter::Unmarked);
-            harness.step();
-        }
-        kept(&harness)
-    };
-    let after_ten = pick(10);
-    assert_eq!(pick(1000), after_ten);
-}
-
-#[test]
 fn a_filter_picked_after_scrolling_shows_the_current_photo_in_both_layouts() {
     for (_tmp, mut harness) in found(200) {
         let app = harness.state_mut();

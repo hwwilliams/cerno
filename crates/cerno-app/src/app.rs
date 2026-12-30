@@ -280,8 +280,8 @@ pub struct App {
     rebuild_after: Duration,
     /// The window title last sent, so it is only sent when it changes.
     window_title: String,
-    /// Counts the folders opened, and the folders and filters picked. The scroll areas start afresh
-    /// when theirs goes up, so none opens scrolled to where it was left.
+    /// Counts the folders opened, and the folders and filters picked. Each one gets a new scroll area
+    /// id, so none opens scrolled to where it was left.
     opens: u64,
     picks: u64,
     /// The tree still has to bring the selected folder's row into view, as undo can pick one whose
@@ -878,20 +878,9 @@ fn cell_height(ui: &egui::Ui, thumb_height: f32) -> f32 {
 /// Drops what egui keeps about the scroll area with `area_name`, so that it stays at the offset
 /// it's given next. Otherwise a scroll that's still on its way carries on, and an offset past the
 /// end of the last frame's content springs back.
-fn forget_scroll(ui: &egui::Ui, area_name: &str) {
+fn forget_scroll(ui: &egui::Ui, area_name: (&str, u64)) {
     let id = ui.make_persistent_id(egui::IdSalt::new(area_name));
     egui::scroll_area::State::default().store(ui.ctx(), id);
-}
-
-/// Drops what egui keeps about the scroll area with `area_name` when `count` went up since the area
-/// was last drawn. A new id for each count would do the same, but egui keeps each id until Cerno
-/// closes. The first count has nothing to drop, since a start does that.
-fn start_afresh(ui: &egui::Ui, area_name: &str, count: u64) {
-    let id = ui.make_persistent_id(egui::IdSalt::new(area_name));
-    let last = ui.data_mut(|data| std::mem::replace(data.get_temp_mut_or(id, 1), count));
-    if last != count {
-        forget_scroll(ui, area_name);
-    }
 }
 
 /// Paints `texture` as big as fits in `frame`, in the middle of it, so a portrait photo stands

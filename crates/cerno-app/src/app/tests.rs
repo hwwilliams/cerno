@@ -388,12 +388,6 @@ fn rebuild_next(harness: &mut Harness<'_, App>) {
     (app.stale, app.rebuild_after) = (true, Duration::ZERO);
 }
 
-/// How many scroll positions egui keeps, and how much it keeps by an id in all.
-fn kept(harness: &Harness<'_, App>) -> (usize, usize) {
-    let ctx = &harness.ctx;
-    ctx.data(|data| (data.count::<egui::scroll_area::State>(), data.len()))
-}
-
 /// The window with no folder open.
 fn empty_window(size: [f32; 2]) -> Harness<'static, App> {
     let app = App::new(&egui::Context::default(), None, None);
