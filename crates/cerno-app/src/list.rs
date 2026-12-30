@@ -127,6 +127,15 @@ pub fn same_folder(a: &str, b: &str) -> bool {
     is_folder(&full(a), b)
 }
 
+/// Whether `now` is the same mark as `mark`, or neither is there. A move is the same when it goes to the same
+/// folder, however that's written.
+pub fn is_mark(now: Option<&Mark>, mark: Option<&Mark>) -> bool {
+    match (now, mark) {
+        (Some(Mark::Move(now)), Some(Mark::Move(mark))) => same_folder(now, mark),
+        _ => now == mark,
+    }
+}
+
 /// Whether the move folder `folder` is the one at `path`, which `full` gave. It's asked for every photo
 /// with each filter, so it makes no path of its own.
 pub fn is_folder(path: &Path, folder: &str) -> bool {
