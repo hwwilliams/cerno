@@ -613,3 +613,5 @@ These are transitions that Cerno gets wrong or lacks today:
 - After an undo on photos that weren't read yet, a mark key goes by marks that aren't known (#474).
 - A photo that is a link isn't loaded again when the file it leads to changes (#510).
 - A link to a drive that doesn't answer can hold up the news of every other photo (#511).
+- A sidecar that couldn't be read isn't read again when its permissions are put right (#513).
+- When only one file of a RAF and JPEG pair can be read, the photo isn't loaded again once the other one can be (#514).
