@@ -928,7 +928,6 @@ impl Open {
         let room = (room.y - used - FOOT).max(0.0);
         let middle = self.middle.map_or(room, |middle| middle.min(room));
         let text = all_text.min((middle - LEAST_CHOICES).max(0.0));
-        let before = self.picked.clone();
         self.field_now = false;
         let top = ui.cursor().top();
         let scrolled = egui::ScrollArea::vertical()
@@ -936,9 +935,6 @@ impl Open {
             .show(ui, |ui| {
                 dialog::follow_focus(ui, |ui| self.choices(ui, window, choices, &plan))
             });
-        if self.picked != before {
-            ui.ctx().request_repaint();
-        }
         let drawn = ui.cursor().top() - top - gap;
         let kept = *self.middle.get_or_insert_with(|| {
             let line = ui.text_style_height(&egui::TextStyle::Body);
