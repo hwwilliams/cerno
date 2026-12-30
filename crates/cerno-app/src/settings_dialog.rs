@@ -61,7 +61,7 @@ impl Section {
         Section::About,
     ];
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Section::Marking => "Marking",
             Section::Viewing => "Viewing",
@@ -73,24 +73,11 @@ impl Section {
         }
     }
 
-    /// What the section is called where the window keeps the one used last.
-    pub fn key(self) -> &'static str {
-        match self {
-            Section::Marking => "marking",
-            Section::Viewing => "viewing",
-            Section::Export => "export",
-            Section::Metadata => "metadata",
-            Section::Recipes => "recipes",
-            Section::Cache => "cache",
-            Section::About => "about",
-        }
-    }
-
-    /// The section `key` names. One this Cerno doesn't have gives the first.
-    pub fn from_key(key: &str) -> Section {
+    /// The section called `name`. One this Cerno doesn't have gives the first.
+    pub fn from_name(name: &str) -> Section {
         Section::ALL
             .into_iter()
-            .find(|section| section.key() == key)
+            .find(|section| section.name() == name)
             .unwrap_or_default()
     }
 }
@@ -626,7 +613,7 @@ impl Open {
             // The outline of a choice is drawn outside it.
             ui.shrink_clip_rect(rest.with_min_x(rest.left() - gap / 2.0));
             egui::ScrollArea::vertical()
-                .id_salt(section.key())
+                .id_salt(section.name())
                 .auto_shrink(false)
                 .min_scrolled_height(0.0)
                 .show(ui, |ui| {
@@ -1235,10 +1222,10 @@ mod tests {
     }
 
     #[test]
-    fn a_section_is_found_by_its_key() {
+    fn a_section_is_found_by_its_name() {
         for section in Section::ALL {
-            assert_eq!(Section::from_key(section.key()), section);
+            assert_eq!(Section::from_name(section.name()), section);
         }
-        assert_eq!(Section::from_key("from a later Cerno"), Section::default());
+        assert_eq!(Section::from_name("from a later Cerno"), Section::default());
     }
 }
