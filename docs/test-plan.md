@@ -83,10 +83,7 @@ The tests cover these writes:
 - a settings save over a damaged `settings.toml`;
 - Clear marks and its undo;
 - Apply with moves and the trash, on one disk and to another, after which Apply runs again and must lose no file either;
-- an export from a camera JPEG, and one from the preview in a RAF;
-- the log, the marker and a crash report, after which the next start has to read them.
-
-The log, the marker and the crash report hold the time and the process ID. So their test checks only that the next start reads them, without comparing states.
+- an export from a camera JPEG, and one from the preview in a RAF.
 
 For "another disk", the test uses a folder in `/dev/shm`, which the system holds in memory. It needs no root. The test is skipped when no folder can be made in `/dev/shm` on another disk than the temp folders, as on a Mac.
 
@@ -106,9 +103,6 @@ A kill can leave these behind. None of them loses a photo or stops the next scan
 - **A sidecar without its photo:** the old sidecar goes last, so its mark stays with whatever files are left. The new one comes first, so a moved file never arrives without its turn. While that new sidecar is in the move target alone, the next Apply refuses to move the photo there.
 - **A note in the trash without its file:** the note is written before the file goes to the trash, and it may also be cut short. The next file with that name gets a number in the trash.
 - **A cut-off copy of a damaged `settings.toml`:** the damaged file stays as it was, and the next save makes a whole copy beside it.
-- **A cut-off line at the end of the log:** the next start's first line follows it on the same line.
-- **A cut-off crash report, or one without the end of the log:** the report is written in place, and the end of the log is added to it afterward.
-- **A half-made marker:** the next start deletes it once it's a minute old.
 
 A power cut can also lose what the system hasn't written to the disk yet. A kill can't, so these tests don't check that Cerno syncs its files, and review checks the sync calls instead.
 

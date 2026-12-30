@@ -160,7 +160,7 @@ impl Hook {
 }
 
 /// Adds `text` to the end of the report at `path`.
-pub(crate) fn append(path: &Path, text: &str) -> std::io::Result<()> {
+fn append(path: &Path, text: &str) -> std::io::Result<()> {
     OpenOptions::new()
         .append(true)
         .open(path)?
