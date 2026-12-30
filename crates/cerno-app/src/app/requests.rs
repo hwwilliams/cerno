@@ -129,7 +129,6 @@ impl App {
         let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
         if let Some(path) = dropped {
             self.wait_to_open(path);
-            ctx.request_repaint();
         }
     }
 

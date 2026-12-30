@@ -84,7 +84,6 @@ impl Updated {
             } else {
                 Showing::Nothing
             };
-            ctx.request_repaint();
         }
         room
     }
