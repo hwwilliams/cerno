@@ -1,8 +1,6 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-# The spikes are throwaway crates of their own.
-exclude = ["spikes"]
 
 [workspace.package]
 edition = "2024"
