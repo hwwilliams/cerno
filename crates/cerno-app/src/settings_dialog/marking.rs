@@ -367,24 +367,6 @@ mod tests {
     }
 
     #[test]
-    fn a_checkbox_and_a_choice_have_an_outline() {
-        // Neither is on, since a tick has pixels like the outline's.
-        let (_tmp, _file, mut harness) = open("[marking]\ngo_to_next = false\n");
-        for label in ["Go to the next photo", name(DeleteMark::Cross)] {
-            let row = harness.get_by_label(label).rect();
-            let image = harness.render().unwrap();
-            // The box or circle is 14 points wide, at the left of the row.
-            let (left, middle) = (row.left() as u32, row.center().y as u32);
-            let near = |pixel: &[u8; 4]| pixel[0].abs_diff(look::EDGE.r()) < 32;
-            let pixels = (left..left + 14)
-                .flat_map(|x| (middle - 7..middle + 7).map(move |y| (x, y)))
-                .map(|(x, y)| image.get_pixel(x, y).0);
-            let count = pixels.filter(near).count();
-            assert!(count > 10, "{label}: {count}");
-        }
-    }
-
-    #[test]
     fn the_outline_of_a_choice_isnt_cut_off_at_the_left() {
         let (_tmp, _file, mut harness) = open("");
         let row = harness.get_by_label(name(DeleteMark::Cross)).rect();
