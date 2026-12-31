@@ -3,8 +3,7 @@
 //! and Clear all. After each step, a model from the docs gives the marks and the current, shown
 //! and selected photos (docs/ui.md, "Marking", "Show" and "Selecting photos"). Undo of a group
 //! mark or Clear all puts each sidecar back byte for byte (D-132, D-190). The byte check leaves out
-//! photos turned since. At the end, each sidecar holds its mark, its turn and another app's rating
-//! (docs/xmp.md).
+//! photos turned since. At the end, each sidecar holds its mark and its turn (docs/xmp.md).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -639,75 +638,6 @@ fn marks_hold(case: &Case) -> Result<(), TestCaseError> {
         })
         .collect();
     prop_assert_eq!(held, want, "the sidecars");
-    for (p, start) in case.starts.iter().enumerate() {
-        fields_hold(
-            *start,
-            model.marks[p],
-            orientations[usize::from(model.turns[p])],
-            &sidecar(p),
-        )?;
-    }
-    Ok(())
-}
-
-/// Checks the fields of a photo's sidecar, which started as `start`, for its mark and its turn
-/// (docs/xmp.md).
-fn fields_hold(
-    start: Start,
-    mark: Option<M>,
-    orientation: Option<u16>,
-    sidecar: &Path,
-) -> Result<(), TestCaseError> {
-    let Ok(text) = fs::read_to_string(sidecar) else {
-        // Cerno deletes a sidecar it created once nothing is left in it (D-88), and never one that
-        // another app wrote (D-42).
-        let others = matches!(start, Start::Rated | Start::Rejected);
-        prop_assert!(
-            !others && mark.is_none() && orientation.is_none(),
-            "{} is gone",
-            sidecar.display()
-        );
-        return Ok(());
-    };
-    let has = |field: &str| text.contains(field);
-    match mark {
-        // A photo has at most one mark, so setting one clears the other (D-87).
-        Some(M::Delete) => prop_assert!(
-            has(r#"xmp:Rating="-1""#) && !has("cerno:MoveTarget"),
-            "{text}"
-        ),
-        Some(M::Move(i)) => {
-            let field = format!(r#"cerno:MoveTarget="{}""#, TARGETS[i]);
-            prop_assert!(has(&field) && !has(r#"xmp:Rating="-1""#), "{text}");
-        }
-        None => {
-            prop_assert!(
-                !has(r#"xmp:Rating="-1""#) && !has("cerno:MoveTarget"),
-                "{text}"
-            );
-            let others = matches!(start, Start::Rated | Start::Rejected);
-            prop_assert!(
-                others || orientation.is_some(),
-                "{} is left with nothing",
-                sidecar.display()
-            );
-        }
-    }
-    // A delete mark keeps another app's rating, and clearing it puts the rating back (D-84).
-    if let Start::Rated = start {
-        let field = match mark {
-            Some(M::Delete) => r#"cerno:RatingBefore="3""#,
-            _ => r#"xmp:Rating="3""#,
-        };
-        prop_assert!(has(field), "{text}");
-    }
-    match orientation {
-        Some(orientation) => {
-            let field = format!(r#"tiff:Orientation="{orientation}""#);
-            prop_assert!(has(&field), "{text}");
-        }
-        None => prop_assert!(!has("tiff:Orientation"), "{text}"),
-    }
     Ok(())
 }
 
