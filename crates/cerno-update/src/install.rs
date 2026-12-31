@@ -507,6 +507,18 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_that_cant_update_refuses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let download = tmp.path().join("x");
+        for place in [Place::Elsewhere, Place::MoveToApplications] {
+            fs::write(&download, b"0.2.0").unwrap();
+            let result = place.replace_with(&download);
+            assert!(matches!(result, Err(Error::Write(_))), "{result:?}");
+            assert!(place.relaunch(None).is_err());
+        }
+    }
+
+    #[test]
     fn old_leftovers_beside_the_copy_are_removed_and_nothing_else() {
         let tmp = tempfile::tempdir().unwrap();
         let place = appimage_in(tmp.path(), b"0.1.0", 0o750);

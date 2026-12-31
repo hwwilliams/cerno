@@ -414,4 +414,12 @@ mod tests {
         let missing = missing.unwrap_err().to_string();
         assert!(missing.starts_with("can't run cerno-has-no-such-command: "));
     }
+
+    #[test]
+    fn a_name_that_isnt_utf8_is_given_as_it_is() {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"/a\xff.jpg");
+        let command = opener(Path::new(name));
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [name]);
+    }
 }
