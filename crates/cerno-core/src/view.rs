@@ -324,7 +324,7 @@ mod tests {
     fn a_view_whose_only_subfolders_are_export_folders_keeps_name_order() {
         let (_tmp, root) = tree(&[(".", "a.jpg"), (".", "b.jpg"), ("export", "c.jpg")]);
         let export = ExportFolder::new("./export", None);
-        let view = View::leaving_out(&root, &export, minutes(&[("a", 5), ("b", 1)]));
+        let view = View::leaving_out(&root, &export, |_| panic!("it needs no times"));
         assert_eq!(bases(&view), ["a", "b"]);
         assert_eq!(view.subfolders(), 0);
     }
