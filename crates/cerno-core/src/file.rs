@@ -209,7 +209,7 @@ pub(crate) fn replace(
         return Ok(false);
     }
     #[cfg(test)]
-    hooks::before_replace(path);
+    hooks::run(&hooks::BEFORE_REPLACE, path);
     fs::rename(&temp.path, path)?;
     temp.renamed = true;
     sync_folder(path);
@@ -229,7 +229,7 @@ pub(crate) fn replace_keeping(
         return Ok(None);
     }
     #[cfg(test)]
-    hooks::before_replace(path);
+    hooks::run(&hooks::BEFORE_REPLACE, path);
     let kept = match swap(&temp.path, path) {
         // The hidden name is the old file's now.
         Ok(()) => Kept(Some(temp)),
@@ -280,7 +280,7 @@ impl Kept {
                 return Ok(());
             }
             #[cfg(test)]
-            hooks::before_replace(path);
+            hooks::run(&hooks::BEFORE_REPLACE, path);
             match swap(&temp.path, path) {
                 Err(e) if e == Errno::NOENT => return Ok(()),
                 swapped => swapped?,
@@ -701,7 +701,7 @@ pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<(Went, Renamed)> 
     let old = Id::of_meta(&fs::symlink_metadata(from)?);
     let (went, copy) = rename(from, to, None)?;
     #[cfg(test)]
-    hooks::after_rename(to);
+    hooks::run(&hooks::AFTER_RENAME, to);
     let moved = match copy {
         Some((copy, _)) => Renamed {
             id: copy.id().unwrap_or(old),
@@ -814,7 +814,7 @@ fn copy_across(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(Went, Op
     drop(temp);
     let safe = sync_names(to);
     #[cfg(test)]
-    hooks::after_copy(to);
+    hooks::run(&hooks::AFTER_COPY, to);
     refuse_other(&placed, to)?;
     // What has its name by now isn't the original.
     if original.gone {
@@ -851,7 +851,7 @@ fn link_then_remove(
         };
     }
     #[cfg(test)]
-    hooks::after_copy(to);
+    hooks::run(&hooks::AFTER_COPY, to);
     // Another app may take the new name while the old one is removed. Then the old one stays.
     let is_it = |hidden: &Path| match file.is_at(to) {
         Ok(true) => file.is_at(hidden),
@@ -902,7 +902,7 @@ fn copy_then_remove(
         gone: false,
     };
     #[cfg(test)]
-    hooks::after_copy(to);
+    hooks::run(&hooks::AFTER_COPY, to);
     let copied = original.exact();
     // Asked last, when another app can't reach the original any more.
     let is_whole = |_: &Path| refuse_other(&copy, to);
@@ -989,7 +989,7 @@ pub(crate) fn remove_if(
         Ok(()) => {}
     }
     #[cfg(test)]
-    hooks::after_hide(path);
+    hooks::run(&hooks::AFTER_HIDE, path);
     let removed = match is_it(&hidden) {
         Ok(true) => match fs::remove_file(&hidden) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -1046,7 +1046,7 @@ fn copy_into(from: &Path, file: &mut File) -> io::Result<Held> {
         gone: false,
     };
     #[cfg(test)]
-    hooks::before_check(from);
+    hooks::run(&hooks::BEFORE_CHECK, from);
     let same = match original.is_at(from) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             original.gone = true;
@@ -1134,14 +1134,14 @@ pub(crate) mod hooks {
         pub(crate) static ONLY_COPIES: Cell<bool> = const { Cell::new(false) };
         /// Every rename is a new link, as on a disk that has those and nothing better.
         pub(crate) static ONLY_LINKS: Cell<bool> = const { Cell::new(false) };
-        static BEFORE_CHECK: Act = const { RefCell::new(None) };
-        static AFTER_COPY: Act = const { RefCell::new(None) };
-        static AFTER_CHECK: Act = const { RefCell::new(None) };
-        static AFTER_HIDE: Act = const { RefCell::new(None) };
+        pub(super) static BEFORE_CHECK: Act = const { RefCell::new(None) };
+        pub(super) static AFTER_COPY: Act = const { RefCell::new(None) };
+        pub(crate) static AFTER_CHECK: Act = const { RefCell::new(None) };
+        pub(super) static AFTER_HIDE: Act = const { RefCell::new(None) };
         /// The disk fails whenever a folder is synced.
         pub(crate) static NO_SYNC: Cell<bool> = const { Cell::new(false) };
-        static AFTER_RENAME: Act = const { RefCell::new(None) };
-        static BEFORE_REPLACE: Act = const { RefCell::new(None) };
+        pub(super) static AFTER_RENAME: Act = const { RefCell::new(None) };
+        pub(super) static BEFORE_REPLACE: Act = const { RefCell::new(None) };
     }
 
     /// Has `act` called with the path of each file that is copied whole or has a second link, before
@@ -1167,10 +1167,6 @@ pub(crate) mod hooks {
         AFTER_CHECK.set(Some(Box::new(act)));
     }
 
-    pub(crate) fn after_check(path: &Path) {
-        run(&AFTER_CHECK, path);
-    }
-
     /// Has `act` called with the new path of each file that was renamed, before anything else happens.
     pub(crate) fn on_rename(act: impl FnMut(&Path) + 'static) {
         AFTER_RENAME.set(Some(Box::new(act)));
@@ -1182,27 +1178,7 @@ pub(crate) mod hooks {
         BEFORE_REPLACE.set(Some(Box::new(act)));
     }
 
-    pub(super) fn before_replace(path: &Path) {
-        run(&BEFORE_REPLACE, path);
-    }
-
-    pub(super) fn after_rename(path: &Path) {
-        run(&AFTER_RENAME, path);
-    }
-
-    pub(super) fn after_hide(path: &Path) {
-        run(&AFTER_HIDE, path);
-    }
-
-    pub(super) fn after_copy(path: &Path) {
-        run(&AFTER_COPY, path);
-    }
-
-    pub(super) fn before_check(path: &Path) {
-        run(&BEFORE_CHECK, path);
-    }
-
-    fn run(hook: &'static LocalKey<Act>, path: &Path) {
+    pub(crate) fn run(hook: &'static LocalKey<Act>, path: &Path) {
         // Taken out, since `act` may copy files itself.
         if let Some(mut act) = hook.take() {
             act(path);

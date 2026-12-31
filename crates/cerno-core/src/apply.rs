@@ -540,7 +540,7 @@ impl Going<'_> {
             gone = true;
         }
         #[cfg(test)]
-        hooks::after_check(self.sidecar.0);
+        hooks::run(&hooks::AFTER_CHECK, self.sidecar.0);
         let mut left = Vec::new();
         for (file, original) in originals {
             // Its copy is looked at once the original is hidden, since it may go until then.
