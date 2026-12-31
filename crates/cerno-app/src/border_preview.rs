@@ -1,8 +1,8 @@
 //! The photo inside its border, as border mode shows it (D-56). The border's size and its text come from
 //! the drawing that export uses, made for the window's size. The picture is the one that every view has.
 //!
-//! The text is laid out and drawn on a thread of its own. That takes a moment, and longer the first time
-//! that a letter needs one of the computer's fonts. Until it's done, the border from before shows.
+//! The text is laid out and drawn on a thread of its own, since that takes a moment. Until it's done, the
+//! border from before shows.
 
 use cerno_core::Border;
 use cerno_core::border::{BorderFrame, BorderWords, DrawnText, Placed};
