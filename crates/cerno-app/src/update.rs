@@ -2,27 +2,18 @@
 //! The steps themselves are in the cerno-update crate.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use cerno_update::{Checked, Client, Error, Newer, RELEASES, Version};
 use eframe::egui;
 
 use crate::task::Task;
 
-/// The storage key for when a check last reached GitHub, in seconds since 1970.
-pub const CHECKED_AT: &str = "update_checked_at";
-
 /// The changelog on GitHub, for a person to read (D-172).
 pub const CHANGELOG_PAGE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/CHANGELOG.md");
 
 /// What a dialog's link to it says.
 pub(crate) const CHANGELOG_LINK: &str = "See the changelog on GitHub";
-
-/// The storage key for the newer release that check found and the changes up to it, as JSON.
-pub const FOUND: &str = "update_found";
-
-/// How long after a check that reached GitHub the next start checks again (D-134).
-const DAY: u64 = 24 * 60 * 60;
 
 /// How long the window is open before the check at start, so the first screen of thumbnails
 /// never waits on it (D-09).
@@ -52,8 +43,6 @@ pub struct Updates {
     checker: Option<Checker>,
     /// The newest release found that's newer than this Cerno, with the changes up to it.
     newer: Option<Newer>,
-    /// When a check last reached GitHub, in seconds since 1970.
-    checked_at: Option<u64>,
     /// A check on its own thread. It holds no files, so it's left to end by itself when the window
     /// closes.
     running: Option<Task<Result<Checked, Error>>>,
@@ -63,8 +52,6 @@ pub struct Updates {
     started: bool,
     /// How long the window is open before the check at start. A field, so a test needn't wait.
     pub(crate) start_after: Duration,
-    /// The time now, in seconds since 1970. A field, so a test can set the clock.
-    pub(crate) clock: fn() -> u64,
 }
 
 impl Default for Updates {
@@ -72,12 +59,10 @@ impl Default for Updates {
         Updates {
             checker: None,
             newer: None,
-            checked_at: None,
             running: None,
             line: None,
             started: false,
             start_after: START_AFTER,
-            clock: now,
         }
     }
 }
@@ -88,29 +73,8 @@ impl Updates {
         self.checker = Some(checker);
     }
 
-    /// Takes what the last check found from `storage`. A release that isn't newer than this Cerno
-    /// any more, such as after an update, is dropped.
-    pub fn load(&mut self, storage: &dyn eframe::Storage) {
-        self.checked_at = storage.get_string(CHECKED_AT).and_then(|t| t.parse().ok());
-        self.newer = storage
-            .get_string(FOUND)
-            .and_then(|json| Newer::from_json(&json, Version::current()));
-    }
-
-    pub fn save(&self, storage: &mut dyn eframe::Storage) {
-        match self.checked_at {
-            Some(time) => storage.set_string(CHECKED_AT, time.to_string()),
-            None => storage.remove_string(CHECKED_AT),
-        }
-        match &self.newer {
-            Some(newer) => storage.set_string(FOUND, newer.to_json()),
-            None => storage.remove_string(FOUND),
-        }
-    }
-
     /// Takes in a check that has ended, and starts the check at start once the window has been
-    /// open a while. That check runs only when `wanted` and a day has passed since the last one
-    /// that reached GitHub. Call it each frame.
+    /// open a while. That check runs only when `wanted`. Call it each frame.
     pub fn update(&mut self, ctx: &egui::Context, wanted: bool) {
         self.poll();
         if self.started {
@@ -122,13 +86,8 @@ impl Updates {
             return;
         }
         self.started = true;
-        let now = (self.clock)();
-        // A clock set back counts as a day gone by.
-        let recent = self
-            .checked_at
-            .is_some_and(|time| time <= now && now - time < DAY);
         // Check now has taken its place, when it was pressed first.
-        if wanted && !recent && self.line.is_none() {
+        if wanted && self.line.is_none() {
             self.start(ctx);
         }
     }
@@ -171,9 +130,6 @@ impl Updates {
             return;
         };
         self.running = None;
-        if matches!(result, Ok(Ok(_) | Err(Error::Answer(_)))) {
-            self.checked_at = Some((self.clock)());
-        }
         let line = match result {
             Ok(Ok(Checked::Newer(newer))) => {
                 let line = Line::Newer(newer.release.version);
@@ -197,21 +153,13 @@ impl Updates {
     }
 }
 
-/// The time now, in seconds since 1970.
-fn now() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| since.as_secs())
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use cerno_update::Release;
-    use eframe::Storage;
 
     use super::*;
-    use crate::app::tests::Memory;
 
     /// A release of `version`, with no files.
     fn release(version: &str) -> Newer {
@@ -246,16 +194,9 @@ mod tests {
         Err(Error::Unreachable("no network".into()))
     }
 
-    fn refused() -> Result<Checked, Error> {
-        Err(Error::Answer("the server answered 403".into()))
-    }
-
-    const NOW: u64 = 1_800_000_000;
-
     fn updates(checker: Checker) -> Updates {
         Updates {
             start_after: Duration::ZERO,
-            clock: || NOW,
             checker: Some(checker),
             ..Updates::default()
         }
@@ -276,7 +217,6 @@ mod tests {
         settle(&mut updates, &egui::Context::default(), true);
         assert_eq!(asked.load(Ordering::Relaxed), 1);
         assert_eq!(updates.newer(), Some(&release("99.0.0")));
-        assert_eq!(updates.checked_at, Some(NOW));
         assert_eq!(updates.line(), None);
     }
 
@@ -312,59 +252,12 @@ mod tests {
     }
 
     #[test]
-    fn a_check_within_a_day_isnt_repeated_and_its_release_is_kept() {
-        let (checker, asked) = checker(newer);
-        let mut first = updates(checker.clone());
-        settle(&mut first, &egui::Context::default(), true);
-        let mut storage = Memory::default();
-        first.save(&mut storage);
-
-        let mut next = Updates {
-            clock: || NOW + DAY - 1,
-            ..updates(checker.clone())
-        };
-        next.load(&storage);
-        settle(&mut next, &egui::Context::default(), true);
-        assert_eq!(asked.load(Ordering::Relaxed), 1);
-        assert_eq!(next.newer(), Some(&release("99.0.0")));
-
-        let mut day_after = Updates {
-            clock: || NOW + DAY,
-            ..updates(checker)
-        };
-        day_after.load(&storage);
-        settle(&mut day_after, &egui::Context::default(), true);
-        assert_eq!(asked.load(Ordering::Relaxed), 2);
-    }
-
-    #[test]
-    fn a_clock_set_back_checks_again() {
-        let (checker, asked) = checker(up_to_date);
-        let mut storage = Memory::default();
-        storage.set_string(CHECKED_AT, (NOW + 60).to_string());
-        let mut updates = updates(checker);
-        updates.load(&storage);
-        settle(&mut updates, &egui::Context::default(), true);
-        assert_eq!(asked.load(Ordering::Relaxed), 1);
-    }
-
-    #[test]
-    fn a_failed_check_at_start_shows_nothing_and_tries_again_next_time() {
+    fn a_failed_check_at_start_shows_nothing() {
         let (checker, _) = checker(offline);
         let mut updates = updates(checker);
         settle(&mut updates, &egui::Context::default(), true);
         assert_eq!(updates.line(), None);
         assert_eq!(updates.newer(), None);
-        assert_eq!(updates.checked_at, None);
-    }
-
-    #[test]
-    fn an_answer_that_cant_be_used_still_counts_as_the_check_of_the_day() {
-        let (checker, _) = checker(refused);
-        let mut updates = updates(checker);
-        settle(&mut updates, &egui::Context::default(), true);
-        assert_eq!(updates.checked_at, Some(NOW));
-        assert_eq!(updates.line(), None);
     }
 
     #[test]
@@ -419,16 +312,6 @@ mod tests {
         settle(&mut updates, &ctx, true);
         assert_eq!(updates.newer(), None);
         assert_eq!(updates.line(), Some(&Line::UpToDate));
-    }
-
-    #[test]
-    fn a_kept_release_that_isnt_newer_any_more_is_dropped() {
-        let mut storage = Memory::default();
-        let old = release(&Version::current().to_string());
-        storage.set_string(FOUND, old.to_json());
-        let mut updates = Updates::default();
-        updates.load(&storage);
-        assert_eq!(updates.newer(), None);
     }
 
     #[test]

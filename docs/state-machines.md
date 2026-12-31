@@ -496,8 +496,8 @@ The [kill tests](test-plan.md#kill-tests) stop Cerno partway through these steps
 
 | From | Event | To |
 |---|---|---|
-| Before the check | The window has been open for 3 seconds, and a check is due | Checking quietly |
-| Before the check | The window has been open for 3 seconds, and no check is due | Idle |
+| Before the check | The window has been open for 3 seconds, and the switch in Settings is on | Checking quietly |
+| Before the check | The window has been open for 3 seconds, and the switch is off | Idle |
 | Before the check or idle | Check now | Checking openly |
 | Checking quietly | Check now | Checking openly, with the same check |
 | Checking quietly or openly | It ends | Idle |
