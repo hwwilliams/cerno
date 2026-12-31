@@ -18,7 +18,6 @@ pub struct Part {
 }
 
 /// The list, in a dialog that has just opened or was drawn before.
-#[derive(Default)]
 pub struct List {
     parts: Vec<Part>,
     /// It has been drawn, so it stays where it's scrolled to.

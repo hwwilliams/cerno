@@ -6,15 +6,15 @@ use eframe::egui;
 use crate::notice;
 
 /// The page of this version's release on GitHub, which starts with what changed in it (D-172).
-pub(crate) const RELEASE_PAGE: &str = concat!(
+const RELEASE_PAGE: &str = concat!(
     env!("CARGO_PKG_REPOSITORY"),
     "/releases/tag/v",
     env!("CARGO_PKG_VERSION")
 );
 
 /// The button that opens that page, and the one that only closes the message.
-pub const WHATS_NEW: &str = "What's new";
-pub const CLOSE: &str = "Close";
+const WHATS_NEW: &str = "What's new";
+pub(crate) const CLOSE: &str = "Close";
 
 /// The message, until it's closed.
 #[derive(Default)]

@@ -12,9 +12,6 @@ use crate::task::Task;
 /// The changelog on GitHub, for a person to read (D-172).
 pub const CHANGELOG_PAGE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/CHANGELOG.md");
 
-/// What a dialog's link to it says.
-pub(crate) const CHANGELOG_LINK: &str = "See the changelog on GitHub";
-
 /// How long the window is open before the check at start, so the first screen of thumbnails
 /// never waits on it (D-09).
 const START_AFTER: Duration = Duration::from_secs(3);
