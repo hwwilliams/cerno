@@ -114,7 +114,7 @@ fn case() -> impl Strategy<Value = Case> {
 
 /// Writes a file that isn't there yet. A disk that ignores letter case may have it under another
 /// spelling, and then it's left out.
-fn put(path: &Path, bytes: &[u8]) {
+pub(crate) fn put(path: &Path, bytes: &[u8]) {
     match fs::File::create_new(path) {
         Ok(mut file) => file.write_all(bytes).unwrap(),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -122,9 +122,9 @@ fn put(path: &Path, bytes: &[u8]) {
     }
 }
 
-/// Every file under `folder`, by its full path, and what it holds. Links are left out, so each file
-/// counts once.
-fn files(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+/// Every file under `folder`, hidden ones too, by its full path, and what it holds. Links are left out,
+/// so each file counts once.
+pub(crate) fn files(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
     for entry in fs::read_dir(folder).into_iter().flatten() {
         let entry = entry.unwrap();
