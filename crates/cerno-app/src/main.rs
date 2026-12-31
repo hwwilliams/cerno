@@ -6,8 +6,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use eframe::egui;
 use eframe::wgpu::rwh::{HasDisplayHandle, RawDisplayHandle};
@@ -16,7 +16,7 @@ use cerno_app::app::App;
 use cerno_app::installing::{Offer, Restart};
 use cerno_app::list;
 use cerno_app::run::Places;
-use cerno_app::{update, window_fit};
+use cerno_app::{quit, update, window_fit};
 use cerno_core::crash::{self, Ending, Marker, Reports};
 use cerno_core::log_file::{self, Homes, LogFile};
 use cerno_core::system_info::{Details, Latest};
@@ -102,6 +102,8 @@ fn main() -> eframe::Result {
     // A start that handed its path to the open Cerno has quit by now, so it never reads or makes a
     // marker (D-156).
     let (ending, marker) = start_crash_reports(log_folder.clone(), details.clone());
+    let unwritten = Arc::new(OnceLock::new());
+    quit::finish_on_signals(marker.clone(), unwritten.clone());
     let finish = marker.clone();
     let opened = Arc::new(AtomicBool::new(false));
     let opens = opened.clone();
@@ -151,6 +153,7 @@ fn main() -> eframe::Result {
                 log::info!("No folder or photo was given");
             }
             let app = App::new(&cc.egui_ctx, given, cache);
+            let _ = unwritten.set(app.unwritten());
             let _ = waker.set(cc.egui_ctx.clone());
             let app = app.with_settings(file, settings, cc.storage);
             let app = app
@@ -427,11 +430,6 @@ fn start_crash_reports(
         .inspect_err(|e| log::warn!("Can't keep a marker in {}: {e}", folder.display()))
         .ok()
         .map(Arc::new);
-    if let Some(marker) = &marker
-        && let Err(e) = crash::finish_on_signals(marker.clone())
-    {
-        log::warn!("Can't listen for the signals that ask Cerno to quit: {e}");
-    }
     Reports {
         folder,
         log_folder,
