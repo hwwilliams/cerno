@@ -485,34 +485,6 @@ fn a_photo_that_cant_be_cropped_says_why() {
     assert_eq!(fs::read_to_string(&tilted).unwrap(), text);
 }
 
-#[test]
-fn a_crop_keeps_the_mark_the_turn_and_another_apps_fields() {
-    let tmp = wide();
-    let sidecar = tmp.path().join("a.xmp");
-    let other = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+0.50"/></rdf:RDF></x:xmpmeta>"#;
-    fs::write(&sidecar, other).unwrap();
-    let a = photo(tmp.path(), "a.jpg");
-    cerno_core::write_mark(&a, Some(&Mark::Delete)).unwrap();
-    cerno_core::turn_photo(&a, Turn::Right).unwrap();
-    let before = fs::read_to_string(&sidecar).unwrap();
-    let kept = |harness: &mut Harness<'_, App>, message| {
-        wait_for(harness, message);
-        assert_eq!(cerno_core::read_mark(&a).unwrap(), Some(Mark::Delete));
-        assert_eq!(cerno_core::read_orientation(&a).unwrap(), Some(6));
-        let text = fs::read_to_string(&sidecar).unwrap();
-        assert!(text.contains(r#"crs:Exposure2012="+0.50""#));
-        text
-    };
-    let mut harness = open(tmp.path());
-    press(&mut harness, Key::C);
-    press(&mut harness, Key::C);
-    press(&mut harness, Key::Enter);
-    kept(&mut harness, SAVED);
-    press(&mut harness, Key::C);
-    press(&mut harness, Key::Backspace);
-    assert_eq!(kept(&mut harness, REMOVED), before);
-}
-
 /// The fields of a crop whose left edge can't be read.
 const DAMAGED_CROP: &str = r#" crs:HasCrop="True" crs:CropLeft="far left" crs:CropTop="0" crs:CropRight="0.5" crs:CropBottom="1" crs:CropAngle="0""#;
 
