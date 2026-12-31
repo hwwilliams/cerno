@@ -349,8 +349,8 @@ impl LogFile {
         Ok(())
     }
 
-    /// The level that the lines of the crate `krate` are kept from. usvg warns of each letter that it
-    /// takes from another font, and a border's text can hold thousands of those in one export.
+    /// The level that the lines of the crate `krate` are kept from. usvg warns of each letter that the
+    /// typeface lacks, and the borders of one export can hold thousands of those.
     fn level_for(&self, krate: &str) -> LevelFilter {
         match krate {
             _ if is_cerno(krate) => self.level,

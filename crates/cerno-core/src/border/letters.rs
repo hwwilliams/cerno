@@ -258,9 +258,21 @@ mod tests {
 
     #[test]
     fn a_letter_that_the_typeface_lacks_is_an_empty_box() {
-        let wide = width("夜", FULL);
-        assert!(wide > 0.0);
-        assert_eq!(width("★", FULL), wide);
+        let drawn = |text: &str| {
+            let run = Run {
+                text: text.into(),
+                style: FULL,
+                left: 5.0,
+                baseline: 30.0,
+            };
+            let colours = [[0; 3], [255; 3]];
+            draw(&[run], None, colours, [0, 0, 40, 40], [0.0; 2], 1.0).unwrap()
+        };
+        // With a font of the system's, the two would look different.
+        let missing = drawn("夜");
+        assert!(missing.pixels.iter().any(|&part| part < 128));
+        assert_eq!(drawn("★").pixels, missing.pixels);
+        assert_ne!(drawn("A").pixels, missing.pixels);
     }
 
     #[test]
