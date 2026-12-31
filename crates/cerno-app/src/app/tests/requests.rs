@@ -127,7 +127,7 @@ fn a_folder_from_a_later_start_waits_for_settings_with_changes_or_a_problem() {
 
     harness.key_press(egui::Key::Comma);
     harness.run_steps(4);
-    harness.get_by_label("A red cross over the photo").click();
+    harness.get_by_label("Go to the next photo").click();
     harness.run_steps(4);
     opens_later(&mut harness, &mailbox, first.path(), "this dialog closes");
     harness.get_by_label("Cancel").click();

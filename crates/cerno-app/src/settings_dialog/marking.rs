@@ -1,8 +1,8 @@
-//! The Marking section of the Settings dialog: the move targets (D-17), whether marking a photo goes on
-//! to the next one (D-18), and how a photo marked for delete shows (D-111).
+//! The Marking section of the Settings dialog: the move targets (D-17), and whether marking a photo goes
+//! on to the next one (D-18).
 
 use cerno_core::settings::TARGETS;
-use cerno_core::{DeleteMark, FolderProblem, MoveTarget, Settings, TargetProblem};
+use cerno_core::{FolderProblem, MoveTarget, Settings, TargetProblem};
 use eframe::egui;
 
 use super::export::folder_advice;
@@ -14,14 +14,6 @@ const KEY_WIDTH: f32 = 24.0;
 
 /// The narrowest section that has a target's fields side by side.
 const SIDE_BY_SIDE: f32 = 340.0;
-
-/// What the section calls `mark`.
-fn name(mark: DeleteMark) -> &'static str {
-    match mark {
-        DeleteMark::Dot => "A red dot in its corner",
-        DeleteMark::Cross => "A red cross over the photo",
-    }
-}
 
 impl SettingsDialog {
     /// Picks the folder of target `i`, counted from 0.
@@ -83,12 +75,6 @@ impl Open {
         ui.add_space(16.0);
         ui.label(look::bold_text("After marking"));
         look::checkbox(ui, &mut self.draft.go_to_next, "Go to the next photo");
-
-        ui.add_space(16.0);
-        ui.label(look::bold_text("A photo marked for delete shows"));
-        for mark in DeleteMark::ALL {
-            look::radio(ui, &mut self.draft.delete_mark, mark, name(mark));
-        }
         clicked
     }
 
@@ -177,8 +163,7 @@ mod tests {
 
     use super::super::Section;
     use super::super::tests::{
-        click, click_outside, click_save, dialog, is_off, is_ticked, open_at, shown,
-        switch_is_kept, type_in,
+        click, click_outside, click_save, dialog, is_off, open_at, shown, switch_is_kept, type_in,
     };
     use super::*;
 
@@ -348,35 +333,6 @@ mod tests {
     }
 
     #[test]
-    fn how_a_photo_marked_for_delete_shows_can_be_picked() {
-        let (_tmp, file, mut harness) = open("");
-        let on = |harness: &_| DeleteMark::ALL.map(|mark| is_ticked(harness, name(mark)));
-        assert_eq!(on(&harness), [true, false], "it's a dot by default");
-        for (picked, expected) in [
-            (DeleteMark::Cross, [false, true]),
-            (DeleteMark::Dot, [true, false]),
-        ] {
-            click(&mut harness, name(picked));
-            click_save(&mut harness);
-            assert_eq!(saved(&file).delete_mark, picked);
-            harness.state_mut().open();
-            harness.run();
-            assert_eq!(on(&harness), expected);
-        }
-    }
-
-    #[test]
-    fn the_outline_of_a_choice_isnt_cut_off_at_the_left() {
-        let (_tmp, _file, mut harness) = open("");
-        let row = harness.get_by_label(name(DeleteMark::Cross)).rect();
-        let image = harness.render().unwrap();
-        // The circle's outline is outside the row.
-        let (left, middle) = (row.left().round() as u32, row.center().y as u32);
-        let [outline, behind] = [1, 4].map(|by| image.get_pixel(left - by, middle).0[0]);
-        assert!(outline > behind + 16, "{outline} on {behind}");
-    }
-
-    #[test]
     fn a_clash_with_a_target_changed_by_hand_is_shown_after_the_save() {
         let (_tmp, file, mut harness) = open(THREE);
         fs::write(&file, THREE.replace("./picks", "./best")).unwrap();
@@ -439,11 +395,7 @@ mod tests {
         let mut dialog = dialog(None, None, "/none".into());
         dialog.section = Section::Marking;
         let harness = shown(dialog);
-        for label in [
-            "Add a target",
-            "Go to the next photo",
-            name(DeleteMark::Cross),
-        ] {
+        for label in ["Add a target", "Go to the next photo"] {
             assert!(is_off(&harness, label), "{label}");
         }
     }

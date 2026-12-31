@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use cerno_core::{DeleteMark, Mark, Settings};
+use cerno_core::{Mark, Settings};
 use eframe::egui::{self, emath::GuiRounding};
 
 use super::{
@@ -286,12 +286,8 @@ fn photo_cell(
         }
     }
     if mark == Some(&Mark::Delete) && photo.is_positive() {
-        match settings.delete_mark {
-            DeleteMark::Dot => delete_dot(ui, photo),
-            DeleteMark::Cross => delete_cross(ui, photo),
-        }
+        delete_dot(ui, photo);
     }
-    // Over the cross, which meets in the same place.
     if let Some(sign) = failed_sign {
         look::warning_sign(ui.painter(), sign);
     }
@@ -392,34 +388,6 @@ fn delete_dot(ui: &egui::Ui, photo: egui::Rect) {
     let d = radius * 0.45;
     for arm in [egui::vec2(d, d), egui::vec2(d, -d)] {
         painter.line_segment([centre - arm, centre + arm], stroke);
-    }
-}
-
-/// The other mark on a photo marked for delete: a red cross over all of `photo` (D-111), of two
-/// slightly bent strokes with a dark edge.
-fn delete_cross(ui: &egui::Ui, photo: egui::Rect) {
-    // Where each stroke starts, the point it bends towards and where it ends, as parts of the photo.
-    const STROKES: [[(f32, f32); 3]; 2] = [
-        [(0.07, 0.09), (0.55, 0.47), (0.93, 0.93)],
-        [(0.93, 0.07), (0.44, 0.55), (0.06, 0.91)],
-    ];
-    // Thinner on a photo too thin for it, such as a panorama, but never too faint to see.
-    let width = (photo.size().min_elem() * 0.08).clamp(1.0, 4.0);
-    let painter = ui.painter();
-    // The edge of both first, so neither cuts through the other's red.
-    for (width, colour) in [(width * 1.5, look::CROSS_EDGE), (width, look::DELETE_CROSS)] {
-        for stroke in STROKES {
-            let points = stroke.map(|(x, y)| photo.min + egui::vec2(x, y) * photo.size());
-            painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
-                points,
-                false,
-                egui::Color32::TRANSPARENT,
-                egui::Stroke::new(width, colour),
-            ));
-            for end in [points[0], points[2]] {
-                painter.circle_filled(end, width / 2.0, colour);
-            }
-        }
     }
 }
 

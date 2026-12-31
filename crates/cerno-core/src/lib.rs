@@ -65,8 +65,8 @@ pub use png::to_png;
 pub use recipe::{Recipe, RecipeSettings};
 pub use scan::{Folder, scan_folder, scan_tree, walk};
 pub use settings::{
-    DeleteMark, Detail, FolderProblem, Metadata, MoveTarget, NamePart, NameTag, PatternProblem,
-    Preset, PresetProblem, Settings, ShutterUnit, TargetProblem, full_folder,
+    Detail, FolderProblem, Metadata, MoveTarget, NamePart, NameTag, PatternProblem, Preset,
+    PresetProblem, Settings, ShutterUnit, TargetProblem, full_folder,
 };
 pub use sidecar::{
     Before, put_back, read_mark, read_orientation, read_sidecar, sidecar_path, turn_photo,
