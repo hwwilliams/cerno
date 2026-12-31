@@ -883,27 +883,6 @@ fn an_unreadable_subfolder_says_why() {
     wait_for_text(&mut harness, "b  ·");
 }
 
-/// Renders the window to `target/ui-shots/window.png`, to look at by eye. Run with
-/// `cargo test -p cerno-app --test window -- --ignored`.
-#[test]
-#[ignore]
-fn renders_the_window_to_a_png() {
-    let tmp = shoot(&[
-        ("DSCF0001.jpg", 1),
-        ("DSCF0001.raf", 1),
-        ("morning/DSCF0002.jpg", 2),
-        ("morning/DSCF0003.raf", 3),
-        ("evening/late/DSCF0004.jpg", 4),
-    ]);
-    let mut harness = open(tmp.path());
-    harness.get_by_label_contains("DSCF0003").click();
-    harness.run();
-    let image = harness.render().unwrap();
-    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-shots");
-    fs::create_dir_all(&out).unwrap();
-    image.save(out.join("window.png")).unwrap();
-}
-
 /// A JPEG of one colour.
 fn jpeg(width: usize, height: usize, rgb: [u8; 3]) -> Vec<u8> {
     encode_jpeg(width, height, &rgb.repeat(width * height))
