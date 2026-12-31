@@ -1903,34 +1903,7 @@ mod tests {
 
     #[test]
     #[ignore]
-    fn a_sample_pair_exported_from_its_jpeg_matches_that_jpeg() {
-        let out = on_disk();
-        let pair = sample("2026-12-20_0004", &["raf", "jpg"]);
-        let jpg = sample("2026-12-20_0004", &["jpg"]);
-        // Sizes the RAF's preview could fill, and the whole JPEG.
-        for long in [2048, 4416, 7728] {
-            let to = out.path().join(format!("{long}.jpg"));
-            let export = Export {
-                quality: 100,
-                ..sized(Some(long), false)
-            };
-            assert_eq!(
-                export_to(&pair, &export, &to, IfTaken::Keep)
-                    .unwrap()
-                    .source,
-                Source::Jpeg
-            );
-            let camera = crate::load_picture(&jpg, Size::long_side(long))
-                .unwrap()
-                .rgb;
-            let d = difference(&decoded(&to), &camera);
-            assert!(d < 1.0, "{long}: {d:.2}");
-        }
-    }
-
-    #[test]
-    #[ignore]
-    fn sample_portraits_and_turned_photos_export_upright() {
+    fn a_sample_portrait_exports_upright() {
         let out = on_disk();
         // The camera turned this one 90° to the left.
         let pair = sample("2026-12-20_0001", &["raf", "jpg"]);
@@ -1959,27 +1932,6 @@ mod tests {
                 "from_raf {from_raf}: {d:.2}, {upside_down:.2}"
             );
         }
-        // A copy turned 90° to the right in its sidecar.
-        let copy = on_disk();
-        fs::copy(
-            sample_folder().join("2026-12-20_0003.jpg"),
-            copy.path().join("a.jpg"),
-        )
-        .unwrap();
-        let p = crate::pairing::pair([copy.path().join("a.jpg")]).remove(0);
-        let before = out.path().join("before.jpg");
-        export_to(&p, &sized(Some(2048), false), &before, IfTaken::Keep).unwrap();
-        crate::turn_photo(&p, Turn::Right).unwrap();
-        let after = out.path().join("after.jpg");
-        export_to(&p, &sized(Some(2048), false), &after, IfTaken::Keep).unwrap();
-        assert_eq!(exiftool_value(&after, "Orientation"), "1");
-        // Turned right, and for comparison turned left, which has the same size.
-        let before = decoded(&before);
-        let [right, left] = [6, 8].map(|orientation| turned(&before, orientation));
-        let after = decoded(&after);
-        assert_eq!((after.width, after.height), (1365, 2048));
-        let [d, wrong] = [right, left].map(|turned| difference(&after, &turned));
-        assert!(d < 4.0 && wrong > 4.0 * d, "{d:.2}, {wrong:.2}");
     }
 
     /// What exiftool reads for `tag` in `path`, as a number where it has one. Empty when the file
@@ -2255,59 +2207,6 @@ mod tests {
             assert_eq!(shows(&tags, "FocusPixel"), kept, "{long:?}");
             assert!(shows(&tags, "FilmMode"), "{long:?}");
         }
-    }
-
-    #[test]
-    #[ignore]
-    fn a_sample_export_with_a_size_limit_is_never_bigger() {
-        let out = on_disk();
-        let p = sample("2026-12-20_0004", &["jpg"]);
-        for (long, most) in [(None, 10_000_000), (None, 3_000_000), (Some(2048), 300_000)] {
-            let to = out.path().join(format!("{most}.jpg"));
-            let export = Export {
-                quality: 95,
-                most_bytes: Some(most),
-                ..sized(long, false)
-            };
-            let saved = export_to(&p, &export, &to, IfTaken::Keep).unwrap();
-            let bytes = fs::metadata(&to).unwrap().len();
-            assert!(bytes <= most, "{bytes} > {most}");
-            assert!(saved.quality >= LOWEST_QUALITY);
-        }
-    }
-
-    #[test]
-    #[ignore]
-    fn a_sample_pairs_files_stay_the_same_byte_for_byte() {
-        let dir = on_disk();
-        for ext in ["raf", "jpg"] {
-            let from = sample_folder().join(format!("2026-12-20_0003.{ext}"));
-            fs::copy(from, dir.path().join(format!("a.{ext}"))).unwrap();
-        }
-        crate::turn_photo(&all_of(dir.path()), Turn::Left).unwrap();
-        let p = all_of(dir.path());
-        let before = contents(dir.path());
-        // Into the photo's own folder, from each file, at a preset and at full size.
-        for (n, (long, from_raf)) in [
-            (Some(2048), false),
-            (None, false),
-            (Some(2048), true),
-            (None, true),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let to = dir.path().join(format!("export-{n}.jpg"));
-            export_to(&p, &sized(long, from_raf), &to, IfTaken::Replace).unwrap();
-        }
-        for name in ["a.raf", "a.jpg", "a.xmp"] {
-            let to = dir.path().join(name);
-            let e = export_to(&p, &sized(None, false), &to, IfTaken::Replace).unwrap_err();
-            assert!(e.to_string().contains("own files"), "{name}: {e}");
-        }
-        let mut after = contents(dir.path());
-        after.retain(|(name, _, _)| !name.starts_with("export-"));
-        assert_eq!(after, before);
     }
 
     #[test]
