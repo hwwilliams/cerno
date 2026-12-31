@@ -210,11 +210,6 @@ impl Details {
         loaded.is_some_and(|loaded| loaded.generation == self.generations.of(key))
     }
 
-    /// Whether that's so for every photo `want_all` was given last.
-    pub fn are_all_done(&self) -> bool {
-        self.rest.iter().all(|(key, _)| self.is_done(key))
-    }
-
     /// A number that goes up when what `get` gives may have changed.
     pub fn version(&self) -> u64 {
         self.version
@@ -309,14 +304,12 @@ mod tests {
         assert!(details.get(key(c)).is_some());
         assert_eq!(details.get(key(a)), None);
         crate::waits::until_true("the rest", || {
-            assert!(!details.are_all_done());
             details.want(near);
             finish(&mut details);
             photos.iter().all(|p| details.is_done(key(p)))
         });
         // One that can't be read isn't waited for.
         assert_eq!(details.get(key(d)), None);
-        assert!(details.are_all_done());
         details.want(near);
         assert!(details.loading.is_none(), "a photo was read twice");
         // Another folder's photos take the place of these.

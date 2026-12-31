@@ -137,16 +137,12 @@ mod tests {
                 bursts: Bursts::default(),
             };
             for (photo, number) in photos {
-                shoot.add(photo);
+                let path = shoot.path(photo);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, b"").unwrap();
                 shoot.numbers.insert((*photo).to_owned(), *number);
             }
             shoot
-        }
-
-        fn add(&self, photo: &str) {
-            let path = self.path(photo);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, b"").unwrap();
         }
 
         fn path(&self, photo: &str) -> PathBuf {
