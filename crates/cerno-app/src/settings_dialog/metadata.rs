@@ -66,10 +66,6 @@ impl Open {
             typed_field(ui, &mut self.typed, ids, text, hint, width);
             ui.add_space(4.0);
         }
-        ui.add_space(8.0);
-        ui.weak(
-            "The camera files and sidecars are never changed. These apply only to exported copies.",
-        );
     }
 }
 

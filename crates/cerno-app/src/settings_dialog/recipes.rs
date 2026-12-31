@@ -91,11 +91,7 @@ impl Open {
             ui.disable();
         }
         ui.label(look::bold_text("Film recipes"));
-        ui.weak(
-            "The camera saves a recipe's settings in each photo, but not its name. A photo whose \
-             settings match a recipe here can show that name in the overlay. Viewing has the \
-             switch for it.",
-        );
+        ui.weak("Viewing has the switch that shows a matching recipe's name in the overlay.");
         ui.add_space(8.0);
         self.recipe_list(ui);
 

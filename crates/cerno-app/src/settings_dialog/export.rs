@@ -79,11 +79,7 @@ impl Open {
         let edited = self.edited();
         let mut clicked = None;
         ui.label(look::bold_text("Size presets"));
-        ui.weak(
-            "Long side sets the resolution: how many pixels the photo has. Quality sets the JPEG \
-             compression: how much detail is thrown away to make the file smaller. Max MB lowers \
-             the quality until the file fits.",
-        );
+        ui.weak("Max MB lowers the quality until the file fits.");
         ui.add_space(8.0);
         self.preset_rows(ui, &edited.presets);
 
