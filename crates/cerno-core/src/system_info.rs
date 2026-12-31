@@ -1,7 +1,6 @@
 //! What a bug report needs to know about Cerno and the system it runs on (D-162). The same text
 //! starts each crash report and each log file, and Settings › About copies it. It never holds a
-//! folder or file name, a user or host name, or a setting other than the language and the cache's
-//! limit.
+//! folder or file name, a user or host name, or a setting other than the cache's limit.
 
 use std::ffi::OsString;
 use std::fs;
@@ -36,8 +35,6 @@ pub struct Details {
     pub desktop: Option<Desktop>,
     /// What the window draws with. None before it opens.
     pub window: Option<Window>,
-    /// The language of Cerno's text (D-133).
-    pub language: &'static str,
     /// The cache's size and limit. None when Cerno runs without a cache.
     pub cache: Option<CacheUse>,
 }
@@ -199,7 +196,6 @@ impl Details {
             memory: memory(),
             desktop: (!macos).then(|| desktop_from(&var)),
             window: None,
-            language: LANGUAGE,
             cache: limit.map(|limit| CacheUse { size: None, limit }),
         }
     }
@@ -232,7 +228,6 @@ impl Details {
         }
         lines.push(self.graphics_line());
         lines.push(self.screens_line());
-        lines.push(format!("Language: {}", self.language));
         lines.push(match self.cache {
             Some(CacheUse {
                 size: Some(size),
@@ -359,9 +354,6 @@ fn percent(scale: f64) -> String {
     }
 }
 
-/// The language of Cerno's text (D-133). It has only English for now (#114).
-const LANGUAGE: &str = "English";
-
 /// The system's memory in bytes.
 fn memory() -> Option<u64> {
     #[cfg(target_os = "macos")]
@@ -453,7 +445,6 @@ mod tests {
                 }),
                 screens: vec![1.0, 1.5],
             }),
-            language: "English",
             cache: Some(CacheUse {
                 size: Some(123_400_000),
                 limit: 1_000_000_000,
@@ -475,7 +466,6 @@ mod tests {
                  Desktop: GNOME, session Wayland\n\
                  Graphics: NVIDIA GeForce RTX 4070, driver NVIDIA 565.77, Vulkan\n\
                  Screens: 2, at 100% and 150%\n\
-                 Language: English\n\
                  Cache: 123 MB of 1000 MB"
             )
         );
