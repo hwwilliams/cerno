@@ -140,13 +140,8 @@ pub struct Outcome {
     skipped: usize,
     /// Those saved without a block of metadata Cerno couldn't read (D-137).
     left_out: usize,
-    /// Those saved whole, since Cerno doesn't apply a tilted crop (D-184).
-    tilted: usize,
-    /// Those saved whole, since Cerno couldn't read their crops.
-    unreadable_crop: usize,
-    /// Those that could be missing a saved turn, because the sidecar's turn can't be read or (with crops
-    /// and borders both off) the sidecar can't be opened.
-    missing_turn: usize,
+    /// Those saved whole, since Cerno doesn't apply a tilted (D-184) or damaged crop.
+    uncropped: usize,
     /// Each photo that wasn't exported, and why.
     failed: Vec<(String, io::Error)>,
     /// Every folder that got a file.
@@ -393,9 +388,7 @@ fn carry_out(
             Ok(Done::Exported(exported)) => {
                 outcome.exported += 1;
                 outcome.left_out += usize::from(exported.left_out);
-                outcome.tilted += usize::from(exported.tilted);
-                outcome.unreadable_crop += usize::from(exported.unreadable_crop);
-                outcome.missing_turn += usize::from(exported.missing_turn);
+                outcome.uncropped += usize::from(exported.uncropped);
                 outcome.folders.insert(job.named.folder.clone());
             }
             Ok(Done::Skipped) => outcome.skipped += 1,
@@ -513,30 +506,11 @@ impl Outcome {
                 "{n} were saved without metadata that Cerno couldn't read."
             )),
         }
-        match self.tilted {
+        match self.uncropped {
             0 => {}
-            1 => {
-                parts.push("1 was saved whole, since Cerno can't apply its tilted crop.".to_owned())
-            }
+            1 => parts.push("1 was saved whole, since Cerno can't apply its crop.".to_owned()),
             n => parts.push(format!(
-                "{n} were saved whole, since Cerno can't apply their tilted crops."
-            )),
-        }
-        match self.unreadable_crop {
-            0 => {}
-            1 => parts.push("1 was saved whole, since Cerno couldn't read its crop.".to_owned()),
-            n => parts.push(format!(
-                "{n} were saved whole, since Cerno couldn't read their crops."
-            )),
-        }
-        match self.missing_turn {
-            0 => {}
-            1 => parts.push(
-                "1 could be missing a saved turn, since Cerno couldn't read its sidecar or turn."
-                    .to_owned(),
-            ),
-            n => parts.push(format!(
-                "{n} could be missing a saved turn, since Cerno couldn't read their sidecars or turns."
+                "{n} were saved whole, since Cerno can't apply their crops."
             )),
         }
         (!parts.is_empty()).then(|| parts.join(" "))
@@ -835,16 +809,14 @@ mod tests {
             };
         let outcome = carry_out(order, &Progress::default(), || (), export);
         let done = "Exported 1 photo to ./export. 1 was saved without metadata that Cerno \
-                    couldn't read. 1 was saved whole, since Cerno can't apply its tilted crop. \
-                    1 was saved whole, since Cerno couldn't read its crop. 1 could be missing a \
-                    saved turn, since Cerno couldn't read its sidecar or turn.";
+                    couldn't read. 1 was saved whole, since Cerno can't apply its crop.";
         assert_eq!(outcome.done().as_deref(), Some(done));
         let why = "Can't export 2 photos. The first is a: it won't read";
         assert_eq!(outcome.problems(), [why]);
     }
 
-    /// What an export says of a photo, with metadata left out, a tilted crop, an unreadable crop and a
-    /// missing turn, or with none.
+    /// What an export says of a photo, with metadata left out and a crop that isn't applied, or with
+    /// neither.
     fn exported(left_out: bool) -> Exported {
         Exported {
             width: 30,
@@ -853,9 +825,7 @@ mod tests {
             quality: 90,
             source: cerno_core::export::Source::Jpeg,
             left_out,
-            tilted: left_out,
-            unreadable_crop: left_out,
-            missing_turn: left_out,
+            uncropped: left_out,
         }
     }
 

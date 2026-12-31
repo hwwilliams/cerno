@@ -147,10 +147,10 @@ fn apply_crops_sets_the_sizes_and_cuts_the_files_until_its_turned_off() {
     harness.run();
     harness.key_press(egui::Key::E);
     assert!(is_on(&mut harness, "Export 1 photo"));
-    harness.get_by_label_contains(" 1 has a tilted crop, so it's exported whole.");
+    harness.get_by_label_contains(" 1 has a crop that Cerno can't apply, so it's exported whole.");
     harness.get_by_label("Export 1 photo").click();
     let whole = "Exported 1 photo to ./export. 1 was saved whole, since Cerno can't apply its \
-                 tilted crop.";
+                 crop.";
     waits::until(&mut harness, whole, |h| h.query_by_label(whole).is_some());
     assert_eq!(size("b_24-mp.jpg"), (48, 32));
 }
