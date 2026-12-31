@@ -484,6 +484,11 @@ mod tests {
     }
 
     #[test]
+    fn a_very_thin_photo_keeps_a_row() {
+        assert_eq!(fit(4000, 1, 100), (100, 1));
+    }
+
+    #[test]
     fn a_thumbnail_decodes_to_its_pixels() {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, [200, 0, 0]))]);
