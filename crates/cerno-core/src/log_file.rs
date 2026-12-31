@@ -958,12 +958,16 @@ pub(crate) mod tests {
     #[test]
     fn a_folder_that_cant_be_made_loses_the_line() {
         let tmp = tempfile::tempdir().unwrap();
-        let blocked = tmp.path().join("blocked");
-        fs::write(&blocked, "a file").unwrap();
-        let mut writer = writer(&blocked.join("logs"));
+        let folder = tmp.path().join("logs");
+        fs::write(&folder, "a file in the way").unwrap();
+        let mut writer = writer(&folder);
         writer.write(&at("2027-01-05 10:00", "lost"));
+        fs::remove_file(&folder).unwrap();
+        writer.write(&at("2027-01-06 10:00", "kept"));
         writer.save();
-        assert_eq!(fs::read_to_string(&blocked).unwrap(), "a file");
+        let text = fs::read_to_string(folder.join(file_name(day("2027-01-06")))).unwrap();
+        assert!(text.ends_with(" info  kept\n"), "{text}");
+        assert!(!text.contains("lost"), "{text}");
     }
 
     #[test]

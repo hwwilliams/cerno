@@ -770,6 +770,12 @@ mod tests {
             let why =
                 "Can't export 2 photos. The first is a: that's the name of a photo in the folder";
             assert_eq!(outcome.problems(), [why]);
+            // Not even the other photo's name, which its own export can't protect.
+            let mut taking = order(&mut scan, &shoot, &photos, folder, "{name}");
+            taking.if_exists = IfExists::Replace;
+            taking.jobs[1].named.stem = "a".into();
+            let outcome = run(taking);
+            assert_eq!(outcome.problems().len(), 1);
             // Skip leaves them too.
             let mut skip = order(&mut scan, &shoot, &photos, folder, "{name}");
             skip.if_exists = IfExists::Skip;
@@ -777,12 +783,6 @@ mod tests {
                 run(skip).done().as_deref(),
                 Some("Skipped 2 photos whose file names were taken.")
             );
-            // Not even the other photo's name, which its own export can't protect.
-            let mut taking = order(&mut scan, &shoot, &photos, folder, "{name}");
-            taking.if_exists = IfExists::Replace;
-            taking.jobs[1].named.stem = "a".into();
-            let outcome = run(taking);
-            assert_eq!(outcome.problems().len(), 1);
         }
         let after: Vec<Vec<u8>> = ["a.jpg", "b.jpg"]
             .map(|n| fs::read(shoot.join(n)).unwrap())
