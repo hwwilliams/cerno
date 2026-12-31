@@ -201,7 +201,7 @@ fn a_folder_with_no_name_shows_its_path() {
 
 #[test]
 fn the_burst_lines_stay_as_they_were_until_every_photo_is_read() {
-    let tmp = shoot(&["a.jpg", "b.jpg", "d.jpg"]);
+    let tmp = shoot(&["a.jpg", "b.jpg", "d.jpg", "x/e.jpg"]);
     let key = |name: &str| tmp.path().join(format!("{name}.jpg"));
     let mut app = App::new(
         &egui::Context::default(),
@@ -245,13 +245,26 @@ fn the_burst_lines_stay_as_they_were_until_every_photo_is_read() {
     app.rebuild_after = Duration::ZERO;
     waits::until_true("the new row", || {
         app.refresh();
-        app.rows.len() == 4
+        app.rows.len() == 5
     });
     assert_eq!(places(&mut app), before);
     read(&mut app, &[("c", 3)]);
     let after = [1, 2, 3, 4].map(|frame| format!("Burst {frame} of 4"));
     assert_eq!(places(&mut app), after);
-    // Another folder is picked, and its photos aren't in view yet.
-    app.picked_folder = true;
+    // One photo leaves while another is read again.
+    app.details.renew(&key("a"));
     assert!(!app.has_all_details());
+    fs::remove_file(key("d")).unwrap();
+    waits::until_true("the row to go", || {
+        app.refresh();
+        app.rows.len() == 4
+    });
+    assert_eq!(places(&mut app), after);
+    read(&mut app, &[("a", 1)]);
+    let left = ["Burst 1 of 3", "Burst 2 of 3", "Burst 3 of 3", ""];
+    assert_eq!(places(&mut app), left);
+    // A folder that's picked starts with no lines, and its photos aren't in view yet.
+    app.select_folder(tmp.path().join("x"));
+    assert!(!app.has_all_details());
+    assert_eq!(places(&mut app), [""; 4]);
 }
