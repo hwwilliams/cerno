@@ -49,7 +49,10 @@ fn photo(folder: &Path, name: &str) -> Photo {
 
 /// The crop in the sidecar of `a.jpg`, as its left, top, right and bottom edges.
 fn crop_of_a(folder: &Path) -> Option<[f64; 4]> {
-    match cerno_core::read_crop(&photo(folder, "a.jpg")).unwrap()? {
+    match cerno_core::read_sidecar(&photo(folder, "a.jpg"))
+        .unwrap()
+        .crop?
+    {
         SavedCrop::Straight(crop) => Some(crop.edges()),
         other => panic!("{other:?}"),
     }
