@@ -3217,13 +3217,21 @@ fn a_move_mark_shows_in_a_cell_with_no_room_for_its_text() {
     let mut with_target = cerno_core::Settings::default();
     with_target.targets[1].name = "Family".to_owned();
     with_target.targets[1].folder = "./picks".to_owned();
-    for settings in [cerno_core::Settings::default(), with_target] {
-        let has_key = !settings.targets[1].is_empty();
+    for has_key in [false, true] {
+        let config = tempfile::tempdir().unwrap();
+        let file = config.path().join("settings.toml");
+        let path = file.clone();
         let mut harness = open_with(tmp.path(), move |app| {
-            app.with_settings(None, settings, None)
+            app.with_settings(Some(path), cerno_core::Settings::default(), None)
         });
         let label = "0000  ·  JPG only  ·  marked to move to ./picks";
         wait_for_label(&mut harness, label);
+        if has_key {
+            // The file gets the target while Cerno runs. A save in Settings puts it to use.
+            with_target.save(&file).unwrap();
+            press(&mut harness, egui::Key::Comma);
+            save_settings(&mut harness);
+        }
         harness.key_press(egui::Key::G);
         harness.set_size(egui::vec2(310.0, 300.0));
         harness.run();
@@ -3748,19 +3756,24 @@ fn wait_for_split_photo_at_4_times_fit(harness: &mut Harness<'_, App>) {
 fn a_wheel_a_scroll_with_cmd_held_and_a_pinch_zoom_in_and_out_no_further_than_fit() {
     use egui::MouseWheelSource::{Trackpad, Unknown, Wheel};
     let wheel = |source, points| scroll(source, egui::vec2(0.0, points));
-    let with_cmd = |points| egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Point,
-        delta: egui::vec2(0.0, points),
-        phase: egui::TouchPhase::Move,
-        source: Trackpad,
-        modifiers: egui::Modifiers::COMMAND,
+    // egui zooms by e for each 200 points with Cmd held.
+    let with_cmd = |source| {
+        let event = |points| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, points),
+            phase: egui::TouchPhase::Move,
+            source,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        (vec![event(200.0 * 4f32.ln())], event(-1600.0))
     };
     for (events_in, event_out) in [
         // A Mac says that a wheel is a wheel, and Linux says nothing.
         (vec![wheel(Unknown, 400.0)], wheel(Unknown, -1600.0)),
         (vec![wheel(Wheel, 400.0)], wheel(Wheel, -1600.0)),
-        // egui zooms by e for each 200 points.
-        (vec![with_cmd(200.0 * 4f32.ln())], with_cmd(-1600.0)),
+        with_cmd(Unknown),
+        with_cmd(Wheel),
+        with_cmd(Trackpad),
         // A trackpad sends a pinch as many small steps, here 4 times in all.
         (
             vec![egui::Event::Zoom(2f32.sqrt()); 4],
@@ -3823,6 +3836,7 @@ fn full_view_shows_how_far_its_zoomed_with_z_the_wheel_and_a_pinch() {
     harness.get_by_label("Open folder");
     assert_eq!(zoom_level(&harness), None);
     press(&mut harness, egui::Key::Enter);
+    harness.get_by_label("Exit full view");
     assert_eq!(zoom_level(&harness), None);
 }
 
@@ -5048,9 +5062,11 @@ fn square_shows(harness: &Harness<'_, App>) -> bool {
 #[test]
 fn f_and_i_each_hide_only_their_own_part() {
     let (_tmp, mut harness) = open_two_focused(|app| app);
-    for view in ["strip", "full view"] {
-        if view == "full view" {
-            enter_full_view(&mut harness);
+    for view in ["strip", "grid", "full view"] {
+        match view {
+            "grid" => press(&mut harness, egui::Key::G),
+            "full view" => enter_full_view(&mut harness),
+            _ => {}
         }
         wait_for_label(&mut harness, "Picture of a");
         wait_for_label(&mut harness, FOCUS);
@@ -5290,6 +5306,10 @@ fn zoom_keys_pressed_in_one_frame_act_in_order() {
     press(&mut harness, egui::Key::Escape);
     press_all(&mut harness, &[z, SHIFT_Z]);
     assert!(focus_at(&harness, egui::pos2(500.0, 350.0)));
+    // Out of full view and back in, the photo is at fit, so Esc leaves.
+    let enter = (egui::Key::Enter, egui::Modifiers::NONE);
+    press_all(&mut harness, &[enter, enter, esc]);
+    harness.get_by_label("Open folder");
 }
 
 #[test]
@@ -5609,7 +5629,10 @@ fn a_save_of_the_setting_puts_an_edited_copy_in_its_burst_and_takes_it_out() {
     let mut harness = open_with(tmp.path(), move |app| {
         app.with_settings(Some(file), cerno_core::Settings::default(), None)
     });
-    for (n, place) in ["", "  ·  Burst 3 of 4", ""].into_iter().enumerate() {
+    for (n, (frames, place)) in [(3, ""), (4, "  ·  Burst 3 of 4"), (3, "")]
+        .into_iter()
+        .enumerate()
+    {
         if n > 0 {
             press(&mut harness, egui::Key::Comma);
             harness.get_by_label("Viewing").click();
@@ -5622,7 +5645,10 @@ fn a_save_of_the_setting_puts_an_edited_copy_in_its_burst_and_takes_it_out() {
             harness.run();
             save_settings(&mut harness);
         }
-        wait_for_label(&mut harness, &format!("p1-edit  ·  JPG only{place}"));
+        // The bursts are found again once the last frame says how many it's one of.
+        let last = format!("p2  ·  JPG only  ·  Burst {frames} of {frames}");
+        wait_for_label(&mut harness, &last);
+        harness.get_by_label(&format!("p1-edit  ·  JPG only{place}"));
     }
 }
 
