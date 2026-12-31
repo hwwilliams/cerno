@@ -1700,33 +1700,6 @@ fn in_the_smallest_window_the_place_shows_with_nine_move_targets() {
 }
 
 #[test]
-fn the_filters_name_gives_way_to_the_place_in_the_smallest_window() {
-    let tmp = numbered(3000);
-    let picked = cerno_core::Mark::Move("./a".into());
-    mark(&tmp.path().join("p0000.jpg"), picked);
-    let mut settings = with_targets(&["./a"]);
-    settings.targets[0].name = "The best ones of the whole trip".into();
-    let mut harness = open_to_mark(tmp.path(), settings);
-    let [width, height] = cerno_app::app::MIN_SIZE;
-    harness.set_size(egui::vec2(width, height));
-    harness.run();
-    pick_filter(
-        &mut harness,
-        "Show 1 The best ones of the whole trip, 1 photo",
-    );
-    harness
-        .get_by_label_contains("p0000  ·")
-        .click_modifiers(egui::Modifiers::COMMAND);
-    harness.run();
-    harness.get_by_label("1 selected");
-    assert_eq!(place(&harness).as_deref(), Some("1 of 1"));
-    let name = status_texts(&harness)
-        .into_iter()
-        .find(|(text, _)| text.starts_with("Show: "));
-    assert!(name.unwrap().1.left() >= 0.0);
-}
-
-#[test]
 fn the_status_bar_counts_the_photos_selected_and_the_keys_stay_put_while_selecting() {
     let tmp = four_with_marks();
     let mut settings = with_targets(&["./picks", "./family", "./prints"]);
@@ -2379,7 +2352,7 @@ fn cells(harness: &Harness<'_, App>) -> Vec<String> {
 }
 
 #[test]
-fn a_filter_shows_its_photos_and_the_bars_name_it() {
+fn a_filter_shows_its_photos_and_the_top_bar_names_it() {
     for grid in [false, true] {
         let tmp = five_with_marks();
         let mut settings = with_targets(&["./picks", "~/family"]);
@@ -2391,8 +2364,7 @@ fn a_filter_shows_its_photos_and_the_bars_name_it() {
         assert!(harness.query_by_label_contains("Show: ").is_none());
         pick_filter(&mut harness, "Show Delete, 2 photos");
         assert_eq!(cells(&harness), ["p0001", "p0003"]);
-        // In the top bar and the status bar.
-        assert_eq!(harness.get_all_by_label("Show: Delete").count(), 2);
+        harness.get_by_label("Show: Delete");
         harness.get_by_label("(2 photos)");
         // Keys and full view go only through these.
         assert_eq!(pictured(&harness), "p0001");
@@ -2409,7 +2381,7 @@ fn a_filter_shows_its_photos_and_the_bars_name_it() {
         harness.get_by_label("Show Delete, 1 photo");
         pick_filter(&mut harness, "Show 1 Target 1, 2 photos");
         assert_eq!(cells(&harness), ["p0001", "p0002"]);
-        assert_eq!(harness.get_all_by_label("Show: 1 Target 1").count(), 2);
+        harness.get_by_label("Show: 1 Target 1");
         pick_filter(&mut harness, "Show Unmarked, 2 photos");
         assert_eq!(cells(&harness), ["p0000", "p0004"]);
         // None of them has this mark. The filters stay where they were.
@@ -2506,14 +2478,8 @@ fn a_long_target_name_leaves_the_count_and_the_status_in_view() {
     pick_filter(&mut harness, &format!("Show {name}, 1 photo"));
     harness.set_size(egui::vec2(700.0, 500.0));
     harness.run();
-    let named: Vec<_> = harness
-        .get_all_by_label_contains("Show: 1 The best")
-        .map(|text| text.rect())
-        .collect();
-    assert_eq!(named.len(), 2);
-    for rect in named {
-        assert!(rect.right() < 700.0 && rect.width() <= 200.0, "{rect:?}");
-    }
+    let named = harness.get_by_label_contains("Show: 1 The best").rect();
+    assert!(named.right() < 700.0 && named.width() <= 200.0, "{named:?}");
     let height = 500.0;
     for (width, keys) in [(1200.0, 3), (700.0, 3), (400.0, 1), (330.0, 1)] {
         harness.set_size(egui::vec2(width, height));
@@ -2522,15 +2488,10 @@ fn a_long_target_name_leaves_the_count_and_the_status_in_view() {
         let count = if width > 1000.0 { "(1 photo)" } else { "(1)" };
         let count = harness.get_by_label(count).rect();
         assert!(count.right() < width, "{count:?}");
-        // In the status bar, the name gives way to the counts and the mark keys.
-        let shown = harness.get_all_by_label_contains("Show: 1 The best");
-        let name = (shown.map(|text| text.rect())).find(|rect| rect.top() > height / 2.0);
         let counts = harness.get_by_label("1 to move").rect();
         let shown = mark_keys(&harness);
         assert_eq!(shown.len(), keys, "at {width}");
-        let name = name.unwrap();
-        assert!(name.left() >= 0.0, "at {width}: {name:?}");
-        assert!(name.right() <= counts.left(), "at {width}: {name:?}");
+        assert!(counts.left() >= 0.0, "at {width}: {counts:?}");
         assert!(counts.right() <= shown[0].rect.left(), "at {width}");
         assert!(shown[keys - 1].rect.right() <= width, "at {width}");
     }
