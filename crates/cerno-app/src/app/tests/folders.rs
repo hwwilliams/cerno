@@ -212,17 +212,20 @@ fn the_burst_lines_stay_as_they_were_until_every_photo_is_read() {
     app.picked_folder = false;
     assert!(!app.has_all_details());
     settle(&mut app);
-    let read = |app: &mut App, numbers: &[(&str, u32)]| {
+    // A photo that's read again loses the number it was given here, so each one gets its own again.
+    let read = |app: &mut App| {
         waits::until_true("the details", || {
             app.details.poll();
             app.details.want([]);
             app.has_all_details()
         });
-        for &(name, number) in numbers {
-            app.details.loaded_mut(&key(name)).frame = Some(cerno_core::Frame {
-                number,
-                image_count: None,
-            });
+        for (name, number) in ["a", "b", "c", "d"].into_iter().zip(1..) {
+            if app.rows.iter().any(|row| row.key == key(name)) {
+                app.details.loaded_mut(&key(name)).frame = Some(cerno_core::Frame {
+                    number,
+                    image_count: None,
+                });
+            }
         }
     };
     let places = |app: &mut App| {
@@ -231,7 +234,7 @@ fn the_burst_lines_stay_as_they_were_until_every_photo_is_read() {
         ["a", "b", "c", "d"].map(|name| place(name).unwrap_or_default())
     };
     assert_eq!(places(&mut app), [""; 4]);
-    read(&mut app, &[("a", 1), ("b", 2), ("d", 4)]);
+    read(&mut app);
     let before = ["Burst 1 of 3", "Burst 2 of 3", "", "Burst 3 of 3"];
     assert_eq!(places(&mut app), before);
     // The scan has found another frame, and the list doesn't have it yet.
@@ -243,14 +246,16 @@ fn the_burst_lines_stay_as_they_were_until_every_photo_is_read() {
     });
     app.bursts_found = None;
     assert_eq!(places(&mut app), before);
-    // The list has it, and its number hasn't been read.
+    // The list has it, and its number hasn't been read. Another photo is read again with it, as happens
+    // when macOS reports the files made just before the scan.
+    app.changed.insert(key("b"));
     app.rebuild_after = Duration::ZERO;
     waits::until_true("the new row", || {
         app.refresh();
         app.rows.len() == 5
     });
     assert_eq!(places(&mut app), before);
-    read(&mut app, &[("c", 3)]);
+    read(&mut app);
     let after = [1, 2, 3, 4].map(|frame| format!("Burst {frame} of 4"));
     assert_eq!(places(&mut app), after);
     // One photo leaves while another is read again.
@@ -262,7 +267,7 @@ fn the_burst_lines_stay_as_they_were_until_every_photo_is_read() {
         app.rows.len() == 4
     });
     assert_eq!(places(&mut app), after);
-    read(&mut app, &[("a", 1)]);
+    read(&mut app);
     let left = ["Burst 1 of 3", "Burst 2 of 3", "Burst 3 of 3", ""];
     assert_eq!(places(&mut app), left);
     // A folder that's picked starts with no lines, and its photos aren't in view yet.
