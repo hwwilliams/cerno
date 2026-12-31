@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn with_no_home_folder_show_logs_still_works() {
-        let mut harness = with_logs(dialog(None, None, "/none".into()));
+        let mut harness = with_logs(dialog(None, None));
         assert!(!is_off(&harness, SHOW_LOGS));
         click(&mut harness, SHOW_LOGS);
         assert!(harness.state().logs_asked);
@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn with_no_home_folder_check_now_still_works() {
-        let mut dialog = dialog(None, None, "/none".into());
+        let mut dialog = dialog(None, None);
         dialog.section = Section::About;
         let mut harness = shown(dialog);
         assert!(is_off(&harness, SWITCH));

@@ -450,7 +450,6 @@ The [kill tests](test-plan.md#kill-tests) stop Cerno partway through these steps
 
 - A save that has started always runs to its end, and the dialog can't close before that.
 - A value that changed in the file meanwhile stays, unless the dialog changed it too.
-- The settings are saved partway through a move of the cache. A folder that can't be used is never saved, and the old cache stays when the settings can't be saved.
 
 ### Cache
 
@@ -471,11 +470,10 @@ The [kill tests](test-plan.md#kill-tests) stop Cerno partway through these steps
 | Failed | It's used soon after | Failed, without a try |
 | Failed | It's used later, or from Settings | Open, or failed |
 | Open | The database turns out to be damaged | Open, made again and empty, or not opened |
-| Open | It moves to another folder | Open there and empty, or unchanged when the new folder can't be used |
 
 - A cache that can't be used never keeps a photo from showing.
 - Two Cernos that share a cache take turns to open, remove or replace its files.
-- `LastPhotos` in `crates/cerno-app/src/last_photos.rs` clears its photos again after the cache is emptied or moved, because one viewed meanwhile may have been written in between.
+- `LastPhotos` in `crates/cerno-app/src/last_photos.rs` clears its photos again after the cache is emptied, because one viewed meanwhile may have been written in between.
 
 ### Copy image
 
@@ -607,8 +605,8 @@ Closing works in this order, so that nothing is left half done:
 2. Applying marks stops after the photo it's at.
 3. A download stops, and an update being put in place is finished.
 4. An export is told to stop, and it finishes the photo it's at.
-5. A save in Settings and emptying the cache are finished.
-6. Every sidecar write is finished.
+5. Emptying the cache is finished.
+6. Every sidecar write is finished, and then a save in Settings.
 
 A signal that asks Cerno to quit closes the window (`a_signal_to_quit_closes_the_window`), in the same order. No folder opens in a new Cerno then. When that takes longer than 30 seconds, Cerno ends where it is (D-157).
 
