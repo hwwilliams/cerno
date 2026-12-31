@@ -122,8 +122,8 @@ pub(crate) fn put(path: &Path, bytes: &[u8]) {
     }
 }
 
-/// Every file under `folder`, hidden ones too, by its full path, and what it holds. Links are left out,
-/// so each file counts once.
+/// Every file under `folder`, hidden ones too, by its full path, and what it holds. For a link, that's
+/// the path it leads to.
 pub(crate) fn files(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
     for entry in fs::read_dir(folder).into_iter().flatten() {
@@ -132,7 +132,10 @@ pub(crate) fn files(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         let kind = entry.file_type().unwrap();
         if kind.is_dir() {
             found.extend(files(&path));
-        } else if kind.is_file() {
+        } else if kind.is_symlink() {
+            let to = fs::read_link(&path).unwrap();
+            found.insert(path, to.into_os_string().into_encoded_bytes());
+        } else {
             found.insert(path.clone(), fs::read(&path).unwrap());
         }
     }
