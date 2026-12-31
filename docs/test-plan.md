@@ -138,7 +138,7 @@ Every picture has to come out the same on each run and on each computer:
 - The window is 800 × 520 at a scale of 1. This keeps each picture at 130 KB or less, which matters because the pictures stay in git.
 - A test takes its picture once every thumbnail and the current photo show, and the marks and shot details are read. A dialog also has to stay in one place for 20 frames, because it moves while its content changes. So no picture depends on how fast the computer is.
 
-The saved pictures come from the desktop, which draws on an NVIDIA card. GitHub's Linux runner draws in software through Mesa, and the Mac draws through Metal. The tests compare all three with the same pictures, and allow the same difference on each (D-169).
+Some of the saved pictures come from a computer that draws on an NVIDIA card, and the others from one that draws in software through Mesa, as GitHub's Linux runner does. The Mac draws through Metal. The tests compare all three with the same pictures, and allow the same difference on each (D-169).
 
 When a test fails, it leaves `<name>.new.png` and `<name>.diff.png` beside the saved picture, and git ignores both. On GitHub, the Checks and Mac workflows then keep the folder for seven days. It's on the run's page as `pictures-linux-<attempt>` or `pictures-macos-<attempt>`.
 

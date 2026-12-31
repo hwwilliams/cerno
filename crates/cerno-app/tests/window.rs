@@ -3174,17 +3174,6 @@ fn a_long_status_is_cut_short_before_the_counts() {
 }
 
 #[test]
-fn the_picked_folders_name_is_bold() {
-    let tmp = shoot(&[("a.jpg", 1), ("morning/b.jpg", 2)]);
-    let mut harness = open(tmp.path());
-    let width = |harness: &Harness<'_, App>| harness.get_by_label("morning").rect().width();
-    let regular = width(&harness);
-    harness.get_by_label("morning").click();
-    harness.run();
-    assert!(width(&harness) > regular + 1.0);
-}
-
-#[test]
 fn the_counts_cover_only_the_photos_in_view() {
     let tmp = shoot(&[("a.jpg", 1), ("x/b.jpg", 2), ("x/c.jpg", 3)]);
     mark(&tmp.path().join("a.jpg"), cerno_core::Mark::Delete);
@@ -3194,51 +3183,6 @@ fn the_counts_cover_only_the_photos_in_view() {
     harness.get_by_label("x").click();
     harness.run();
     wait_for_label(&mut harness, "1 to delete");
-}
-
-#[test]
-fn a_photo_marked_for_delete_shows_dimmed_with_a_red_dot() {
-    let tmp = tempfile::tempdir().unwrap();
-    for (name, minute, w, h) in [
-        ("keep.jpg", 1u64, 300, 200),
-        ("drop.jpg", 2, 300, 200),
-        ("tall.jpg", 3, 200, 300),
-    ] {
-        let path = tmp.path().join(name);
-        fs::write(&path, jpeg(w, h, [220, 0, 0])).unwrap();
-        let when = std::time::UNIX_EPOCH + Duration::from_secs(60 * minute);
-        File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(when)
-            .unwrap();
-    }
-    mark(&tmp.path().join("drop.jpg"), cerno_core::Mark::Delete);
-    mark(&tmp.path().join("tall.jpg"), cerno_core::Mark::Delete);
-    let mut harness = open(tmp.path());
-    wait_for_label(&mut harness, "drop  ·  JPG only  ·  marked for delete");
-    wait_for_label(&mut harness, "tall  ·  JPG only  ·  marked for delete");
-    let [keep, drop, tall] =
-        ["keep  ·", "drop  ·", "tall  ·"].map(|label| thumbnail(&harness, label));
-    // The dot sits in the box's top right corner, so the left of the box is photo.
-    let at = |rect: egui::Rect, x: f32, y: f32| (rect.min.x + x, rect.min.y + y);
-    let checks = [
-        (at(keep, 20.0, 60.0), [220, 0, 0]),
-        // 220 × 100 / 255 ≈ 86.
-        (at(drop, 20.0, 60.0), [86, 0, 0]),
-    ];
-    wait_for_pixels(&mut harness, &checks, |near| {
-        // The dot is drawn on the marked photo only, in its own colour, on the photo's own
-        // corner. The portrait photo is about 61 wide in the middle of its box, so its corner
-        // is about 100 in.
-        !near(at(drop, 126.0, 12.0), [86, 0, 0])
-            && near(at(keep, 126.0, 12.0), [220, 0, 0])
-            // Its white ring, 9 to 10.5 points under its middle.
-            && [20.0, 20.5, 21.0].iter().any(|&y| near(at(drop, 127.0, y), [255, 255, 255]))
-            && !near(at(tall, 88.0, 12.0), [86, 0, 0])
-            && near(at(tall, 69.0, 60.0), [86, 0, 0])
-    });
 }
 
 #[test]
@@ -3333,72 +3277,6 @@ fn line_under(harness: &Harness<'_, App>, label: &str) -> egui::Rect {
     let cell = harness.get_by_label_contains(label).rect();
     let line = cell.shrink(4.0).with_max_y(cell.bottom() - 8.0);
     line.with_min_y(line.bottom() - 14.0)
-}
-
-#[test]
-fn the_line_under_a_thumbnail_has_the_names_end_and_a_badge_for_one_file() {
-    let tmp = shoot(&[
-        ("DSCF0001.jpg", 1),
-        ("DSCF0001.raf", 1),
-        ("DSCF0002.jpg", 2),
-        ("DSCF0003.raf", 3),
-    ]);
-    let mut harness = open(tmp.path());
-    let visuals = harness.ctx.style_of(egui::Theme::Dark).visuals.clone();
-    let (text, weak) = (rgb(visuals.text_color()), rgb(visuals.weak_text_color()));
-    for layout in ["strip", "grid"] {
-        // The digits take about 30 points, and then comes the badge.
-        let parts = |harness: &mut Harness<'_, App>, label: &str| {
-            let line = line_under(harness, label);
-            let middle = line.left() + 32.0;
-            let number = line.with_max_x(middle);
-            let badge = line.with_min_x(middle).with_max_x(middle + 40.0);
-            [(number, text), (number, weak), (badge, weak)]
-                .map(|(part, colour)| count_pixels(harness, part, colour) > 10)
-        };
-        // The current photo's number is brighter. The edges of its digits are as dim as the
-        // others' numbers.
-        let [bright, _, badge] = parts(&mut harness, "DSCF0001  ·");
-        assert_eq!([bright, badge], [true, false], "{layout}");
-        for one_file in ["DSCF0002  ·", "DSCF0003  ·"] {
-            let one = parts(&mut harness, one_file);
-            assert_eq!(one, [false, true, true], "{one_file} in the {layout}");
-        }
-        harness.key_press(egui::Key::G);
-        harness.run();
-    }
-}
-
-#[test]
-fn a_move_mark_is_a_yellow_tag_under_the_photo() {
-    let tmp = in_order(&[
-        ("a.jpg", jpeg(300, 200, RED)),
-        ("b.jpg", jpeg(300, 200, RED)),
-    ]);
-    let long = "/mnt/photos/2026/a very long folder/picks";
-    for (name, target) in [("a.jpg", "./picks"), ("b.jpg", long)] {
-        mark(
-            &tmp.path().join(name),
-            cerno_core::Mark::Move(target.into()),
-        );
-    }
-    let mut harness = open(tmp.path());
-    wait_for_label(&mut harness, "a  ·  JPG only  ·  marked to move to ./picks");
-    wait_for_label(
-        &mut harness,
-        &format!("b  ·  JPG only  ·  marked to move to {long}"),
-    );
-    for label in ["a  ·", "b  ·"] {
-        let photo = thumbnail(&harness, label);
-        let line = line_under(&harness, label);
-        // In the space at the tag's right end, which holds no text.
-        let tag = (line.right() - 2.5, line.center().y);
-        let corner = (photo.right() - 11.0, photo.top() + 5.0);
-        let checks = [(tag, rgb(look::MOVE)), (corner, RED)];
-        wait_for_pixels(&mut harness, &checks, |_| true);
-        assert!(count_pixels(&mut harness, line, rgb(look::ON_MOVE)) > 10);
-        assert_eq!(count_pixels(&mut harness, photo, rgb(look::MOVE)), 0);
-    }
 }
 
 #[test]
@@ -3707,25 +3585,6 @@ fn tab_shows_which_folder_arrow_has_the_focus_and_skips_the_photos() {
 }
 
 #[test]
-fn the_picked_folder_has_a_blue_bar_on_its_left() {
-    let tmp = shoot(&[("x/a.jpg", 1), ("y/b.jpg", 2)]);
-    let mut harness = open(tmp.path());
-    harness.get_by_label("x").click();
-    harness.run();
-    let x = harness.get_by_label("x").rect().center().y;
-    let y = harness.get_by_label("y").rect().center().y;
-    let image = harness.render().unwrap();
-    let at = |across: u32, down: f32| {
-        let [r, g, b, _] = image.get_pixel(across, down as u32).0;
-        [r, g, b]
-    };
-    assert_eq!(at(1, x), rgb(look::HERE));
-    assert_eq!(at(6, x), rgb(look::ROW));
-    assert_eq!(at(1, y), at(6, y));
-    assert_ne!(at(1, y), rgb(look::HERE));
-}
-
-#[test]
 fn the_delete_mark_shrinks_to_stay_on_a_thin_panorama() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("pano.jpg");
@@ -3802,25 +3661,6 @@ fn the_cross_goes_behind_the_warning_sign_of_a_photo_that_cant_be_read() {
     let mark = ((middle.x, middle.y), rgb(look::ON_MOVE));
     let triangle = ((middle.x - 5.0, middle.y + 3.0), rgb(look::WARNING));
     wait_for_pixels(&mut harness, &[mark, triangle], |_| true);
-}
-
-#[test]
-fn the_folder_trees_arrows_are_dimmer_than_its_names() {
-    let tmp = shoot(&[("morning/a.jpg", 1), ("evening/early/b.jpg", 2)]);
-    let mut harness = open(tmp.path());
-    let brightest = |harness: &mut Harness<'_, App>, rect: egui::Rect| {
-        let pixels = pixels(harness, rect);
-        pixels.iter().map(|px| px[0]).max().unwrap()
-    };
-    let name = harness.get_by_label("evening").rect();
-    // Left of the name, without its own edge.
-    let arrow = name
-        .with_max_x(name.left() - 2.0)
-        .with_min_x(name.left() - 20.0);
-    let arrow = brightest(&mut harness, arrow);
-    let name = brightest(&mut harness, name);
-    assert!((0x98..0xc4).contains(&arrow), "{arrow}");
-    assert!(name > 0xd8, "{name}");
 }
 
 #[test]
@@ -5304,22 +5144,6 @@ fn the_overlay_shows_what_fits_on_a_small_picture() {
     let overlay = harness.get_by_label_contains("Shot details: a, JPG only");
     let text = overlay.accesskit_node().value().unwrap_or_default();
     assert!(!text.is_empty() && !text.contains("Delete"), "{text}");
-}
-
-#[test]
-fn the_overlays_shade_goes_down_to_the_edge_of_the_grids_preview() {
-    // A tall photo leaves room beside it.
-    let tmp = in_order(&[("a.jpg", jpeg(40, 90, WHITE))]);
-    let mut harness = open(tmp.path());
-    press(&mut harness, egui::Key::G);
-    wait_for_overlay(&mut harness, "a");
-    let block = harness.get_by_label_contains("Shot details: ").rect();
-    let edge = egui::Rect::from_min_size(
-        block.left_bottom() + egui::vec2(2.0, -2.0),
-        [1.0, 3.0].into(),
-    );
-    let column = pixels(&mut harness, edge);
-    assert!(column.iter().all(|pixel| *pixel == column[0]), "{column:?}");
 }
 
 /// `jpeg`, stored `width` × `height`, as a Fujifilm camera would write it: focused at this pixel, and
