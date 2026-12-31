@@ -10,6 +10,7 @@ on:
       - "crates/cerno-core/**"
       - "crates/cerno-test-files/**"
       - "tools/bench-summary.py"
+      - "tools/install-packages.sh"
       - ".github/workflows/bench.yml"
 
 permissions:
@@ -32,12 +33,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
-      # libjpeg-turbo is built from source (D-94), and its x86_64 code needs nasm. As in checks.yml,
-      # a stuck download is dropped and tried again.
-      - run: |
-          options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=15)
-          sudo apt-get "${options[@]}" update
-          sudo apt-get "${options[@]}" install -y nasm valgrind
+      # libjpeg-turbo is built from source (D-94), and its x86_64 code needs nasm.
+      - run: tools/install-packages.sh nasm valgrind
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       # No cache: only a push to main may save one (checks.yml), and this workflow never runs there.
       # A base with no benchmarks, or with ones that fail, leaves some or all of the pull request's
