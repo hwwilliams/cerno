@@ -69,9 +69,8 @@ pub use settings::{
     Preset, PresetProblem, Settings, ShutterUnit, TargetProblem, full_folder,
 };
 pub use sidecar::{
-    Before, put_back, read_border, read_crop, read_mark, read_orientation, read_sidecar,
-    sidecar_path, turn_photo, write_border, write_crop, write_mark, write_mark_keeping,
-    write_mark_keeping_unless,
+    Before, put_back, read_mark, read_orientation, read_sidecar, sidecar_path, turn_photo,
+    write_border, write_crop, write_mark, write_mark_keeping, write_mark_keeping_unless,
 };
 pub use stream::{Scan, Scanned};
 pub use thumb::{Rgb, THUMBNAIL_SIZE, Thumbnail, Turn, make_thumbnail, orient_point};

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use crate::border::Border;
-use crate::crop::{Crop, SavedCrop};
+use crate::crop::Crop;
 use crate::file::{self, Kept, Target, exists, folder_of, sync_folder};
 use crate::pairing::Photo;
 use crate::preview::camera_orientation;
@@ -54,16 +54,6 @@ pub fn read_mark(photo: &Photo) -> io::Result<Option<Mark>> {
 /// The orientation that `read_sidecar` gives.
 pub fn read_orientation(photo: &Photo) -> io::Result<Option<u16>> {
     Ok(read_sidecar(photo)?.orientation)
-}
-
-/// The crop that `read_sidecar` gives.
-pub fn read_crop(photo: &Photo) -> io::Result<Option<SavedCrop>> {
-    Ok(read_sidecar(photo)?.crop)
-}
-
-/// The border that `read_sidecar` gives.
-pub fn read_border(photo: &Photo) -> io::Result<Option<Border>> {
-    Ok(read_sidecar(photo)?.border)
 }
 
 /// The orientation to show the photo in, in place of its files' own. A sidecar that can't be read
@@ -579,6 +569,7 @@ pub(crate) fn remove_when(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::crop::SavedCrop;
     use crate::file::tests::set_mode;
     use crate::preview::tests::{camera_jpeg, solid_jpeg};
     use crate::scan_folder;
