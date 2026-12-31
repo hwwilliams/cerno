@@ -1231,10 +1231,21 @@ pub(crate) mod tests {
         disk
     }
 
-    /// A temp folder in `/dev/shm`, which is in memory, so the other temp folders are on another disk.
+    /// A temp folder in `/dev/shm`, which is in memory. No file can be renamed there from the other temp
+    /// folders.
     #[cfg(target_os = "linux")]
+    #[track_caller]
     pub(crate) fn folder_on_another_disk() -> tempfile::TempDir {
-        tempfile::tempdir_in("/dev/shm").expect("the test needs /dev/shm for a second disk")
+        let disk =
+            tempfile::tempdir_in("/dev/shm").expect("the test needs /dev/shm for a second disk");
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let renamed = fs::rename(file.path(), disk.path().join("probe"));
+        assert_eq!(
+            renamed.map_err(|e| e.kind()),
+            Err(io::ErrorKind::CrossesDevices),
+            "the other temp folders are on that disk too"
+        );
+        disk
     }
 
     pub(crate) fn set_mode(path: &Path, mode: u32) {

@@ -75,7 +75,7 @@ pub enum Place {
     Trash,
     /// By the target's key.
     Target(usize),
-    /// A folder that no target has, as a full path, so that two ways to write one count as one.
+    /// A folder that no target has, with `~/` written out, so that two ways to write one count as one.
     Folder(PathBuf),
 }
 
