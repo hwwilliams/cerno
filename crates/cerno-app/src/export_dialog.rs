@@ -45,7 +45,9 @@ const CUSTOM: &str = "Custom";
 pub struct Window<'a> {
     /// The photo the window is on.
     pub current: Option<&'a Row>,
-    /// Every photo in view, and the filter.
+    /// The photos shown, in order: those that the filter lets through.
+    pub shown: &'a [Row],
+    /// The filter, and every photo of the folder.
     pub show: &'a Show,
     pub selection: &'a Selection,
     pub marks: &'a Marks,
@@ -66,86 +68,62 @@ pub enum Which {
     /// The photo the window was on, by its key.
     This(PathBuf),
     Selected,
-    /// The photos in view that a filter would show.
-    Group(Filter),
-    /// Every photo in view.
-    All,
+    /// Every photo shown, which follows the filter.
+    Shown,
 }
 
 impl Window<'_> {
-    /// The photos in view that can be exported, which leaves out the view-only files (D-180).
-    fn in_view(&self) -> impl Iterator<Item = &Row> {
-        (self.show.photos().iter()).filter(|row| row.photo.can_be_exported())
-    }
-
     /// The current photo's format, when it's one that can only be looked at (D-180).
     fn view_only(&self) -> Option<Format> {
         self.current?.photo.view_only().map(|(format, _)| format)
     }
 
-    /// The choices of photos, in order, each with what the dialog calls it. A group or a selection with
-    /// no photos isn't offered.
+    /// The choices of photos, in order, each with what the dialog calls it. One with no photos isn't
+    /// offered.
     pub fn photo_choices(&self) -> Vec<(Which, String)> {
         let mut choices = Vec::new();
         if let Some(row) = self.current.filter(|row| row.photo.can_be_exported()) {
             let this = Which::This(row.key.clone());
             choices.push((this, format!("This photo ({})", row.name)));
         }
-        let selected = self.photos(&Which::Selected).len();
-        if selected > 0 {
-            choices.push((Which::Selected, format!("Selected photos ({selected})")));
-        }
-        for choice in self.show.choices() {
-            let count = match &choice.filter {
-                // Only this one can have view-only files, since they can't be marked.
-                Filter::Unmarked => self.photos(&Which::Group(Filter::Unmarked)).len(),
-                _ => choice.count,
-            };
-            let name = match &choice.filter {
-                _ if count == 0 => continue,
-                Filter::All => continue,
-                Filter::Unmarked => "Unmarked photos".to_owned(),
-                Filter::Delete => "Photos marked for delete".to_owned(),
-                Filter::Target(_) => format!("Photos marked for {}", choice.label()),
-            };
-            let label = format!("{name} ({count})");
-            choices.push((Which::Group(choice.filter.clone()), label));
-        }
-        let all = self.in_view().count();
-        if all > 0 {
-            choices.push((Which::All, format!("All photos in view ({all})")));
+        for (which, name) in [
+            (Which::Selected, "Selected photos"),
+            (Which::Shown, "Photos shown"),
+        ] {
+            let count = self.photos(&which).len();
+            if count > 0 {
+                choices.push((which, format!("{name} ({count})")));
+            }
         }
         choices
     }
 
-    /// The choice the dialog starts with: the selection when there is one, then the group the filter
-    /// shows, then the first choice. None on a view-only file, so that no photos are
-    /// exported in its place.
+    /// The choice the dialog starts with: the selection when there is one, then the photos shown when a
+    /// filter is on, then the first choice. None on a view-only file, so that no photos are exported in
+    /// its place.
     pub fn first_choice(&self, choices: &[(Which, String)]) -> Option<Which> {
-        let offered = |which: &Which| offers(choices, which);
-        let group = Which::Group(self.show.filter().clone());
-        [Which::Selected, group]
+        let filtered = (*self.show.filter() != Filter::All).then_some(Which::Shown);
+        [Some(Which::Selected), filtered]
             .into_iter()
-            .find(offered)
+            .flatten()
+            .find(|which| offers(choices, which))
             .or_else(|| {
                 let first = choices.first().filter(|_| self.view_only().is_none());
                 first.map(|(which, _)| which.clone())
             })
     }
 
-    /// The photos that `which` takes, in the order of the view.
+    /// The photos that `which` takes, in the order of the view. View-only files are left out (D-180).
     pub fn photos(&self, which: &Which) -> Vec<&Row> {
-        let in_view = self.in_view();
-        match which {
-            Which::This(key) => in_view.filter(|row| row.key == *key).collect(),
-            Which::Selected => in_view
-                .filter(|row| self.selection.contains(&row.key))
-                .collect(),
-            Which::Group(filter) => in_view
-                .filter(|row| filter.shows(self.marks, &row.key))
-                .collect(),
-            Which::All => in_view.collect(),
-        }
+        let takes = |row: &&Row| match which {
+            Which::This(key) => row.key == *key,
+            Which::Selected => self.selection.contains(&row.key),
+            Which::Shown => true,
+        };
+        (self.shown.iter())
+            .filter(|row| row.photo.can_be_exported())
+            .filter(takes)
+            .collect()
     }
 }
 
@@ -386,10 +364,8 @@ impl<'a> Plan<'a> {
         let pattern = pattern.map_err(|problem| problems.push(pattern_advice(&problem)));
         let uses_date = name_parts(picked.pattern.trim())
             .is_ok_and(|parts| parts.contains(&NamePart::Tag(NameTag::Date)));
-        // With a filter on, its group may be the one to start with once the marks are known.
-        let by_mark =
-            matches!(picked.which, Some(Which::Group(_))) || *window.show.filter() != Filter::All;
-        let reading_marks = by_mark && window.show.is_reading();
+        // With a filter on, more photos may show once their marks are known.
+        let reading_marks = !window.show.is_settled();
         let reading_dates = uses_date && photos.iter().any(|row| !window.details.is_done(&row.key));
         let waiting = (window.looking)
             .or(reading_marks.then_some("Reading marks…"))
@@ -849,12 +825,12 @@ impl ExportDialog {
         dialog::only_new_presses(ctx);
         let choices = window.photo_choices();
         if !open.chosen {
-            // A selection, or the filter's group once its marks are read (D-44).
+            // A selection, or the photos that the filter shows once their marks are read (D-44).
             let first = window.first_choice(&choices);
             open.start.which.clone_from(&first);
             open.picked.which = first;
         } else if !(open.picked.which.as_ref()).is_some_and(|which| offers(&choices, which)) {
-            // The photos picked are gone, or no longer in the group. Export is off until others are.
+            // The photos picked are gone, or no longer show. Export is off until others are picked.
             open.picked.which = None;
         }
         let room = dialog::room(ctx);
@@ -1213,6 +1189,7 @@ mod tests {
     struct Shoot {
         _tmp: tempfile::TempDir,
         root: PathBuf,
+        /// The photos shown.
         rows: Vec<Row>,
         show: Show,
         marks: Marks,
@@ -1261,6 +1238,7 @@ mod tests {
         fn window(&self) -> Window<'_> {
             Window {
                 current: self.rows.first(),
+                shown: &self.rows,
                 show: &self.show,
                 selection: &self.selection,
                 marks: &self.marks,
@@ -1271,6 +1249,17 @@ mod tests {
                 root: &self.root,
                 export_folder: &ExportFolder::None,
             }
+        }
+
+        fn pick(&mut self, filter: Filter) {
+            self.show.pick(filter);
+            let shown = self.show.update(&self.marks, &self.settings.targets);
+            self.rows = shown.unwrap();
+        }
+
+        fn first_choice(&self) -> Option<Which> {
+            let window = self.window();
+            window.first_choice(&window.photo_choices())
         }
 
         fn labels(&self) -> Vec<String> {
@@ -1294,25 +1283,21 @@ mod tests {
     #[test]
     fn each_choice_of_photos_with_some_is_offered_with_its_count() {
         let mut shoot = shoot(&[None, Some(Mark::Delete), None, Some(Mark::Delete), None]);
-        assert_eq!(
-            shoot.labels(),
-            [
-                "This photo (a)",
-                "Unmarked photos (3)",
-                "Photos marked for delete (2)",
-                "All photos in view (5)"
-            ]
-        );
+        assert_eq!(shoot.labels(), ["This photo (a)", "Photos shown (5)"]);
         assert_eq!(shoot.names(&Which::This(shoot.rows[0].key.clone())), "a");
-        assert_eq!(shoot.names(&Which::Group(Filter::Unmarked)), "ace");
-        assert_eq!(shoot.names(&Which::Group(Filter::Delete)), "bd");
-        assert_eq!(shoot.names(&Which::All), "abcde");
+        assert_eq!(shoot.names(&Which::Shown), "abcde");
 
         shoot.selection.toggle(&shoot.rows[4].key);
         shoot.selection.toggle(&shoot.rows[1].key);
         assert_eq!(shoot.labels()[1], "Selected photos (2)");
         // In the order of the view.
         assert_eq!(shoot.names(&Which::Selected), "be");
+
+        // The photos that a filter hides aren't exported (#552).
+        shoot.selection.clear();
+        shoot.pick(Filter::Delete);
+        assert_eq!(shoot.labels(), ["This photo (b)", "Photos shown (2)"]);
+        assert_eq!(shoot.names(&Which::Shown), "bd");
     }
 
     #[test]
@@ -1331,47 +1316,30 @@ mod tests {
         shoot.marks.read_now(&row);
         shoot.rows.insert(0, row);
         shoot.show.set_photos(shoot.rows.clone());
-        shoot.show.update(&shoot.marks, &shoot.settings.targets);
         shoot.selection.toggle(&gif);
         // The GIF is the current photo and the only one selected.
-        assert_eq!(
-            shoot.labels(),
-            [
-                "Unmarked photos (2)",
-                "Photos marked for delete (1)",
-                "All photos in view (3)"
-            ]
-        );
-        assert_eq!(shoot.names(&Which::All), "abc");
-        assert_eq!(shoot.names(&Which::Group(Filter::Unmarked)), "ac");
+        assert_eq!(shoot.labels(), ["Photos shown (3)"]);
+        assert_eq!(shoot.names(&Which::Shown), "abc");
         assert_eq!(shoot.names(&Which::This(gif)), "");
 
         // So nothing is chosen, until a photo is selected or a filter is picked.
-        let first = |shoot: &Shoot| {
-            let window = shoot.window();
-            window.first_choice(&window.photo_choices())
-        };
-        assert_eq!(first(&shoot), None);
-        shoot.show.pick(Filter::Delete);
-        shoot.show.update(&shoot.marks, &shoot.settings.targets);
-        assert_eq!(first(&shoot), Some(Which::Group(Filter::Delete)));
+        assert_eq!(shoot.first_choice(), None);
+        shoot.pick(Filter::Unmarked);
+        assert_eq!(shoot.names(&Which::Shown), "ac");
+        assert_eq!(shoot.first_choice(), Some(Which::Shown));
         shoot.selection.toggle(&shoot.rows[1].key);
-        assert_eq!(first(&shoot), Some(Which::Selected));
+        assert_eq!(shoot.first_choice(), Some(Which::Selected));
     }
 
     #[test]
-    fn the_selection_is_chosen_first_then_the_filter_then_this_photo() {
+    fn the_selection_is_chosen_first_then_the_photos_a_filter_shows_then_this_photo() {
         let mut shoot = shoot(&[None, Some(Mark::Delete), None]);
-        let first = |shoot: &Shoot| {
-            let window = shoot.window();
-            window.first_choice(&window.photo_choices())
-        };
-        assert_eq!(first(&shoot), Some(Which::This(shoot.rows[0].key.clone())));
-        shoot.show.pick(Filter::Delete);
-        shoot.show.update(&shoot.marks, &shoot.settings.targets);
-        assert_eq!(first(&shoot), Some(Which::Group(Filter::Delete)));
-        shoot.selection.toggle(&shoot.rows[2].key);
-        assert_eq!(first(&shoot), Some(Which::Selected));
+        let this = Which::This(shoot.rows[0].key.clone());
+        assert_eq!(shoot.first_choice(), Some(this));
+        shoot.pick(Filter::Delete);
+        assert_eq!(shoot.first_choice(), Some(Which::Shown));
+        shoot.selection.toggle(&shoot.rows[0].key);
+        assert_eq!(shoot.first_choice(), Some(Which::Selected));
     }
 
     #[test]
@@ -1391,7 +1359,7 @@ mod tests {
         let shoot = shoot(&[None, None, None]);
         let window = shoot.window();
         let picked = Picked {
-            which: Some(Which::All),
+            which: Some(Which::Shown),
             size: SizeChoice::Preset(4),
             ..Picked::new(&window)
         };
@@ -1445,7 +1413,7 @@ mod tests {
             let start = Picked::new(&window);
             assert!(start.crop && start.border);
             let picked = Picked {
-                which: Some(Which::All),
+                which: Some(Which::Shown),
                 crop,
                 border,
                 ..start
@@ -1552,9 +1520,9 @@ mod tests {
 
     #[test]
     fn repeated_names_get_a_number_or_keep_export_off_as_settings_say() {
-        let mut shoot = shoot(&[None, None, Some(Mark::Delete)]);
-        let mut picked = Picked {
-            which: Some(Which::All),
+        let mut shoot = shoot(&[None, None, None]);
+        let picked = Picked {
+            which: Some(Which::Shown),
             pattern: "{preset}".to_owned(),
             ..Picked::new(&shoot.window())
         };
@@ -1571,17 +1539,11 @@ mod tests {
 
         shoot.settings.number_repeated_names = false;
         let window = shoot.window();
-        let unmarked = Which::Group(Filter::Unmarked);
-        for (which, repeated) in [(Which::All, "2 files"), (unmarked, "1 file")] {
-            picked.which = Some(which);
-            let plan = Plan::new(&picked, &window, &mut NameCache::default());
-            assert!(!plan.is_ready());
-            let problem = format!(
-                "{repeated} would repeat a name. Add {{name}} or {{n}} to the pattern, or turn on \
-                 numbering in Settings."
-            );
-            assert_eq!(plan.problems, [problem]);
-        }
+        let plan = Plan::new(&picked, &window, &mut NameCache::default());
+        assert!(!plan.is_ready());
+        let problem = "2 files would repeat a name. Add {name} or {n} to the pattern, or turn on \
+                       numbering in Settings.";
+        assert_eq!(plan.problems, [problem]);
         let picked = Picked {
             pattern: "{preset}_{n}".to_owned(),
             ..picked
@@ -1685,21 +1647,19 @@ mod tests {
             file_names(&Plan::new(&picked, &window, cache))
         };
         assert_eq!(
-            names(&shoot, &mut cache, Which::All, "{name}"),
+            names(&shoot, &mut cache, Which::Shown, "{name}"),
             ["a.jpg", "b.jpg"]
         );
         assert_eq!(
-            names(&shoot, &mut cache, Which::All, "{n}"),
+            names(&shoot, &mut cache, Which::Shown, "{n}"),
             ["001.jpg", "002.jpg"]
         );
         let b = Which::This(shoot.rows[1].key.clone());
         assert_eq!(names(&shoot, &mut cache, b, "{n}"), ["001.jpg"]);
         // The same photos in another order are named again.
         shoot.rows.reverse();
-        shoot.show.set_photos(shoot.rows.clone());
-        shoot.show.update(&shoot.marks, &shoot.settings.targets);
         assert_eq!(
-            names(&shoot, &mut cache, Which::All, "{name}"),
+            names(&shoot, &mut cache, Which::Shown, "{name}"),
             ["b.jpg", "a.jpg"]
         );
     }
@@ -1710,7 +1670,7 @@ mod tests {
         shoot.settings.sharpen_raws = false;
         let window = shoot.window();
         let picked = Picked {
-            which: Some(Which::All),
+            which: Some(Which::Shown),
             size: SizeChoice::Preset(2),
             from_raf: true,
             if_exists: IfExists::Skip,

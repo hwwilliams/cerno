@@ -58,7 +58,7 @@ A decision gets a row when someone who doesn't know the reason could undo it by 
 | D-41 | A move mark stores the target's folder as written in Settings (`./picks`), not its key number. |
 | D-42 | When the last mark or crop on a photo is cleared, Cerno removes its own fields from the sidecar. It deletes the file only if Cerno created it and nothing else is left in it. |
 | D-43 | Stepping back to Free clears the box, so a free crop always starts with a drag. |
-| D-44 | The export dialog offers this photo, the selected photos, each Show group that has photos (unmarked, marked for delete, each move target), and all photos in view. View-only files are left out of all of them (D-180). |
+| D-44 | The export dialog offers this photo, the selected photos, and the photos shown, which follow the filter (user, 2026-12-30). View-only files are left out of all of them (D-180). |
 | D-45 | An export folder that starts with `./` is inside each photo's own folder. When a file with the export name already exists, a number is added by default. Skip and Replace are the other choices. Replace never overwrites a photo's own files. |
 | D-46 | Export file names come from a pattern in Settings. When two photos would get the same name, a setting decides whether a number is added to the end or the export is blocked. |
 | D-47 | Export runs in the background with a progress bar, so culling can go on. A Stop button beside the bar finishes the photo it's on and keeps the files already saved. Closing Cerno does the same. One export runs at a time, and it can hold any number of photos. |
