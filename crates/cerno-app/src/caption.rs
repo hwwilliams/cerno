@@ -30,7 +30,7 @@ const TAG_ROOM: f32 = 40.0;
 const TAG_MIN: f32 = 24.0;
 
 /// The least room that shows anything of a text. The start of a name fits in the first, and the dots of a
-/// text that's cut short in the second. With less, the zoom or a value of the exposure is left out.
+/// value that's cut short in the second.
 const NAME_LEAST: f32 = 30.0;
 const VALUE_LEAST: f32 = 14.0;
 
@@ -164,7 +164,8 @@ impl PartKind {
     }
 }
 
-/// Draws the caption in `rect`, which is as high as `height` gives. What has no room there is cut short.
+/// Draws the caption in `rect`, which is as high as `height` gives. What has no room there is cut short,
+/// and the zoom is left out.
 /// `side` names its side for a screen reader.
 pub fn show(ui: &mut egui::Ui, rect: egui::Rect, side: &str, caption: &Caption<'_>) {
     let painter = ui.painter_at(rect);
@@ -231,14 +232,13 @@ fn lay_out(ui: &egui::Ui, rect: egui::Rect, caption: &Caption<'_>) -> Vec<(Part,
             kind: PartKind::Text,
         }
     };
-    // Each value takes its room, and the ones after it get what's left.
+    // Each value takes its room, and leaves the ones after it the least that shows something of them.
     let values = |values: &[Option<Value>], mut room: f32| -> Vec<Part> {
+        let mut left = values.iter().flatten().count() as f32;
         let mut parts = Vec::new();
         for it in values.iter().flatten() {
-            if room < VALUE_LEAST {
-                break;
-            }
-            let part = value(it, room);
+            left -= 1.0;
+            let part = value(it, (room - left * (VALUE_LEAST + least_gap)).max(0.0));
             room -= part.width + least_gap;
             parts.push(part);
         }
@@ -434,6 +434,7 @@ mod tests {
                             let text = part.galley.text();
                             let inside = part.galley.size().x + part.kind.indent();
                             assert!(inside <= room.width() + 0.6, "{at}: {text} leaves its room");
+                            assert!(part.galley.size().x > 0.0, "{at}: nothing shows of {text}");
                             if let PartKind::Tag(_) = part.kind {
                                 assert!(!text.is_empty(), "{at}: the mark is a colour alone");
                                 tags += 1;
@@ -487,13 +488,9 @@ mod tests {
                     let left = shown.map(|value| {
                         let mut of_value = parts.iter();
                         let found = of_value.find(|(part, _)| part.galley.text() == value.text);
-                        found.map(|(_, room)| room.left())
+                        found.expect("a value").1.left()
                     });
-                    let left: Vec<_> = left.collect();
-                    // The narrowest caption has no room for the last value.
-                    let all_show = left.iter().all(Option::is_some);
-                    assert_eq!(all_show, width > NARROWEST, "{width}: {left:?}");
-                    (rect, left)
+                    (rect, left.collect::<Vec<_>>())
                 };
                 assert_eq!(exposure(&one), exposure(&two), "{width}");
             }
