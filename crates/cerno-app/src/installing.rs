@@ -66,8 +66,6 @@ fn installer(place: Place) -> Installer {
             .download_path()
             .ok_or_else(|| cant_replace("this copy can't replace itself"))?;
         place.remove_leftovers();
-        // This Cerno's own, such as one a panic left, which would block the download's new file.
-        let _ = std::fs::remove_file(&to);
         let size = download.file.size;
         progress(Step::Arrived { arrived: 0, size })?;
         // `fetch` looks at `stop` itself.
