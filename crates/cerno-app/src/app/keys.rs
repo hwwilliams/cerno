@@ -102,8 +102,8 @@ impl App {
     /// The exceptions are ? and U, which count with Shift too, [ and ], which count with Option on a
     /// Mac, Shift+Z, and Z and Enter, which count with Ctrl or Cmd. Tab counts only in side by side, and
     /// moves the keyboard focus elsewhere. None acts while a dialog is open. In crop mode and border mode,
-    /// only the keys in `edit_key` act. With no folder open, Enter is for the control with the focus. Gives
-    /// whether any key acted.
+    /// only ? and the keys in `edit_key` act. With no folder open, Enter is for the control with the
+    /// focus. Gives whether any key acted.
     pub(super) fn keys(&mut self, ctx: &egui::Context) -> bool {
         if !self.has_keys(ctx) {
             return false;
@@ -148,18 +148,23 @@ impl App {
                     return true;
                 }
             }
+            // Held down, ? still acts. With Shift let go first, the key comes up as a /, so egui takes the
+            // next ? for a repeat.
+            if *key == egui::Key::Questionmark {
+                self.act(Act::Open(Dialog::KeyList), ctx);
+                acted = true;
+                return false;
+            }
             // Held down, these act once, rather than back and forth, or past fit and out.
             let once = |act| (!*repeat).then_some(act);
             if self.is_editing() {
                 let act = self.edit_key(*key, *modifiers);
-                // Not ?, for the same reason as below.
-                let is_list = *key == egui::Key::Questionmark;
                 if let Some(Act::BorderBar(button)) = act
                     && has_slid
                 {
                     self.after_bar = Some(button);
                     acted = true;
-                } else if let Some(act) = act.filter(|_| is_list || !*repeat) {
+                } else if let Some(act) = act.filter(|_| !*repeat) {
                     self.act(act, ctx);
                     acted = true;
                 }
@@ -204,9 +209,6 @@ impl App {
                 egui::Key::CloseBracket => once(Act::Turn(Turn::Right)),
                 egui::Key::Comma => once(Act::Open(Dialog::Settings)),
                 egui::Key::E => once(Act::Open(Dialog::Export)),
-                // Not `once`. With Shift let go first, the key comes up as a /, so egui takes
-                // the next ? for a repeat.
-                egui::Key::Questionmark => Some(Act::Open(Dialog::KeyList)),
                 egui::Key::S => once(Act::Compare),
                 egui::Key::Tab if comparing => once(Act::Side),
                 egui::Key::Z if can_zoom && modifiers.shift => once(Act::ZoomToFocus),
