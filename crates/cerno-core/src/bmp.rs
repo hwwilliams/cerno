@@ -65,18 +65,25 @@ mod tests {
         view_only::tests::read(Format::Bmp, bytes)
     }
 
-    /// A BMP of 2 × 1 pixels with `bits` each, and its `row`.
-    fn two_pixels(bits: u8, row: &[u8]) -> Vec<u8> {
+    /// A BMP of 2 × 1 pixels with `bits` each, and its `palette` and `row`.
+    fn two_pixels(bits: u8, palette: &[u8], row: &[u8]) -> Vec<u8> {
         let mut file = bmp(2, 1, RED);
         file.truncate(54);
+        file[10] = 54 + palette.len() as u8;
         file[28] = bits;
-        [&file, row].concat()
+        file[46] = (palette.len() / 4) as u8;
+        [&file, palette, row].concat()
     }
 
     #[test]
-    fn a_bmp_shows_its_colours() {
-        let file = two_pixels(24, &[0, 0, 255, 255, 0, 0, 0, 0]);
-        assert_eq!(read(&file).unwrap().pixels, [RED, BLUE].concat());
+    fn a_bmp_shows_its_colours_with_and_without_a_palette() {
+        let palette = [0, 0, 255, 0, 255, 0, 0, 0];
+        for file in [
+            two_pixels(24, &[], &[0, 0, 255, 255, 0, 0, 0, 0]),
+            two_pixels(8, &palette, &[0, 1, 0, 0]),
+        ] {
+            assert_eq!(read(&file).unwrap().pixels, [RED, BLUE].concat());
+        }
     }
 
     #[test]
@@ -90,7 +97,7 @@ mod tests {
     /// Two red pixels with these alphas. The header is the kind that says where each colour's bits are,
     /// and the alpha's.
     fn with_alpha([first, second]: [u8; 2]) -> Vec<u8> {
-        let mut file = two_pixels(32, &[0, 0, 255, first, 0, 0, 255, second]);
+        let mut file = two_pixels(32, &[], &[0, 0, 255, first, 0, 0, 255, second]);
         file[10] = 122;
         file[14] = 108;
         file[30] = 3;
