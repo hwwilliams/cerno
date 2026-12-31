@@ -6,7 +6,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use cerno_core::{MoveTarget, Scan, scan_folder, target_folder, write_mark};
@@ -14,6 +13,7 @@ use proptest::prelude::*;
 use proptest::sample::{select, subsequence};
 
 use super::*;
+use crate::export_run::props::{files, put};
 use crate::list::Row;
 use crate::marks::Marks;
 use crate::plan::Source;
@@ -127,36 +127,10 @@ fn case() -> impl Strategy<Value = Case> {
         })
 }
 
-/// Writes a file that isn't there yet. A disk that ignores letter case may have it under another
-/// spelling, and then it's left out.
-fn put(path: &Path, text: &str) {
-    match fs::File::create_new(path) {
-        Ok(mut file) => file.write_all(text.as_bytes()).unwrap(),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(e) => panic!("{}: {e}", path.display()),
-    }
-}
-
-/// Every file under `folder`, apart from those in `skip`, by its full path, and what it holds. Hidden
-/// ones too, so a temp file left behind shows.
-fn files(folder: &Path, skip: Option<&Path>) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut found = BTreeMap::new();
-    for entry in fs::read_dir(folder).into_iter().flatten() {
-        let entry = entry.unwrap();
-        let path = entry.path();
-        if !entry.file_type().unwrap().is_dir() {
-            found.insert(path.clone(), fs::read(&path).unwrap());
-        } else if Some(path.as_path()) != skip {
-            found.extend(files(&path, skip));
-        }
-    }
-    found
-}
-
 /// The files in the trash, by where each one was, and what it holds now.
 fn trashed(trash: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let notes = files(&trash.join("info"), None);
-    let kept = files(&trash.join("files"), None);
+    let notes = files(&trash.join("info"));
+    let kept = files(&trash.join("files"));
     assert_eq!(notes.len(), kept.len(), "each file in the trash has a note");
     let mut found = BTreeMap::new();
     for (note, text) in notes {
@@ -239,17 +213,17 @@ fn make(case: &Case, root: &Path) -> BTreeMap<PathBuf, Mark> {
             "xmp" => theirs(&file),
             _ => format!("filled {}", file.display()),
         };
-        put(&file, &text);
+        put(&file, text.as_bytes());
     }
     for spec in &case.specs {
         let folder = root.join(SHOOTS[spec.shoot]);
         for ext in &spec.images {
             let file = folder.join(format!("{}.{ext}", spec.base));
-            put(&file, &format!("image {}", file.display()));
+            put(&file, format!("image {}", file.display()).as_bytes());
         }
         if let Some(ext) = spec.theirs {
             let file = folder.join(format!("{}.{ext}", spec.base));
-            put(&file, &theirs(&file));
+            put(&file, theirs(&file).as_bytes());
         }
     }
     let photos = SHOOTS.map(|shoot| scan_folder(&root.join(shoot)).unwrap());
@@ -299,7 +273,7 @@ fn apply(case: &Case, root: &Path) -> Applied {
     let mut scan = Scan::start(shoot.clone(), || {});
     while scan.wait() {}
     let rows = list::rows(scan.scanned(), &shoot);
-    let before = files(root, None);
+    let before = files(root);
 
     let ctx = egui::Context::default();
     let mut marks = Marks::new(&ctx);
@@ -330,19 +304,22 @@ fn apply(case: &Case, root: &Path) -> Applied {
         }
     }
     let planned = plan.included().map(|p| p.row.key.clone()).collect();
+    let trash = root.join("Trash");
     let places = Places {
-        trash: Some(Trash::in_folder(root.join("Trash"))),
+        trash: Some(Trash::in_folder(trash.clone())),
         home: Some(root.join("home")),
     };
     let mut run = Run::start(&ctx, &plan, places, marks.when_written());
     let outcome = run.task.wait().unwrap().unwrap();
+    let mut after = files(root);
+    after.retain(|path, _| !path.starts_with(&trash));
     Applied {
         rows,
         marks: made,
         planned,
         before,
-        after: files(root, Some(&root.join("Trash"))),
-        in_trash: trashed(&root.join("Trash")),
+        after,
+        in_trash: trashed(&trash),
         outcome,
     }
 }
