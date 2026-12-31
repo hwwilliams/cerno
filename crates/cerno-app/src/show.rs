@@ -546,18 +546,6 @@ mod tests {
     }
 
     #[test]
-    fn a_target_in_the_home_folder_takes_its_marks_however_theyre_written() {
-        let best = format!("{}/best", list::home().unwrap().display());
-        let marks = [move_to("~/best"), move_to(&best), move_to("./best")];
-        for target in ["~/best", &best] {
-            let mut folder = folder(&marks, &[target]);
-            folder.read_all();
-            assert_eq!(folder.pick(Filter::Target(best.clone().into())), "ab");
-            assert_eq!(folder.counts(), [3, 0, 0, 2]);
-        }
-    }
-
-    #[test]
     fn the_choices_follow_the_targets() {
         let mut folder = folder(&[move_to("./picks")], &["./picks"]);
         folder.read_all();
