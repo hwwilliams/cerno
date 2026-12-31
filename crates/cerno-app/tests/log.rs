@@ -10,8 +10,7 @@ use cerno_app::run::Places;
 use cerno_core::log_file::{Homes, LogFile};
 use cerno_core::{Cache, DEFAULT_LIMIT, Mark, Settings, Trash, pair, write_mark};
 use eframe::egui;
-use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use log::LevelFilter;
 
 mod one_device;
@@ -37,23 +36,6 @@ fn photo(folder: &Path, path: &str, mark: Option<Mark>) {
     if let Some(mark) = mark {
         write_mark(&pair([path]).remove(0), Some(&mark)).unwrap();
     }
-}
-
-/// Waits until the button labelled `label` is on and has stayed in its place, then clicks it.
-#[track_caller]
-fn click_when_still(harness: &mut Harness<'_, App>, label: &str) {
-    let (mut place, mut still) = (egui::Rect::NOTHING, 0);
-    waits::until(harness, &format!("{label} in one place"), |h| {
-        let now = h
-            .query_by_label(label)
-            .filter(|button| !button.accesskit_node().is_disabled())
-            .map_or(egui::Rect::NOTHING, |button| button.rect());
-        let same = now != egui::Rect::NOTHING && now == place;
-        still = if same { still + 1 } else { 0 };
-        place = now;
-        still == 20
-    });
-    harness.get_by_label(label).click();
 }
 
 #[test]
@@ -96,7 +78,8 @@ fn applying_marks_logs_each_photo_and_why_one_stayed_and_debug_adds_the_times() 
         });
     waits::until(&mut harness, "the scan", |h| !h.state().is_scanning());
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
-    click_when_still(&mut harness, "Apply 3 marks");
+    waits::until_still(&mut harness, "Apply 3 marks");
+    harness.get_by_label("Apply 3 marks").click();
     waits::until(&mut harness, "the message", |h| {
         h.query_by_label_contains("Can't apply the mark of c:")
             .is_some()

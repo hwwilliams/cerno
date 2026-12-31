@@ -1,6 +1,5 @@
 //! Applies marks through the window, on photos in a temp folder and with a trash of the test's own.
 
-use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
@@ -145,23 +144,7 @@ fn wait_for(harness: &mut Harness<'_, App>, label: &str) {
 #[track_caller]
 fn open_plan(harness: &mut Harness<'_, App>, apply: &str) {
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
-    wait_for_plan(harness, apply);
-}
-
-/// Waits until the plan's button says `apply`, is on, and has stayed in its place. It's off while marks
-/// are read. The dialog moves as its content changes, and a click goes to where the button was before.
-#[track_caller]
-fn wait_for_plan(harness: &mut Harness<'_, App>, apply: &str) {
-    let (place, still) = (Cell::new(egui::Rect::NOTHING), Cell::new(0));
-    waits::until(harness, apply, |h| {
-        let button = h.query_by_label(apply);
-        let now = button
-            .filter(|button| !button.accesskit_node().is_disabled())
-            .map_or(egui::Rect::NOTHING, |button| button.rect());
-        let same = now != egui::Rect::NOTHING && now == place.replace(now);
-        still.set(if same { still.get() + 1 } else { 0 });
-        still.get() == 20
-    });
+    waits::until_still(harness, apply);
 }
 
 /// Clicks what has this label in the plan until `done`. News of a file from the system can come at any
@@ -187,7 +170,7 @@ fn click_until(
 
 #[track_caller]
 fn click_apply(harness: &mut Harness<'_, App>, apply: &str) {
-    wait_for_plan(harness, apply);
+    waits::until_still(harness, apply);
     // Back goes once the marks are being applied.
     click_until(harness, apply, |h| h.query_by_label("Back").is_none());
 }
@@ -342,12 +325,12 @@ fn a_group_and_the_marks_in_other_folders_can_be_ticked() {
     harness.run();
     open_plan(&mut harness, "Apply 2 marks");
     include_others(&mut harness, 1);
-    wait_for_plan(&mut harness, "Apply 3 marks");
+    waits::until_still(&mut harness, "Apply 3 marks");
     harness.get_by_label("Move to the trash, day2, 1 photo, 1 file");
     harness
         .get_by_label("Move to the trash, day1, 1 photo, 1 file")
         .click();
-    wait_for_plan(&mut harness, "Apply 2 marks");
+    waits::until_still(&mut harness, "Apply 2 marks");
     assert_eq!(planned(&harness), "(a)bc");
     click_apply(&mut harness, "Apply 2 marks");
     wait_for(
