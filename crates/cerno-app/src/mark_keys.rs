@@ -335,6 +335,13 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_written_another_way_still_lights_its_targets_key() {
+        let targets = [target("Picks", "./picks")];
+        let moved = Mark::Move("./picks/".into());
+        assert_eq!(lit(Some(&moved), &targets), Some(MarkKey::Target(0)));
+    }
+
+    #[test]
     fn a_narrower_room_shows_less_and_so_do_more_than_five_targets() {
         let targets: Vec<_> = (1..=6)
             .map(|i| target(&format!("Name {i}"), &format!("./{i}")))

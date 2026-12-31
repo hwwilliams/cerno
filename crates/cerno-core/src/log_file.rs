@@ -956,6 +956,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_folder_that_cant_be_made_loses_the_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let blocked = tmp.path().join("blocked");
+        fs::write(&blocked, "a file").unwrap();
+        let mut writer = writer(&blocked.join("logs"));
+        writer.write(&at("2027-01-05 10:00", "lost"));
+        writer.save();
+        assert_eq!(fs::read_to_string(&blocked).unwrap(), "a file");
+    }
+
+    #[test]
     fn an_earlier_days_line_goes_in_the_open_file() {
         let tmp = tempfile::tempdir().unwrap();
         let mut writer = writer(tmp.path());

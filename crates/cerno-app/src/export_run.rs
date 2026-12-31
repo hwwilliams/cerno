@@ -770,6 +770,13 @@ mod tests {
             let why =
                 "Can't export 2 photos. The first is a: that's the name of a photo in the folder";
             assert_eq!(outcome.problems(), [why]);
+            // Skip leaves them too.
+            let mut skip = order(&mut scan, &shoot, &photos, folder, "{name}");
+            skip.if_exists = IfExists::Skip;
+            assert_eq!(
+                run(skip).done().as_deref(),
+                Some("Skipped 2 photos whose file names were taken.")
+            );
             // Not even the other photo's name, which its own export can't protect.
             let mut taking = order(&mut scan, &shoot, &photos, folder, "{name}");
             taking.if_exists = IfExists::Replace;
