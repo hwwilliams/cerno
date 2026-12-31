@@ -783,23 +783,29 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn exporting_to_the_photos_own_folder_never_touches_a_photos_files() {
-        let (_tmp, shoot, photos, mut scan) = shoot(&["a", "b"]);
+        let (tmp, shoot, photos, mut scan) = shoot(&["a", "b"]);
         let before: Vec<Vec<u8>> = ["a.jpg", "b.jpg"]
             .map(|n| fs::read(shoot.join(n)).unwrap())
             .into();
-        let mut replace = order(&mut scan, &shoot, &photos, "./", "{name}");
-        replace.if_exists = IfExists::Replace;
-        let outcome = run(replace);
-        assert_eq!(outcome.done(), None);
-        let why = "Can't export 2 photos. The first is a: that's the name of a photo in the folder";
-        assert_eq!(outcome.problems(), [why]);
-        // Not even the other photo's name, which its own export can't protect.
-        let mut taking = order(&mut scan, &shoot, &photos, "./", "{name}");
-        taking.if_exists = IfExists::Replace;
-        taking.jobs[1].named.stem = "a".into();
-        let outcome = run(taking);
-        assert_eq!(outcome.problems().len(), 1);
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&shoot, &link).unwrap();
+        for folder in ["./", link.to_str().unwrap()] {
+            let mut replace = order(&mut scan, &shoot, &photos, folder, "{name}");
+            replace.if_exists = IfExists::Replace;
+            let outcome = run(replace);
+            assert_eq!(outcome.done(), None);
+            let why =
+                "Can't export 2 photos. The first is a: that's the name of a photo in the folder";
+            assert_eq!(outcome.problems(), [why]);
+            // Not even the other photo's name, which its own export can't protect.
+            let mut taking = order(&mut scan, &shoot, &photos, folder, "{name}");
+            taking.if_exists = IfExists::Replace;
+            taking.jobs[1].named.stem = "a".into();
+            let outcome = run(taking);
+            assert_eq!(outcome.problems().len(), 1);
+        }
         let after: Vec<Vec<u8>> = ["a.jpg", "b.jpg"]
             .map(|n| fs::read(shoot.join(n)).unwrap())
             .into();
@@ -938,20 +944,6 @@ mod tests {
         assert_eq!(tried.get(), 1);
         let why = "Can't export 3 photos. The first is a: the card was pulled out";
         assert_eq!(outcome.problems(), [why]);
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn an_output_folder_that_links_to_the_photos_folder_keeps_off_their_files() {
-        let (tmp, shoot, photos, mut scan) = shoot(&["a"]);
-        let link = tmp.path().join("link");
-        std::os::unix::fs::symlink(&shoot, &link).unwrap();
-        let before = fs::read(shoot.join("a.jpg")).unwrap();
-        let mut replace = order(&mut scan, &shoot, &photos, link.to_str().unwrap(), "{name}");
-        replace.if_exists = IfExists::Replace;
-        let outcome = run(replace);
-        assert_eq!(outcome.problems().len(), 1, "{:?}", outcome.done());
-        assert_eq!(fs::read(shoot.join("a.jpg")).unwrap(), before);
     }
 
     #[test]
