@@ -1270,7 +1270,7 @@ mod tests {
             ..with_border(None)
         };
         let e = export_picture(&p, &only_border).unwrap_err();
-        assert!(e.to_string().contains("border aren't known"), "{e}");
+        assert!(e.to_string().contains("sidecar can't be read"), "{e}");
         assert!(super::full_size(&p, false, false, Some(&choices(ShutterUnit::S))).is_err());
     }
 
