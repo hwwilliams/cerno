@@ -3,19 +3,17 @@
 
 use std::fs;
 use std::io;
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::thread;
 
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 use signal_hook::low_level::{emulate_default_handler, signal_name};
 
-use super::Marker;
-
-/// From now on, a signal that asks Cerno to quit ends `marker` as a normal close. Then the log is
-/// written, and the signal ends Cerno as it did before. A signal that was ignored when Cerno started
-/// stays ignored.
-pub fn finish_on_signals(marker: Arc<Marker>) -> io::Result<()> {
+/// From now on, a signal that asks Cerno to quit calls `finish`, on a thread of its own. Then the log
+/// is written, and the signal ends Cerno as it did before. A signal that was ignored when Cerno
+/// started stays ignored.
+pub fn finish_on_signals(finish: impl FnOnce() + Send + 'static) -> io::Result<()> {
     let wanted = wanted(fs::read_to_string("/proc/self/status").ok().as_deref());
     let (send, started) = mpsc::channel();
     // The signals are taken on the thread that hears them. Taken here, a thread that failed to start
@@ -31,7 +29,7 @@ pub fn finish_on_signals(marker: Arc<Marker>) -> io::Result<()> {
             let Some(signal) = signals.forever().next() else {
                 return;
             };
-            marker.finish();
+            finish();
             let name = signal_name(signal).unwrap_or("a signal");
             log::info!("Closed, since the system sent {name}");
             log::logger().flush();
@@ -67,13 +65,13 @@ mod tests {
     use std::time::Duration;
 
     use crate::crash::hook::tests::{child_folder, run_child_with};
-    use crate::crash::last_ending;
+    use crate::crash::{Marker, last_ending};
 
     #[test]
     fn a_signal_to_quit_is_a_normal_close() {
         if let Some(folder) = child_folder() {
             let marker = Marker::begin(&folder.join("crashes")).unwrap();
-            finish_on_signals(Arc::new(marker)).unwrap();
+            finish_on_signals(move || marker.finish()).unwrap();
             std::fs::write(folder.join(".ready"), "").unwrap();
             // Waits for the signal, which ends the process.
             thread::sleep(Duration::from_secs(60));

@@ -13,7 +13,7 @@ use std::fmt;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -269,6 +269,36 @@ struct Queue {
     generation: u64,
     /// Set when the window closes. The writes are still finished then.
     stop: bool,
+}
+
+impl Shared {
+    fn queue(&self, edits: impl IntoIterator<Item = Edit>) {
+        lock(self).edits.extend(edits);
+        self.wake.notify_one();
+    }
+
+    /// As `Marks::when_written`.
+    fn when_written(&self) -> mpsc::Receiver<()> {
+        let (tell, written) = mpsc::channel();
+        self.queue([Edit::Tell(tell)]);
+        written
+    }
+}
+
+/// The marks, turns, crops and borders that are still on their way to the sidecars.
+pub struct Unwritten(Weak<Shared>);
+
+impl Unwritten {
+    /// Waits until every one made so far has been written or has failed, for up to `limit`. Gives
+    /// whether they're all done.
+    pub fn wait(&self, limit: Duration) -> bool {
+        // Kept only while it's asked, since `recv_timeout` ends early once the window has closed and
+        // nothing holds the queue any more.
+        let Some(written) = self.0.upgrade().map(|shared| shared.when_written()) else {
+            return true;
+        };
+        written.recv_timeout(limit) != Err(mpsc::RecvTimeoutError::Timeout)
+    }
 }
 
 /// A change to a photo's sidecar.
@@ -1014,8 +1044,7 @@ impl Marks {
     }
 
     fn queue(&self, edits: impl IntoIterator<Item = Edit>) {
-        lock(&self.shared).edits.extend(edits);
-        self.shared.wake.notify_one();
+        self.shared.queue(edits);
     }
 
     /// The mark of `row`'s photo, read now if it hasn't been yet, or not since the window last started
@@ -1122,9 +1151,12 @@ impl Marks {
     /// far has been written or has failed. `recv` gives an error when the window has closed, and
     /// they're done then too.
     pub fn when_written(&self) -> mpsc::Receiver<()> {
-        let (tell, written) = mpsc::channel();
-        self.queue([Edit::Tell(tell)]);
-        written
+        self.shared.when_written()
+    }
+
+    /// What another thread waits on when Cerno has to end without closing the window.
+    pub fn unwritten(&self) -> Unwritten {
+        Unwritten(Arc::downgrade(&self.shared))
     }
 
     /// Forgets the photos with these rows' keys, which Cerno has moved or put in the trash. Undo skips

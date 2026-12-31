@@ -112,7 +112,7 @@ Update this page in the same pull request as a change to one of these states or 
 | Any | The photo's files change out of view, or the photo goes | Unasked |
 | Any | The folder is opened again | Unasked, but a value being written stays until its write ends |
 
-- Every write is carried out in the order the user made it, also when the photo is forgotten or the window closes (`closing_the_window_finishes_every_write_of_a_group`).
+- Every write is carried out in the order the user made it, also when the photo is forgotten or the window closes (`closing_the_window_finishes_every_write_of_a_group`). When a signal asks Cerno to quit, the writes get up to 30 seconds to finish (D-157, `a_signal_to_quit_lets_the_marks_be_written_first`).
 - Setting or clearing a mark leaves the sidecar unwritten when it already holds the same mark. Once that write ends, the photo doesn't count as changed, and undo has nothing to take back for it. Two move folders still match when one has a trailing slash, or starts with `~/` in place of the home folder's full path (`marking_an_unread_group_for_the_same_folder_written_another_way_leaves_it_alone`). A folder typed in another letter case makes a different mark.
 - A write that ends counts for its photo unless a newer write is on its way. This also goes for a photo that was forgotten and read again meanwhile (`a_mark_written_after_its_photo_was_forgotten_and_read_shows`, `only_the_last_of_two_writes_shows_after_its_photo_was_forgotten`).
 - A read asked for before the photo was forgotten is dropped (`what_was_read_before_a_photo_left_is_dropped`).
@@ -590,7 +590,7 @@ The [kill tests](test-plan.md#kill-tests) stop Cerno partway through these steps
 | None | Cerno starts | Starting, not locked yet |
 | Starting | It's locked and gets its name | Running |
 | Running | A panic writes a report | Running, naming the report |
-| Running | The window closes normally | Closed |
+| Running | The window closes normally, or a signal asks Cerno to quit | Closed |
 | Running or closed | The process ends | Free to read |
 | Free to read | Another Cerno starts | None, with a warning unless it closed normally without a report |
 
@@ -607,6 +607,8 @@ Closing works in this order, so that nothing is left half done:
 4. An export is told to stop, and it finishes the photo it's at.
 5. A save in Settings and emptying the cache are finished.
 6. Every sidecar write is finished.
+
+A signal that asks Cerno to quit doesn't close the window. Cerno then finishes only the sidecar writes, and everything else stops where it is (D-157).
 
 ## Known gaps
 
