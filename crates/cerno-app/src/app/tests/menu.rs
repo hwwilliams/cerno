@@ -224,11 +224,21 @@ fn keys_go_to_the_menu_while_its_open() {
 #[test]
 fn a_click_that_closes_the_menu_does_nothing_else() {
     for layout in [Layout::Strip, Layout::Grid] {
-        let files = ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "x/e.jpg"];
+        let files = ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "x/e.jpg", "x/y/f.jpg"];
         let (tmp, mut harness, _asked) = with_menu(&files, false);
         harness.state_mut().layout = layout;
         harness.run();
-        // Clicked twice, the first time with the menu open.
+        // Each is clicked twice, the first time with the menu open. The folder's arrow is just left
+        // of its name.
+        let arrow = harness.get_by_label("x").rect().left_center() - egui::vec2(16.0, 0.0);
+        harness.get_by_label("a  ·  JPG only").click_secondary();
+        harness.run();
+        for expanded in [false, true] {
+            click_with(&mut harness, arrow, egui::PointerButton::Primary);
+            harness.run();
+            assert!(!harness.state().menu.is_open());
+            assert_eq!(harness.query_by_label("y").is_some(), expanded);
+        }
         for (label, clicked) in [("d  ·  JPG only", "d"), ("x", "e")] {
             let before = harness.state().current_row().unwrap().name.clone();
             harness.get_by_label("a  ·  JPG only").click_secondary();

@@ -3397,6 +3397,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_photo_read_while_another_one_waiting_goes_still_comes_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        let (mut marks, _send) = Marks::without_worker();
+        marks.want(&rows);
+        let next = lock(&marks.shared).next();
+        let Some(Job::Read {
+            key,
+            ask,
+            photo,
+            generation,
+        }) = next
+        else {
+            panic!("nothing to read");
+        };
+        assert_eq!(key, rows[0].key);
+        marks.forget(&keys(&rows[1..]));
+        let marks_read = vec![(key, ask, read(&photo))];
+        let done = Done::Read {
+            generation,
+            marks: marks_read,
+        };
+        marks.send.send(done).unwrap();
+        marks.poll();
+        assert!(marks.is_known(&rows[0].key));
+        assert!(!marks.is_known(&rows[1].key));
+    }
+
+    #[test]
     fn a_photo_whose_sidecar_changes_before_its_first_read_loads_again() {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a"]);
