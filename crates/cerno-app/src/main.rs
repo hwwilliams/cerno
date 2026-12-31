@@ -6,8 +6,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
 
 use eframe::egui;
 use eframe::wgpu::rwh::{HasDisplayHandle, RawDisplayHandle};
@@ -102,8 +102,7 @@ fn main() -> eframe::Result {
     // A start that handed its path to the open Cerno has quit by now, so it never reads or makes a
     // marker (D-156).
     let (ending, marker) = start_crash_reports(log_folder.clone(), details.clone());
-    let unwritten = Arc::new(OnceLock::new());
-    quit::finish_on_signals(marker.clone(), unwritten.clone());
+    quit::finish_on_signals(marker.clone(), waker.clone());
     let finish = marker.clone();
     let opened = Arc::new(AtomicBool::new(false));
     let opens = opened.clone();
@@ -153,7 +152,6 @@ fn main() -> eframe::Result {
                 log::info!("No folder or photo was given");
             }
             let app = App::new(&cc.egui_ctx, given, cache);
-            let _ = unwritten.set(app.unwritten());
             let _ = waker.set(cc.egui_ctx.clone());
             let app = app.with_settings(file, settings, cc.storage);
             let app = app
