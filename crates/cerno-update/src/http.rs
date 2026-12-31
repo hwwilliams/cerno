@@ -59,7 +59,7 @@ impl Client {
             .timeout_connect(Some(CONNECT))
             .timeout_recv_response(Some(QUIET))
             .timeout_per_read(Some(QUIET))
-            // Connections aren't kept, since the next request may be a day away.
+            // Connections aren't kept, since the next request may be hours away.
             .max_idle_connections(0)
             .build()
             .new_agent();
