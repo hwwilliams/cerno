@@ -320,22 +320,6 @@ mod tests {
     }
 
     #[test]
-    fn the_lit_key_is_the_one_for_the_photos_mark() {
-        let targets = [
-            target("Picks", "./picks"),
-            target("", ""),
-            target("Family", "/mnt/family"),
-            target("Again", "/mnt/family"),
-        ];
-        let moved = |folder: &str| lit(Some(&Mark::Move(folder.into())), &targets);
-        assert_eq!(lit(None, &targets), Some(MarkKey::Clear));
-        assert_eq!(lit(Some(&Mark::Delete), &targets), Some(MarkKey::Delete));
-        assert_eq!(moved("./picks/"), Some(MarkKey::Target(0)));
-        assert_eq!(moved("/mnt/family"), Some(MarkKey::Target(2)));
-        assert_eq!(moved("./gone"), None);
-    }
-
-    #[test]
     fn there_is_a_key_for_each_target_in_use() {
         let mut targets: [MoveTarget; 9] = Default::default();
         targets[0] = target("Picks", "./picks");

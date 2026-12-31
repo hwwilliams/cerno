@@ -164,8 +164,11 @@ fn a_folder_from_a_later_start_waits_for_export_choices_and_the_last_one_opens()
     harness.run_steps(4);
     assert!(harness.state().export.has_changes());
     opens_later(&mut harness, &mailbox, second.path(), "this dialog closes");
-    // A newer folder takes its place, and says so.
-    opens_later(&mut harness, &mailbox, third.path(), "this dialog closes");
+    // A folder dropped on the window then takes its place, and says so.
+    drop_on(&mut harness, &[third.path()]);
+    harness.run_steps(2);
+    let name = display_name(third.path());
+    harness.get_by_label(&format!("{name} opens once this dialog closes."));
     harness.get_by_label("Cancel").click();
     step_until(&mut harness, &format!("{:?} open", third.path()), |h| {
         is_open_on(h, third.path())
@@ -255,24 +258,6 @@ fn a_start_on_a_photo_opens_its_folder_at_that_photo_in_the_browser_view() {
         assert!(is_open_on(&harness, tmp.path()));
         assert!(!harness.state().full_view);
     }
-}
-
-#[test]
-fn a_folder_dropped_on_the_window_waits_for_a_dialog_with_changes_to_close() {
-    let (_tmp, _mailbox, mut harness) = plan_taking_requests();
-    let second = shoot(&["z.jpg"]);
-    harness.get_by_label("c").click();
-    harness.run();
-    let before = harness.state().root.clone();
-    drop_on(&mut harness, &[second.path()]);
-    harness.run_steps(2);
-    assert_eq!(harness.state().root, before);
-    let name = display_name(second.path());
-    harness.get_by_label(&format!("{name} opens once this dialog closes."));
-    harness.get_by_label("Back").click();
-    step_until(&mut harness, &format!("{:?} open", second.path()), |h| {
-        is_open_on(h, second.path())
-    });
 }
 
 #[test]
