@@ -1632,6 +1632,11 @@ mod tests {
         let made = cache.thumbnail(&p).unwrap();
         assert_eq!(cache.get(&p).unwrap(), Some(made));
         assert_eq!(rows(&cache), 1);
+
+        // So does the button that empties the cache.
+        damage(&cache, &path);
+        cache.empty().unwrap();
+        assert_eq!(cache.size().unwrap(), 0);
     }
 
     #[test]
@@ -1852,11 +1857,12 @@ mod tests {
         let made = cache.thumbnail(&p).unwrap();
         // Every write fails now, as on a full or read-only disk, so the views can't be written.
         with(&cache, |i| i.db.pragma_update(None, "query_only", true)).unwrap();
-        for _ in 1..VIEWS_PER_WRITE * 3 {
+        for read in 1..VIEWS_PER_WRITE * 3 {
             assert_eq!(cache.get(&p).unwrap(), Some(made.clone()));
+            // A full batch that couldn't be written is dropped, not kept to try again on each read.
+            let waiting = with(&cache, |i| i.views.len());
+            assert_eq!(waiting, read % VIEWS_PER_WRITE);
         }
-        // The views that couldn't be written are dropped, not kept to try again on each read.
-        assert_eq!(with(&cache, |i| i.views.len()), VIEWS_PER_WRITE - 1);
     }
 
     #[test]

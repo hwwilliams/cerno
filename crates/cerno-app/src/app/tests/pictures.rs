@@ -157,7 +157,10 @@ fn shift_z_does_nothing_until_it_can_tell_where_the_focus_point_is() {
     // Why it waits, the photo's focus point, whether the photo is zoomed, and what happens to it.
     type Case = (&'static str, Option<[f64; 2]>, bool, fn(&mut App, &Path));
     let middle = Some([0.5, 0.5]);
-    let cases: [Case; 6] = [
+    let no_picture = |app: &mut App, _: &Path| {
+        app.picture = Picture::with_workers(&app.ctx, Vec::new());
+    };
+    let cases: [Case; 7] = [
         ("no details yet", None, true, |app, _| app.details.clear()),
         ("turned", middle, false, |app, key| app.picture.renew(key)),
         ("new details", middle, false, |app, key| {
@@ -173,10 +176,9 @@ fn shift_z_does_nothing_until_it_can_tell_where_the_focus_point_is() {
             "no picture to say how it's turned",
             middle,
             true,
-            |app, _| {
-                app.picture = Picture::with_workers(&app.ctx, Vec::new());
-            },
+            no_picture,
         ),
+        ("nor when it isn't zoomed", middle, false, no_picture),
     ];
     for (why, focus, zoomed, change) in cases {
         let (_tmp, app) = open_jpegs(1);
