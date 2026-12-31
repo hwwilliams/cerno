@@ -445,7 +445,7 @@ The dialog keeps its size while it's open, and its buttons stay in place, whatev
 The Clear all button in the Show section removes every mark from the photos in view, after a confirmation (D-30). Crops stay, and so do ratings from other apps. Ctrl/Cmd+Z brings the cleared marks back (D-132).
 
 - The dialog says how many marks it clears. A checkbox adds the marks in other folders, with their count.
-- When the filter is on, it clears only the photos shown, and says so with the filter's name (D-38). The photos it clears stay in view until the filter or the folder changes.
+- When the filter is on, it clears only the photos shown (D-38). The photos it clears stay in view until the filter or the folder changes.
 - Clear marks stays off until the scan has finished and every mark is read. Until then the dialog says it's reading.
 - The dialog keeps its size and its buttons stay in place while a mark is read again, whatever is read (#358), and when the box for the other folders is ticked (#365). Undo brings back the mark that a sidecar held as it was cleared, even one that another app wrote a moment before.
 - Enter presses Clear marks once it's on. While marks are read, it does nothing, unless you move the keyboard to Cancel (#365). Esc, Cancel and a click outside close the dialog.

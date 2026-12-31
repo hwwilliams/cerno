@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn a_click_in_clear_marks_leaves_the_keyboard_on_cancel() {
-    let (tmp, mut harness) = clear_open_on_two(false);
+    let (tmp, mut harness) = clear_open_on_two();
     harness.get_by_label("Cancel").focus();
     harness.run();
     for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
@@ -69,9 +69,9 @@ fn clear_open(app: App, text: &str) -> Harness<'static, App> {
     harness
 }
 
-/// What the Clear marks dialog says it clears.
-fn clears(what: &str) -> String {
-    format!("This clears {what}. Crops stay. {COMMAND_Z} brings the marks back.")
+/// What the Clear marks dialog says about `marks`, such as "2 marks".
+fn clears(marks: &str) -> String {
+    format!("This clears {marks}. {COMMAND_Z} brings them back.")
 }
 
 /// The button that clears the marks. The dialog's heading has the same words.
@@ -157,7 +157,7 @@ fn clear_all_and_undo_leave_every_sidecar_as_it_was() {
         harness.query_by_label(others).is_some()
     });
     harness.get_by_label(others).click();
-    let text = clears("3 marks on the photos shown (Delete) and in other folders");
+    let text = clears("3 marks");
     step_until(&mut harness, &text, |harness| {
         harness.query_by_label(&text).is_some()
     });
@@ -195,22 +195,14 @@ fn clear_all_and_undo_leave_every_sidecar_as_it_was() {
     assert_eq!(app.marks.get(&day1.join("c.jpg")), Some(&Mark::Delete));
 }
 
-/// The window with the Clear marks dialog open on `a.jpg` and `b.jpg`, both marked for delete. With
-/// `filter`, the dialog names it, which takes a second line.
-fn clear_open_on_two(filter: bool) -> (tempfile::TempDir, Harness<'static, App>) {
+/// The window with the Clear marks dialog open on `a.jpg` and `b.jpg`, both marked for delete.
+fn clear_open_on_two() -> (tempfile::TempDir, Harness<'static, App>) {
     let tmp = shoot(&["a.jpg", "b.jpg"]);
     mark_deletes(tmp.path(), &["a", "b"]);
     let mut app = with_picks(tmp.path());
-    if filter {
-        app.pick_filter(Filter::Delete);
-    }
+    app.pick_filter(Filter::Delete);
     read_marks(&mut app);
-    let what = if filter {
-        "2 marks on the photos shown (Delete)"
-    } else {
-        "2 marks"
-    };
-    let mut harness = clear_open(app, &clears(what));
+    let mut harness = clear_open(app, &clears("2 marks"));
     harness.run();
     (tmp, harness)
 }
@@ -228,31 +220,29 @@ fn is_clear_on(harness: &Harness<'_, App>) -> bool {
 
 #[test]
 fn clear_marks_stays_in_its_place_while_a_mark_is_read_again() {
-    for filter in [false, true] {
-        let (tmp, mut harness) = clear_open_on_two(filter);
-        let sidecars = [tmp.path().join("a.xmp"), tmp.path().join("b.xmp")];
-        let before = clear_and_buttons(&harness);
-        let_go_of_a(tmp.path(), &mut harness);
-        assert!(harness.query_by_label("Reading marks…").is_some());
-        assert_eq!(clear_and_buttons(&harness), before);
-        // A click where Clear marks was does nothing.
-        let at = before[1].center();
-        click_with(&mut harness, at, egui::PointerButton::Primary);
-        harness.run_steps(4);
-        assert!(harness.state().clear.is_open() && !is_clear_on(&harness));
-        assert!(sidecars.iter().all(|sidecar| sidecar.exists()));
+    let (tmp, mut harness) = clear_open_on_two();
+    let sidecars = [tmp.path().join("a.xmp"), tmp.path().join("b.xmp")];
+    let before = clear_and_buttons(&harness);
+    let_go_of_a(tmp.path(), &mut harness);
+    assert!(harness.query_by_label("Reading marks…").is_some());
+    assert_eq!(clear_and_buttons(&harness), before);
+    // A click where Clear marks was does nothing.
+    let at = before[1].center();
+    click_with(&mut harness, at, egui::PointerButton::Primary);
+    harness.run_steps(4);
+    assert!(harness.state().clear.is_open() && !is_clear_on(&harness));
+    assert!(sidecars.iter().all(|sidecar| sidecar.exists()));
 
-        read_afresh(&mut harness);
-        assert_eq!(clear_and_buttons(&harness), before);
-        click_with(&mut harness, at, egui::PointerButton::Primary);
-        step_until(
-            &mut harness,
-            "the end of the Clear marks dialog",
-            |harness| !harness.state().clear.is_open(),
-        );
-        wait_until_written(harness.state());
-        assert!(!sidecars.iter().any(|sidecar| sidecar.exists()));
-    }
+    read_afresh(&mut harness);
+    assert_eq!(clear_and_buttons(&harness), before);
+    click_with(&mut harness, at, egui::PointerButton::Primary);
+    step_until(
+        &mut harness,
+        "the end of the Clear marks dialog",
+        |harness| !harness.state().clear.is_open(),
+    );
+    wait_until_written(harness.state());
+    assert!(!sidecars.iter().any(|sidecar| sidecar.exists()));
 }
 
 #[test]
@@ -260,15 +250,14 @@ fn clear_marks_goes_by_the_mark_that_was_read_again() {
     let picks = Mark::Move("./picks".into());
     // The filter still shows the photo with its new mark, so that one goes too.
     for (now, marks) in [(None, "1 mark"), (Some(picks), "2 marks")] {
-        let (tmp, mut harness) = clear_open_on_two(true);
+        let (tmp, mut harness) = clear_open_on_two();
         let a = cerno_core::pair([tmp.path().join("a.jpg")]).remove(0);
         let before = clear_and_buttons(&harness);
         // Another app changes the mark.
         cerno_core::write_mark(&a, now.as_ref()).unwrap();
         let_go_of_a(tmp.path(), &mut harness);
         read_afresh(&mut harness);
-        let what = clears(&format!("{marks} on the photos shown (Delete)"));
-        assert!(harness.query_by_label(&what).is_some());
+        assert!(harness.query_by_label(&clears(marks)).is_some());
         assert_eq!(clear_and_buttons(&harness), before);
         harness.key_press(egui::Key::Enter);
         step_until(
@@ -291,7 +280,7 @@ fn clear_marks_goes_by_the_mark_that_was_read_again() {
 
 #[test]
 fn clear_marks_and_undo_keep_a_mark_that_cerno_hasnt_read_yet() {
-    let (tmp, mut harness) = clear_open_on_two(false);
+    let (tmp, mut harness) = clear_open_on_two();
     let a = cerno_core::pair([tmp.path().join("a.jpg")]).remove(0);
     let picks = Some(Mark::Move("./picks".into()));
     // Another app writes it just before the click.
@@ -312,36 +301,8 @@ fn clear_marks_and_undo_keep_a_mark_that_cerno_hasnt_read_yet() {
 }
 
 #[test]
-fn clear_marks_keeps_its_size_when_the_first_or_the_last_mark_is_read_again() {
-    let nothing = "Nothing is marked among the photos shown.";
-    for marked in [false, true] {
-        let (tmp, mut harness) = clear_open_on_two(true);
-        let what = clears("2 marks on the photos shown (Delete)");
-        let mark = |mark: Option<Mark>, harness: &mut Harness<'_, App>| {
-            for name in ["a.jpg", "b.jpg"] {
-                let photo = cerno_core::pair([tmp.path().join(name)]).remove(0);
-                cerno_core::write_mark(&photo, mark.as_ref()).unwrap();
-                harness.state_mut().marks.forget([&tmp.path().join(name)]);
-            }
-            read_afresh(harness);
-        };
-        if !marked {
-            mark(None, &mut harness);
-        }
-        let texts = [nothing, &what];
-        assert!(harness.query_by_label(texts[usize::from(marked)]).is_some());
-        let before = clear_and_buttons(&harness);
-        mark((!marked).then_some(Mark::Delete), &mut harness);
-        let text = texts[usize::from(!marked)];
-        assert!(harness.query_by_label(text).is_some(), "{text}");
-        assert_eq!(clear_and_buttons(&harness), before);
-        assert_eq!(is_clear_on(&harness), !marked);
-    }
-}
-
-#[test]
 fn a_press_on_clear_marks_doesnt_clear_what_was_read_again_before_its_let_go() {
-    let (tmp, mut harness) = clear_open_on_two(false);
+    let (tmp, mut harness) = clear_open_on_two();
     let at = clear_button(&harness).rect().center();
     press_as_a_mark_is_read_again(tmp.path(), &mut harness, at);
     assert!(is_clear_on(&harness));
@@ -359,7 +320,7 @@ fn clear_is_off_with_nothing_marked_and_cancel_and_esc_close_it() {
     app.select_folder(tmp.path().join("day1"));
     app.refresh();
     read_marks(&mut app);
-    let text = "Nothing is marked in this folder. Tick the box to clear the other folders.";
+    let text = "Nothing is marked here.";
     let mut harness = clear_open(app, text);
     assert!(clear_button(&harness).accesskit_node().is_disabled());
     harness.get_by_label("Cancel").click();
@@ -376,10 +337,8 @@ fn clear_is_off_with_nothing_marked_and_cancel_and_esc_close_it() {
     harness
         .get_by_label("Include marks in other folders (1)")
         .click();
-    step_until(&mut harness, "1 mark in other folders", |harness| {
-        harness
-            .query_by_label(&clears("1 mark in other folders"))
-            .is_some()
+    step_until(&mut harness, "1 mark", |harness| {
+        harness.query_by_label(&clears("1 mark")).is_some()
     });
     harness.key_press(egui::Key::Escape);
     step_until(

@@ -82,53 +82,27 @@ impl ClearDialog {
 impl Open {
     /// Draws what's in the dialog, no wider than `room`. Gives the button clicked.
     fn contents(&mut self, ui: &mut egui::Ui, room: egui::Vec2, window: &Window) -> Option<Click> {
-        let width = room.x.min(WIDTH);
-        ui.set_width(width);
+        ui.set_width(room.x.min(WIDTH));
         ui.heading("Clear marks");
         let marks = self.live.plan.included().count();
         let waiting = self.live.is_waiting(window.looking);
-        let filter = window.filter.as_deref();
-        let height = self.text_height(ui, width, filter);
-        ui.scope(|ui| {
-            ui.set_min_height(height);
+        // One line in every case, so the buttons stay where they are while a mark is read again.
+        ui.horizontal(|ui| {
             if waiting {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.weak(window.looking.unwrap_or("Reading marks…"));
-                });
+                ui.spinner();
+                ui.weak(window.looking.unwrap_or("Reading marks…"));
+            } else if marks == 0 {
+                ui.label("Nothing is marked here.");
             } else {
-                ui.label(self.summary(marks, filter));
+                let marks = count(marks, "mark");
+                ui.label(format!(
+                    "This clears {marks}. {COMMAND_Z} brings them back."
+                ));
             }
         });
         self.live.others_checkbox(ui, true);
         ui.separator();
         self.foot(ui, marks > 0, waiting)
-    }
-
-    /// The height of the longest text the dialog can have for these photos. It always has that much
-    /// room, so its buttons stay where they are while a mark is read again, whatever is read, and when
-    /// the marks in other folders join.
-    fn text_height(&self, ui: &egui::Ui, width: f32, filter: Option<&str>) -> f32 {
-        let texts = [
-            clears(self.live.most().max(2), filter, true, true),
-            nothing(filter, true),
-        ];
-        let heights = texts.map(|text| dialog::text_height(ui, text, width));
-        // The line that says it's reading is this high.
-        heights
-            .into_iter()
-            .fold(ui.spacing().interact_size.y, f32::max)
-    }
-
-    /// What Clear will do, once every mark it may take off is known. `filter` names the filter that's on.
-    fn summary(&self, marks: usize, filter: Option<&str>) -> String {
-        let others = self.live.plan.others();
-        let with_others = self.live.with_others && others > 0;
-        if marks == 0 {
-            return nothing(filter, others > 0 && !self.live.with_others);
-        }
-        let here = !with_others || marks > others;
-        clears(marks, filter, here, with_others)
     }
 
     /// The line at the foot of the dialog: Clear and Cancel. Clear is on when there are `some` marks to
@@ -151,44 +125,5 @@ impl Open {
             }
         });
         clicked
-    }
-}
-
-/// Says that no photo in view has a mark. With `tick`, those in other folders have some.
-fn nothing(filter: Option<&str>, tick: bool) -> String {
-    let place = match filter {
-        Some(_) => "among the photos shown",
-        None => "in this folder",
-    };
-    let tick = match tick {
-        true => " Tick the box to clear the other folders.",
-        false => "",
-    };
-    format!("Nothing is marked {place}.{tick}")
-}
-
-/// Says how many marks go, and whether they're on photos in view (`here`), in other folders, or both.
-fn clears(marks: usize, filter: Option<&str>, here: bool, with_others: bool) -> String {
-    let place = match (filter, here, with_others) {
-        (_, false, _) => " in other folders".to_owned(),
-        (Some(filter), true, false) => format!(" on the photos shown ({filter})"),
-        (Some(filter), true, true) => {
-            format!(" on the photos shown ({filter}) and in other folders")
-        }
-        (None, true, true) => " here and in other folders".to_owned(),
-        (None, true, false) => String::new(),
-    };
-    let marks = count(marks, "mark");
-    format!("This clears {marks}{place}. Crops stay. {COMMAND_Z} brings the marks back.")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn it_says_that_marks_here_and_in_other_folders_go() {
-        let text = clears(2, None, true, true);
-        assert!(text.starts_with("This clears 2 marks here and in other folders. "));
     }
 }
