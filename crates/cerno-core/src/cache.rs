@@ -1964,6 +1964,22 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_cache_that_cant_be_removed_fails_at_once() {
+        if is_root() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(FILE_NAME);
+        fs::write(&path, vec![0x5a; 8192]).unwrap();
+        // No file in the folder can be removed.
+        set_mode(tmp.path(), 0o500);
+        let opened = open_until_ready(&path, false);
+        set_mode(tmp.path(), 0o700);
+        let error = opened.err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
     fn an_open_waits_while_another_cerno_lays_out_a_new_file() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(FILE_NAME);
