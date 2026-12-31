@@ -1,7 +1,6 @@
 //! Opening folders, and where the list stands as photos come and go.
 
 use super::*;
-use crate::app::folders::rebuild_now;
 
 #[test]
 fn the_photo_last_viewed_is_kept_by_its_new_name_when_its_jpeg_changes() {
@@ -127,6 +126,7 @@ fn the_view_stays_at_a_last_photo_far_past_the_rows_found_before_it() {
         app.stale = true;
         (app.built_at, app.rebuild_after) = (Some(Instant::now()), Duration::MAX);
         assert!(on_screen(&mut harness));
+        assert_eq!(harness.state().rows.len(), 30, "the rest waits its turn");
         harness.state_mut().rebuild_after = Duration::ZERO;
         assert!(on_screen(&mut harness));
         assert_eq!(harness.state().current.index(), Some(180));
@@ -191,21 +191,6 @@ fn the_window_title_names_the_picked_folder() {
     app.select_folder(tmp.path().join("x"));
     app.update_window_title(&ctx);
     assert_eq!(app.window_title, "x – Cerno");
-}
-
-#[test]
-fn rebuilds_wait_their_turn_unless_a_folder_was_picked_or_the_scan_is_done() {
-    let soon = REBUILD_EVERY / 2;
-    assert!(!rebuild_now(false, false, soon));
-    assert!(rebuild_now(false, false, Duration::ZERO));
-    assert!(
-        rebuild_now(true, false, soon),
-        "a picked folder shows at once"
-    );
-    assert!(
-        rebuild_now(false, true, soon),
-        "a finished scan shows at once"
-    );
 }
 
 #[test]
