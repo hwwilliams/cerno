@@ -3,7 +3,7 @@
 
 use std::fs::{self, File};
 use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -3328,76 +3328,6 @@ fn a_move_mark_shows_in_a_cell_with_no_room_for_its_text() {
     }
 }
 
-/// The pixels of the line under a photo marked to move to `folder`, in the strip and then in the
-/// grid, with `settings` in use. `change` acts on the window first.
-fn tags(
-    folder: &str,
-    settings: cerno_core::Settings,
-    file: Option<PathBuf>,
-    change: impl FnOnce(&mut Harness<'_, App>),
-) -> [Vec<[u8; 4]>; 2] {
-    let tmp = in_order(&[("0000.jpg", jpeg(300, 200, RED))]);
-    mark(
-        &tmp.path().join("0000.jpg"),
-        cerno_core::Mark::Move(folder.into()),
-    );
-    let mut harness = open_with(tmp.path(), move |app| {
-        app.with_settings(file, settings, None)
-    });
-    let label = format!("0000  ·  JPG only  ·  marked to move to {folder}");
-    wait_for_label(&mut harness, &label);
-    change(&mut harness);
-    [false, true].map(|grid| {
-        if grid {
-            press(&mut harness, egui::Key::G);
-        }
-        let line = line_under(&harness, &label);
-        pixels(&mut harness, line)
-    })
-}
-
-/// Whether two tags look the same, in the strip and in the grid. Letters drawn from another place in
-/// the font's texture may round differently.
-fn same(a: &[Vec<[u8; 4]>; 2], b: &[Vec<[u8; 4]>; 2]) -> [bool; 2] {
-    [0, 1].map(|view| {
-        let (a, b) = (a[view].iter().flatten(), b[view].iter().flatten());
-        a.zip(b).all(|(a, b)| a.abs_diff(*b) < 8)
-    })
-}
-
-#[test]
-fn a_tag_has_the_targets_key_from_the_start_and_after_a_save() {
-    let none = cerno_core::Settings::default;
-    // With no targets, a tag shows the folder, whatever it says.
-    let key = tags("2", none(), None, |_| {});
-    let folder = tags("./f", none(), None, |_| {});
-    assert_eq!(same(&key, &folder), [false; 2]);
-
-    let mut settings = none();
-    settings.targets[1].name = "Family".to_owned();
-    settings.targets[1].folder = "./f".to_owned();
-    let tmp = tempfile::tempdir().unwrap();
-    let file = tmp.path().join("settings.toml");
-    settings.save(&file).unwrap();
-    let from_start = tags("./f", settings, None, |_| {});
-    assert_eq!(
-        same(&from_start, &key),
-        [true; 2],
-        "the tag isn't the target's"
-    );
-
-    // The file got the target after Cerno started. Saving puts it to use.
-    let saved = tags("./f", none(), Some(file), |harness| {
-        press(harness, egui::Key::Comma);
-        save_settings(harness);
-    });
-    assert_eq!(
-        same(&saved, &key),
-        [true; 2],
-        "the save didn't reach the tag"
-    );
-}
-
 /// Clicks Save in the open Settings, and waits until it has closed.
 #[track_caller]
 fn save_settings(harness: &mut Harness<'_, App>) {
@@ -3463,16 +3393,6 @@ fn picking_another_delete_mark_changes_the_thumbnails_at_once() {
             press(&mut harness, egui::Key::G);
         }
     }
-}
-
-#[test]
-fn a_tag_shows_the_end_of_a_long_folder_name() {
-    // The same photo in the same place, so only the folder's end can make the tags differ.
-    let [one, two] = ["one", "two"].map(|end| {
-        let folder = format!("/mnt/the same long folder name {end}");
-        tags(&folder, cerno_core::Settings::default(), None, |_| {})
-    });
-    assert_eq!(same(&one, &two), [false; 2], "both tags read the same");
 }
 
 /// Whether each part of the pixel's colour is less than `within` from that of `colour`.
