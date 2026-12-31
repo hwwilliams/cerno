@@ -149,7 +149,7 @@ impl Choices {
 /// carries everything an export can remove.
 pub fn seeds() -> Vec<(&'static str, [u8; Choices::LEN], Vec<u8>)> {
     vec![
-        // Full size, with only the GPS location removed, as Settings has it at first.
+        // Full size, with only the GPS location removed.
         ("jpeg-gps.bin", [0x01, 0, 255, 90, 0], JPEG.clone()),
         // Everything removed, with the artist and copyright set, resized and under a limit.
         ("jpeg-all.bin", [0x7f, 0x13, 12, 100, 40], JPEG.clone()),
@@ -439,14 +439,15 @@ mod tests {
 
     /// A seed that Cerno can't export would leave the fuzzer far from the code it tests. Each seed
     /// exports alone and paired, and the seeds reach each source: the JPEG, the RAF's preview and
-    /// the developed raw. The first seed removes only the GPS location, and the second removes
-    /// everything. `check` writes to one file, so the seeds take turns.
+    /// the developed raw. The first seed removes only the GPS location. The second removes
+    /// everything and has a size limit. `check` writes to one file, so the seeds take turns.
     #[test]
     fn every_seed_exports_and_reaches_each_source() {
         use cerno_core::export::Source;
-        let removes = |seed: usize| Choices::read(&seeds()[seed].1).unwrap().0.remove;
-        assert_eq!(removes(0), [Metadata::Gps].into());
-        assert_eq!(removes(1), Metadata::ALL.into());
+        let choices = |seed: usize| Choices::read(&seeds()[seed].1).unwrap().0;
+        assert_eq!(choices(0).remove, [Metadata::Gps].into());
+        assert_eq!(choices(1).remove, Metadata::ALL.into());
+        assert_eq!(choices(1).limit, Some(40));
         let mut sources = Vec::new();
         for (name, choices, file) in seeds() {
             let exported = check(&[&choices[..], &file].concat());
