@@ -685,8 +685,8 @@ impl Drop for App {
         // A download stops, and a file being put in place is finished.
         self.installing.finish();
         self.export.stop();
-        // No frame comes to hear that the cache starts empty now, and a photo viewed meanwhile may
-        // have been written to it since.
+        // No frame comes to hear that the cache was emptied, and a photo viewed meanwhile may have been
+        // written to it since.
         if self.settings.finish() {
             self.last_photos.clear();
         }

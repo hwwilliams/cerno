@@ -135,8 +135,8 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// The folder the cache goes in: the one picked, or else the default one. None when there is
-    /// no home folder to hold that.
+    /// The folder the cache goes in: the one the settings file names, or else the default one. None
+    /// when there is no home folder to hold that.
     pub fn cache_folder_or_default(&self) -> Option<PathBuf> {
         self.cache_folder.clone().or_else(cache::default_folder)
     }
