@@ -630,7 +630,6 @@ fn marks_hold(case: &Case) -> Result<(), TestCaseError> {
             let fields = cerno_core::Fields {
                 mark: model.marks[p].map(M::mark),
                 orientation: turn,
-                unreadable_turn: false,
                 crop: None,
                 border: None,
             };

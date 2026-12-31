@@ -127,7 +127,6 @@ pub fn check(data: &[u8]) {
         "a turn leaves the border"
     );
     expected.orientation = turn;
-    expected.unreadable_turn = false;
     assert_eq!(
         read_back(&marked, turned.as_deref(), turn.is_none()),
         expected,
@@ -678,7 +677,7 @@ mod tests {
     fn a_turn_that_cant_be_read_stays_until_a_new_one_is_written() {
         let xml = BRIDGE.replace(">6</tiff:Orientation>", ">6'</tiff:Orientation>");
         assert_ne!(xml, BRIDGE);
-        assert!(fields(&xml).unwrap().unreadable_turn);
+        assert_eq!(fields(&xml).unwrap().orientation, None);
         for pick in 0..=u8::MAX {
             check(&[&[pick, 0], xml.as_bytes()].concat());
         }
