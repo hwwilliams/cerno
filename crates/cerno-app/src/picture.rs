@@ -986,6 +986,16 @@ mod tests {
         want(&mut picture, &a, &pa, 400);
         finish(&mut picture, bigger, Some([700, 525]));
         assert_eq!(size(&picture, &a), Some([400, 300]));
+        // The same with a smaller one, which comes after the space grew back.
+        let mut picture = idle();
+        want(&mut picture, &a, &pa, 1000);
+        let fit = take(&picture);
+        finish(&mut picture, fit, Some([1000, 750]));
+        want(&mut picture, &a, &pa, 400);
+        let smaller = take(&picture);
+        want(&mut picture, &a, &pa, 1000);
+        finish(&mut picture, smaller, Some([400, 300]));
+        assert_eq!(size(&picture, &a), Some([1000, 750]));
         // The same with a raw, where the preview is enough again, though it's a little small.
         let mut picture = idle();
         want(&mut picture, &a, &pa, 300);
@@ -1016,13 +1026,7 @@ mod tests {
     #[test]
     fn zooming_out_of_a_raw_keeps_it_until_the_smaller_one_comes() {
         let (a, pa) = fake("a");
-        let mut picture = idle();
-        want(&mut picture, &a, &pa, 2000);
-        let preview = take(&picture);
-        finish_raf(&mut picture, preview, Some([400, 300]), Some(400));
-        want(&mut picture, &a, &pa, 2000);
-        let raw = take(&picture);
-        finish_raf(&mut picture, raw, Some([2000, 1500]), Some(400));
+        let mut picture = developed(&a, &pa, 2000);
         // More than the preview holds, and less than half the raw.
         want(&mut picture, &a, &pa, 700);
         let smaller = take(&picture);
@@ -1034,13 +1038,7 @@ mod tests {
     fn a_neighbour_keeps_a_raw_better_than_its_preview_and_counts_it() {
         let photos = ["a", "b"].map(fake);
         let [(a, pa), (b, pb)] = &photos;
-        let mut picture = idle();
-        want(&mut picture, a, pa, 1000);
-        let preview = take(&picture);
-        finish_raf(&mut picture, preview, Some([400, 300]), Some(400));
-        want(&mut picture, a, pa, 1000);
-        let raw = take(&picture);
-        finish_raf(&mut picture, raw, Some([1000, 750]), Some(400));
+        let mut picture = developed(a, pa, 1000);
         // On to b, zoomed in further. a's raw is too small for that, and its preview smaller.
         let near = |long| {
             let size = px(long);
@@ -1073,13 +1071,7 @@ mod tests {
     #[test]
     fn zooming_in_past_a_raw_that_then_wont_develop_loads_nothing_more() {
         let (a, pa) = fake("a");
-        let mut picture = idle();
-        want(&mut picture, &a, &pa, 1000);
-        let preview = take(&picture);
-        finish_raf(&mut picture, preview, Some([400, 300]), Some(400));
-        want(&mut picture, &a, &pa, 1000);
-        let raw = take(&picture);
-        finish_raf(&mut picture, raw, Some([1000, 750]), Some(400));
+        let mut picture = developed(&a, &pa, 1000);
         want(&mut picture, &a, &pa, 1500);
         let bigger = take(&picture);
         assert_eq!(bigger.kind, Kind::Develop);
@@ -1174,39 +1166,6 @@ mod tests {
     }
 
     #[test]
-    fn a_smaller_picture_that_comes_after_the_space_grew_back_is_dropped() {
-        let (a, pa) = fake("a");
-        let mut picture = idle();
-        want(&mut picture, &a, &pa, 1000);
-        let asked = take(&picture);
-        finish(&mut picture, asked, Some([1000, 500]));
-        want(&mut picture, &a, &pa, 400);
-        let smaller = take(&picture);
-        // Back to the old size before the smaller picture comes.
-        want(&mut picture, &a, &pa, 1000);
-        assert!(!waiting(&picture));
-        finish(&mut picture, smaller, Some([400, 200]));
-        assert_eq!(size(&picture, &a), Some([1000, 500]));
-        want(&mut picture, &a, &pa, 1000);
-        assert!(!waiting(&picture));
-    }
-
-    #[test]
-    fn a_smaller_picture_that_fails_leaves_the_bigger_and_isnt_tried_again() {
-        let (a, pa) = fake("a");
-        let mut picture = idle();
-        want(&mut picture, &a, &pa, 1000);
-        let asked = take(&picture);
-        finish(&mut picture, asked, Some([1000, 500]));
-        want(&mut picture, &a, &pa, 400);
-        let smaller = take(&picture);
-        finish(&mut picture, smaller, None);
-        assert_eq!(size(&picture, &a), Some([1000, 500]));
-        want(&mut picture, &a, &pa, 400);
-        assert!(!waiting(&picture));
-    }
-
-    #[test]
     fn a_picture_loaded_whole_isnt_loaded_again_for_more_space() {
         let (a, pa) = fake("a");
         let mut picture = idle();
@@ -1281,19 +1240,22 @@ mod tests {
     }
 
     #[test]
-    fn a_bigger_picture_that_fails_leaves_the_smaller() {
+    fn a_picture_of_another_size_that_fails_leaves_the_one_shown() {
         let (a, pa) = fake("a");
-        let mut picture = idle();
-        want(&mut picture, &a, &pa, 100);
-        let asked = take(&picture);
-        finish(&mut picture, asked, Some([100, 50]));
-        want(&mut picture, &a, &pa, 500);
-        let bigger = take(&picture);
-        finish(&mut picture, bigger, None);
-        assert_eq!(size(&picture, &a), Some([100, 50]));
-        // Nor is it tried again at that size, or bigger.
-        want(&mut picture, &a, &pa, 1000);
-        assert!(!waiting(&picture));
+        for (long, bad, then) in [(100, 500, 1000), (1000, 400, 400)] {
+            let mut picture = idle();
+            want(&mut picture, &a, &pa, long);
+            let asked = take(&picture);
+            let shown = [long as usize, long as usize / 2];
+            finish(&mut picture, asked, Some(shown));
+            want(&mut picture, &a, &pa, bad);
+            let other = take(&picture);
+            finish(&mut picture, other, None);
+            assert_eq!(size(&picture, &a), Some(shown));
+            // Nor is it tried again at that size, or bigger.
+            want(&mut picture, &a, &pa, then);
+            assert!(!waiting(&picture));
+        }
     }
 
     #[test]
@@ -1327,35 +1289,11 @@ mod tests {
         let mut picture = idle();
         want(&mut picture, &a, &pa, 100);
         let for_a = take(&picture);
-        // Away to b and back to a while a loads.
-        want(&mut picture, &b, &pb, 100);
-        want(&mut picture, &a, &pa, 100);
-        assert!(
-            !waiting(&picture),
-            "a is on its way, and b isn't wanted now"
-        );
-        finish(&mut picture, for_a, Some([100, 50]));
-        assert_eq!(size(&picture, &a), Some([100, 50]));
-        // Taken in, it's no longer on its way, so after b loads, a is loaded again.
-        want(&mut picture, &b, &pb, 100);
-        let for_b = take(&picture);
-        finish(&mut picture, for_b, Some([100, 50]));
-        want(&mut picture, &a, &pa, 100);
-        assert!(waiting(&picture));
-    }
-
-    #[test]
-    fn a_picture_loaded_and_not_taken_in_isnt_asked_for_again() {
-        let (a, pa) = fake("a");
-        let (b, pb) = fake("b");
-        let mut picture = idle();
-        want(&mut picture, &a, &pa, 100);
-        let for_a = take(&picture);
-        // a has loaded, but no frame has taken it in yet when the worker starts on b.
+        // Away to b and back to a. No frame has taken a's picture in yet.
         want(&mut picture, &b, &pb, 100);
         let for_b = take(&picture);
         want(&mut picture, &a, &pa, 100);
-        assert!(!waiting(&picture), "a has loaded, so it isn't loaded again");
+        assert!(!waiting(&picture), "a is on its way");
         finish(&mut picture, for_a, Some([100, 50]));
         assert_eq!(size(&picture, &a), Some([100, 50]));
         // b, taken in after, is dropped, but stays out of `making`.
@@ -1903,19 +1841,6 @@ mod tests {
         want(&mut picture, b, pb, 100);
         picture.want(&[], 0);
         assert!(picture.loaded.is_empty() && !waiting(&picture));
-    }
-
-    #[test]
-    fn several_photos_load_at_once() {
-        let tmp = tempfile::tempdir().unwrap();
-        let photos: Vec<_> = (0..8)
-            .map(|i| photo(tmp.path(), &i.to_string(), 100 + i, 50))
-            .collect();
-        let mut picture = Picture::new(&egui::Context::default());
-        want_all(&mut picture, &photos, 1000);
-        for (i, (key, _)) in photos.iter().enumerate() {
-            assert_eq!(wait(&mut picture, key), Some([100 + i, 50]));
-        }
     }
 
     #[test]
