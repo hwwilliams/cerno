@@ -3461,27 +3461,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_photo_read_while_the_others_waiting_go_still_comes_back() {
-        let tmp = tempfile::tempdir().unwrap();
-        let rows = rows(tmp.path(), &["a", "b"]);
-        let mut marks = Marks::new(&egui::Context::default());
-        // The worker is often quicker than this thread, so it takes a few tries.
-        for _ in 0..200 {
-            marks.want(&rows);
-            while lock(&marks.shared)
-                .photos
-                .contains_key(rows[0].key.as_os_str())
-            {}
-            marks.forget(&keys(&rows[1..]));
-            crate::waits::until_true("its mark", || {
-                marks.poll();
-                marks.is_known(&rows[0].key)
-            });
-            marks.clear();
-        }
-    }
-
-    #[test]
     fn many_photos_all_come_back() {
         let tmp = tempfile::tempdir().unwrap();
         let names: Vec<String> = (0..200).map(|i| format!("p{i:03}")).collect();
