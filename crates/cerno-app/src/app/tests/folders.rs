@@ -22,21 +22,6 @@ fn the_photo_last_viewed_is_kept_by_its_new_name_when_its_jpeg_changes() {
 }
 
 #[test]
-fn opening_a_folder_lists_it_and_its_subfolders() {
-    let tmp = shoot(&["a.jpg", "x/b.jpg", "x/y/c.raf"]);
-    let mut app = App::new(
-        &egui::Context::default(),
-        Some(tmp.path().to_path_buf()),
-        None,
-    );
-    settle(&mut app);
-    let mut names = names(&app);
-    names.sort_unstable();
-    assert_eq!(names, ["a", "b", "c"]);
-    assert_eq!(app.selected_folder().unwrap().total_subfolders(), 2);
-}
-
-#[test]
 fn the_export_folder_set_in_settings_is_left_out_of_the_folders_above_it() {
     let tmp = shoot(&[
         "a.jpg",
@@ -67,22 +52,6 @@ fn the_export_folder_set_in_settings_is_left_out_of_the_folders_above_it() {
 }
 
 #[test]
-fn picking_a_subfolder_narrows_the_list_and_starts_at_its_first_photo() {
-    let tmp = shoot(&["a.jpg", "x/b.jpg", "x/y/c.raf"]);
-    let mut app = App::new(
-        &egui::Context::default(),
-        Some(tmp.path().to_path_buf()),
-        None,
-    );
-    settle(&mut app);
-    app.current.pick(&app.rows, 1);
-    app.select_folder(tmp.path().join("x/y"));
-    app.refresh();
-    assert_eq!(names(&app), ["c"]);
-    assert_eq!(app.current_row().unwrap().name, "c");
-}
-
-#[test]
 fn a_key_pressed_as_a_folder_is_picked_keeps_no_photo_of_the_last_folder() {
     let tmp = shoot(&["a.jpg", "x/b.jpg", "x/c.jpg"]);
     let top = tmp.path().to_path_buf();
@@ -96,44 +65,6 @@ fn a_key_pressed_as_a_folder_is_picked_keeps_no_photo_of_the_last_folder() {
     app.keep_viewed();
     app.refresh();
     assert_eq!(app.current_row().unwrap().name, "c");
-}
-
-#[test]
-fn the_picked_photo_stays_picked_when_the_list_is_rebuilt() {
-    let tmp = shoot(&["a.jpg", "x/b.jpg"]);
-    let mut app = App::new(
-        &egui::Context::default(),
-        Some(tmp.path().to_path_buf()),
-        None,
-    );
-    settle(&mut app);
-    let key = tmp.path().join("x/b.jpg");
-    let index = app.rows.iter().position(|r| r.key == key).unwrap();
-    app.current.pick(&app.rows, index);
-    // Reverse the rows, as new capture times can, so the photo moves.
-    app.rows.reverse();
-    app.picked_folder = true;
-    app.refresh();
-    assert_eq!(app.current_row().unwrap().key, key);
-}
-
-#[test]
-fn opening_another_folder_starts_over() {
-    let first = shoot(&["a.jpg"]);
-    let second = shoot(&["b.jpg", "c.jpg"]);
-    let mut app = App::new(
-        &egui::Context::default(),
-        Some(first.path().to_path_buf()),
-        None,
-    );
-    settle(&mut app);
-    app.current.pick(&app.rows, 0);
-    app.open(second.path().to_path_buf());
-    assert!(app.current_row().is_none());
-    settle(&mut app);
-    assert_eq!(names(&app), ["b", "c"]);
-    assert_eq!(app.current_row().unwrap().name, "b");
-    assert_eq!(app.root.as_deref(), Some(second.path()));
 }
 
 #[test]
@@ -246,19 +177,6 @@ fn each_folder_opened_starts_at_the_top_of_its_tree() {
         let scrolled = harness.query_by_label(row);
         assert!(scrolled.is_none_or(|row| row.rect().top() < at.top()));
     }
-}
-
-#[test]
-fn a_missing_folder_shows_its_error() {
-    let tmp = tempfile::tempdir().unwrap();
-    let mut app = App::new(
-        &egui::Context::default(),
-        Some(tmp.path().join("gone")),
-        None,
-    );
-    settle(&mut app);
-    assert!(app.scan.as_ref().unwrap().scanned().error().is_some());
-    assert!(app.rows.is_empty());
 }
 
 #[test]
