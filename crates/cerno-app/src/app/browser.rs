@@ -1,7 +1,6 @@
 //! The browser view: the top bar, the status bar, and the folder tree with the filters.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use cerno_core::{ExportFolder, Folder, Scan};
 use eframe::egui::{self, collapsing_header::CollapsingState, emath::GuiRounding};
@@ -127,8 +126,9 @@ impl App {
         };
         let whole = || text(path.display().to_string());
         let short = self.homes.short(path).map(text);
-        // The filter's name keeps its width, and the folder's text gets the rest. In a very narrow
-        // window, the name is cut short too, and the count always shows.
+        // The filter's name keeps its width, such as "Show: 1 Picks", and the folder's text gets the
+        // rest. A long name is cut short. In a very narrow window, a shorter one is cut too, and the
+        // count always shows.
         let gap = ui.spacing().item_spacing.x;
         let count = match ui.available_width() < COUNT_WORD_MIN {
             true => format!("({})", self.rows.len()),
@@ -136,9 +136,14 @@ impl App {
         };
         let count = one_line(ui, count, f32::INFINITY);
         let room = ui.available_width() - count.size().x - CUT_MIN - 2.0 * gap;
-        let name = self.filter_name(ui, room);
-        let filter: Vec<_> = (name.into_iter())
-            .flat_map(|name| [name, count.clone()])
+        let filter: Vec<_> = (self.show.picked().into_iter())
+            .flat_map(|choice| {
+                let name = format!("Show: {}", choice.label());
+                [
+                    one_line(ui, name, room.clamp(0.0, FILTER_MAX)),
+                    count.clone(),
+                ]
+            })
             .collect();
         let kept: f32 = filter.iter().map(|text| text.size().x + gap).sum();
         ui.scope(|ui| {
@@ -156,13 +161,6 @@ impl App {
         for text in filter {
             ui.label(text);
         }
-    }
-
-    /// The current filter for the top bar, such as "Show: 1 Picks", or None when every photo shows. A
-    /// long name is cut short, and so is one wider than `room`.
-    fn filter_name(&self, ui: &egui::Ui, room: f32) -> Option<Arc<egui::Galley>> {
-        let text = format!("Show: {}", self.show.picked()?.label());
-        Some(one_line(ui, text, room.clamp(0.0, FILTER_MAX)))
     }
 
     /// The current photo's place among the photos in view, such as "31 of 48".

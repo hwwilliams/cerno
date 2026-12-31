@@ -141,19 +141,19 @@ fn a_mark_in_full_view_goes_to_the_photo_shown_and_keeps_the_selection() {
 
 #[test]
 fn the_grid_comes_back_at_the_current_photo_when_one_of_a_pair_leaves() {
-    for (_tmp, mut harness) in found(200) {
-        let app = harness.state_mut();
-        app.current.pick(&app.rows, 0);
-        app.reveal = true;
-        assert!(on_screen(&mut harness));
-        harness.state_mut().compare_key();
-        harness.run_steps(5);
-        let app = harness.state_mut();
-        app.go_to(199);
-        app.reveal = true;
-        assert!(on_screen(&mut harness));
-        // As when the other side's photo has left the list.
-        harness.state_mut().stop_comparing();
-        assert!(on_screen(&mut harness));
-    }
+    // The second one shows the grid.
+    let (_tmp, mut harness) = found(200).nth(1).unwrap();
+    let app = harness.state_mut();
+    app.current.pick(&app.rows, 0);
+    app.reveal = true;
+    assert!(on_screen(&mut harness));
+    harness.state_mut().compare_key();
+    harness.run_steps(5);
+    let app = harness.state_mut();
+    app.go_to(199);
+    app.reveal = true;
+    assert!(on_screen(&mut harness));
+    // As when the other side's photo has left the list.
+    harness.state_mut().stop_comparing();
+    assert!(on_screen(&mut harness));
 }
