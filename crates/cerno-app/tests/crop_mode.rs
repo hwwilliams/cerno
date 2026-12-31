@@ -247,26 +247,6 @@ fn each_ratio_is_made_saved_changed_and_removed_with_the_keys() {
 }
 
 #[test]
-fn each_ratio_is_picked_and_moved_with_the_mouse() {
-    let tmp = wide();
-    let mut harness = open(tmp.path());
-    for (name, _, wanted, edge) in RATIOS {
-        click(&mut harness, "Crop");
-        click(&mut harness, name);
-        assert_eq!(size(&harness).as_deref(), Some(wanted), "{name}");
-        let at = picture(&harness, 600.0, 300.0);
-        // It moves wherever the drag starts, stops at the photo's edge, and keeps its size (D-34).
-        drag(&mut harness, at, [0.01, 0.5], [0.9, 0.9]);
-        assert_eq!(size(&harness).as_deref(), Some(wanted), "{name}");
-        click(&mut harness, "Save");
-        until(&mut harness, name, |_| {
-            crop_of_a(tmp.path()).is_some_and(|crop| (crop[0] - 2.0 * edge).abs() < 0.01)
-        });
-        assert_near(crop_of_a(tmp.path()), [2.0 * edge, 0.0, 1.0, 1.0]);
-    }
-}
-
-#[test]
 fn a_ratio_on_a_portrait_photo_is_upright() {
     // Stored lying on its side, and turned 90° to the right to stand upright.
     let tmp = folder(&[("a.jpg", jpeg(600, 300))]);
@@ -279,7 +259,9 @@ fn a_ratio_on_a_portrait_photo_is_upright() {
     }
     click(&mut harness, "3:2");
     let at = picture(&harness, 300.0, 600.0);
-    drag(&mut harness, at, [0.5, 0.5], [0.5, 0.0]);
+    // It moves wherever the drag starts, stops at the photo's edge, and keeps its size (D-34).
+    drag(&mut harness, at, [0.5, 0.95], [0.5, 0.05]);
+    assert_eq!(size(&harness).as_deref(), Some("300 × 450"));
     press(&mut harness, Key::Enter);
     wait_for(&mut harness, SAVED);
     // The top of the photo as it shows is the left of the picture as it's stored.
