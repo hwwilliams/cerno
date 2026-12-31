@@ -208,7 +208,9 @@ fn the_burst_lines_stay_as_they_were_until_every_photo_is_read() {
         Some(tmp.path().to_path_buf()),
         None,
     );
-    assert!(!app.has_all_details(), "it's still scanning");
+    // Only the scan keeps it waiting here.
+    app.picked_folder = false;
+    assert!(!app.has_all_details());
     settle(&mut app);
     let read = |app: &mut App, numbers: &[(&str, u32)]| {
         waits::until_true("the details", || {
