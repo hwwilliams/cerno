@@ -23,15 +23,6 @@ use crate::sidecar::{self, Sidecar};
 use crate::trash::{Trash, Trashed};
 use crate::xmp::{self, Mark};
 
-/// A photo that was moved.
-#[derive(Debug)]
-pub struct Moved {
-    /// The folder it's in now.
-    pub folder: PathBuf,
-    /// What couldn't be deleted from its old folder, and why. The photo is whole in the new one.
-    pub left: Option<String>,
-}
-
 /// Puts the photo's files and its sidecar in the trash, for its delete mark. The sidecar goes as it is,
 /// so a photo that is restored has its mark again.
 ///
@@ -186,15 +177,16 @@ fn put_back(gone: &[Trashed], error: io::Error) -> io::Error {
 /// So is the last part of a full path, or of one from `home`, the user's home folder. Its other parts
 /// have to be there, so that nothing is moved to the place of a disk that isn't connected.
 ///
+/// Gives what couldn't be deleted from the old folder, and why. The photo is whole in the new one then.
 /// After an error, the files are where they were, unless its text says otherwise.
-pub fn move_photo(photo: &Photo, to: &str, home: Option<&Path>) -> io::Result<Moved> {
+pub fn move_photo(photo: &Photo, to: &str, home: Option<&Path>) -> io::Result<Option<String>> {
     let _writing = sidecar::lock();
     move_locked(photo, to, home)
 }
 
 /// Does what `move_photo` does, for a caller that holds the sidecar lock. Another Cerno doesn't share
 /// the lock, so this can't count on it to keep the files as they are.
-fn move_locked(photo: &Photo, to: &str, home: Option<&Path>) -> io::Result<Moved> {
+fn move_locked(photo: &Photo, to: &str, home: Option<&Path>) -> io::Result<Option<String>> {
     let mark = Mark::Move(to.to_owned());
     let (sidecar_path, sidecar) = check(photo, &mark)?;
     // A link may hold a path that starts at its own folder, so it would lead nowhere from another.
@@ -216,9 +208,7 @@ fn move_locked(photo: &Photo, to: &str, home: Option<&Path>) -> io::Result<Moved
         return Err(missing_folder(&disk, "connected"));
     }
     let made = make_folder(&folder, to.starts_with("./"))?;
-    let left = move_into(photo, &folder, &mark, (&sidecar_path, &sidecar))
-        .inspect_err(|_| remove_made(&made))?;
-    Ok(Moved { folder, left })
+    move_into(photo, &folder, &mark, (&sidecar_path, &sidecar)).inspect_err(|_| remove_made(&made))
 }
 
 fn refuse_locked(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
@@ -926,9 +916,7 @@ mod tests {
     #[test]
     fn a_pair_moves_whole_and_a_sidecar_with_nothing_left_goes() {
         let (tmp, a) = marked("./picks");
-        let moved = move_photo(&a, "./picks", None).unwrap();
-        assert_eq!(moved.folder, tmp.path().join("picks"));
-        assert_eq!(moved.left, None);
+        assert_eq!(move_photo(&a, "./picks", None).unwrap(), None);
         let file = |name: &str| (format!("picks/{name}"), name.to_owned());
         assert_eq!(all(tmp.path()), [file("a.jpg"), file("a.raf")]);
     }
@@ -982,12 +970,11 @@ mod tests {
             ("~/./dots/.", Some(there.join("dots"))),
         ] {
             let (tmp, a) = marked(to);
-            let moved = move_photo(&a, to, Some(there)).unwrap();
+            move_photo(&a, to, Some(there)).unwrap();
             let folder = folder.unwrap_or_else(|| {
                 let inside = to.trim_start_matches(['.', '/']);
                 tmp.path().join(inside)
             });
-            assert_eq!(moved.folder, folder, "{to}");
             assert_eq!(names(&folder), ["a.jpg", "a.raf"], "{to}");
         }
     }
@@ -1018,8 +1005,8 @@ mod tests {
         let tmp = folder(&[("a.raf", "a.raf")]);
         let to = tmp.path().join(".").to_str().unwrap().to_owned();
         mark(tmp.path(), &to);
-        let moved = move_photo(&photo(tmp.path(), "a"), &to, None).unwrap();
-        assert_eq!(moved.left, None);
+        let left = move_photo(&photo(tmp.path(), "a"), &to, None).unwrap();
+        assert_eq!(left, None);
         assert_eq!(names(tmp.path()), ["a.raf"]);
     }
 
@@ -1928,7 +1915,7 @@ mod tests {
         let error = going(&a, disk.path(), |going| going.rename()).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::CrossesDevices);
         assert_eq!(all(tmp.path()), before);
-        assert_eq!(move_photo(&a, &to, None).unwrap().left, None);
+        assert_eq!(move_photo(&a, &to, None).unwrap(), None);
         assert!(names(tmp.path()).is_empty());
         assert_eq!(paths(disk.path()), ["picks/a.jpg", "picks/a.raf"]);
 
@@ -2468,7 +2455,7 @@ mod tests {
         let mut moved = false;
         hooks::on_replace(move |_| {
             if !std::mem::replace(&mut moved, true) {
-                assert!(move_locked(&other, "./picks", None).unwrap().left.is_none());
+                assert!(move_locked(&other, "./picks", None).unwrap().is_none());
             }
         });
         let crop = crate::crop::Crop::new([0.1, 0.1, 0.5, 0.5]);
