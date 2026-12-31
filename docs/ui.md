@@ -393,7 +393,7 @@ When the last Cerno closed on an error, or didn't close properly, a warning show
 
 ### After an update
 
-The first start after an update shows the message "Updated to 0.2.0" near the bottom of the window (D-174). It stays until its Close button closes it. Its What's new button closes it too, and opens a dialog with that version's changes and a link to the changelog on GitHub. Page Up, Page Down, Home and End scroll a long list. When a warning about a crash shows at the same start, the message waits until that is closed.
+The first start after an update shows the message "Updated to 0.2.0" near the bottom of the window (D-174). It stays until its Close button closes it. Its What's new button closes it too, and opens that version's release page on GitHub. When a warning about a crash shows at the same start, the message waits until that is closed.
 
 ### Dialogs
 

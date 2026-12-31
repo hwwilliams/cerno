@@ -531,8 +531,8 @@ The [kill tests](test-plan.md#kill-tests) stop Cerno partway through these steps
 | From | Event | To |
 |---|---|---|
 | Nothing | This is the first start after an update | Message |
-| Message | What's new | Dialog |
-| Message or dialog | Close | Nothing |
+| Message | What's new | Nothing, with the release page open in the browser |
+| Message | Close | Nothing |
 
 - A file with a lock holds the newest version that has run. Of two windows that start together, one shows the message at most.
 
