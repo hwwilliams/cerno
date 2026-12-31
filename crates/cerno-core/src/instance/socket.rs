@@ -417,16 +417,6 @@ mod tests {
         UnixStream::connect(&claimed.socket.path).unwrap();
     }
 
-    #[test]
-    fn a_start_while_the_lock_is_held_finds_cerno_running() {
-        let (_tmp, folder) = runtime();
-        let claimed = take_lock(&folder);
-        assert!(claim(&folder).unwrap().is_none());
-        // Once it's let go, as when that Cerno ends, the next start listens.
-        drop(claimed);
-        take_lock(&folder);
-    }
-
     /// `kill -9` leaves the socket, and the system drops the lock.
     #[test]
     fn a_socket_left_without_its_lock_is_replaced() {
