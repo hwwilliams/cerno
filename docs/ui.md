@@ -199,7 +199,7 @@ Frames from one burst or bracket share a line under their thumbnails, in both la
 - A copy whose original is gone is a frame like the others when it kept its number.
 - Any other photo with no number ends the group. The frames after it can form a group of their own.
 - A duplicate or a view-only file is in no group and doesn't end one. The line breaks at one that sits between two frames.
-- Cerno reads the numbers in the background after a folder opens. A group shows once it has read all of its frames and the photos right before and after them, so a group doesn't grow on screen as numbers come in. When the photo right before the group may be an edited copy, the group also waits for the frame before that copy (D-131). When a photo joins or leaves the folder, its group keeps its old places until Cerno has read the new numbers.
+- Cerno reads the numbers in the background after a folder opens. All the groups show at once, when it has read every photo in the folder and its subfolders. So a group doesn't grow on screen as numbers come in. When a photo joins the folder or changes, the groups stay as they were until Cerno has read its number.
 
 ### Selecting photos
 

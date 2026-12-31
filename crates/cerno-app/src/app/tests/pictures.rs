@@ -193,7 +193,7 @@ fn shift_z_does_nothing_until_it_can_tell_where_the_focus_point_is() {
         let app = harness.state_mut();
         app.full_view = true;
         if let Some(focus) = focus {
-            app.details.set_focus(&key, focus);
+            app.details.loaded_mut(&key).focus = Some(focus);
         }
         if zoomed {
             app.zoom.centre_on(egui::pos2(0.5, 0.5));

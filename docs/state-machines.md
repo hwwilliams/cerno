@@ -179,7 +179,7 @@ Update this page in the same pull request as a change to one of these states or 
 | Outdated | A result of the current generation arrives | Loaded or failed |
 | Any | The folder is opened again, or the cache is emptied | Waiting |
 
-- Outdated details still show, but they no longer say which burst the photo is in.
+- Outdated details still show. The bursts are worked out again once no photo is waiting, being read or outdated.
 
 ### Picture
 

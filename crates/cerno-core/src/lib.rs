@@ -52,7 +52,7 @@ mod zone;
 
 pub use apply::{move_photo, target_folder, trash_photo};
 pub use border::{Border, BorderLayout, BorderShape, BorderText};
-pub use burst::{Run, bursts};
+pub use burst::{Member, bursts};
 pub use cache::{Cache, DEFAULT_LIMIT};
 pub use capture::{capture_time, sort_time};
 pub use crop::{Crop, SavedCrop};
