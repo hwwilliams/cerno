@@ -21,7 +21,7 @@ use crate::run::count;
 use crate::task::Task;
 
 /// The most numbers tried for one photo's name before it fails.
-const MOST_NUMBERS: u32 = 10_000;
+pub const MOST_NUMBERS: u32 = 10_000;
 
 /// What to do when a file already has the export's name (D-45).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

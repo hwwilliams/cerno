@@ -10,7 +10,7 @@ use std::time::SystemTime;
 use cerno_core::border::WordChoices;
 use cerno_core::export::{self, Export, FullSize, OutputFolder};
 use cerno_core::names::{NameOf, Named, Names, Pattern, date_of, file_name, name_all, repeats};
-use cerno_core::settings::name_parts;
+use cerno_core::settings::{export_folder_shape, name_parts};
 use cerno_core::{
     Border, ExportFolder, Format, MetadataChoices, NamePart, NameTag, Preset, SavedCrop, Scanned,
     Settings,
@@ -20,7 +20,9 @@ use eframe::egui;
 
 use crate::details::Details;
 use crate::dialog;
-use crate::export_run::{ExportRun, IfExists, Job, Order, Outcome, Protected, folder_text};
+use crate::export_run::{
+    ExportRun, IfExists, Job, MOST_NUMBERS, Order, Outcome, Protected, folder_text,
+};
 use crate::list::{self, Row};
 use crate::look;
 use crate::marks::{Marks, Unreadable};
@@ -33,10 +35,6 @@ use crate::show::{Filter, Show};
 
 /// The most bytes a file name can have on most disks.
 const MOST_NAME_BYTES: usize = 255;
-
-/// The highest number the export adds to a name a file already has (`IfExists::Number`), as the export
-/// run tries.
-const MOST_NUMBER: u32 = 10_000;
 
 /// How much of a file name a problem shows.
 const SHOWN_CHARS: usize = 40;
@@ -435,7 +433,7 @@ impl<'a> Plan<'a> {
             // A file already there with the name gets the export a number at the end, which can make the
             // name longer.
             let longest = |named: &Named| match picked.if_exists {
-                IfExists::Number => file_name(&named.stem, MOST_NUMBER),
+                IfExists::Number => file_name(&named.stem, MOST_NUMBERS),
                 _ => name_of(named),
             };
             if let Some(long) = named
@@ -609,11 +607,7 @@ impl NameCache {
 
 /// The output folder typed as `folder`, or what to do about it.
 fn output_folder(folder: &str) -> Result<OutputFolder, String> {
-    let draft = Settings {
-        export_folder: folder.to_owned(),
-        ..Settings::default()
-    };
-    if let Some(problem) = draft.export_folder_problem() {
+    if let Some(problem) = export_folder_shape(folder) {
         return Err(folder_advice(problem).to_owned());
     }
     OutputFolder::new(folder, list::home())

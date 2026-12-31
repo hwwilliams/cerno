@@ -201,8 +201,7 @@ impl OutputFolder {
     /// starts with `~/`.
     pub fn new(folder: &str, home: Option<&Path>) -> io::Result<OutputFolder> {
         if export_folder_shape(folder).is_some() {
-            let why = format!("photos can't be exported to the folder \"{folder}\"");
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+            return Err(io::ErrorKind::InvalidInput.into());
         }
         // Without the `.` parts and a `/` at the end, which name no other folder.
         let tidy = |path: &Path| -> PathBuf {
@@ -215,9 +214,7 @@ impl OutputFolder {
             Some(inside) => Ok(OutputFolder::Inside(tidy(Path::new(
                 inside.trim_start_matches('/'),
             )))),
-            None if folder.starts_with("~/") && home.is_none() => {
-                Err(io::Error::other("there is no home folder"))
-            }
+            None if folder.starts_with("~/") && home.is_none() => Err(io::ErrorKind::Other.into()),
             None => Ok(OutputFolder::At(tidy(&full_folder(folder, home)))),
         }
     }
