@@ -1,5 +1,7 @@
 //! The strip and the grid, and the photos in them.
 
+use std::ops::Range;
+
 use cerno_core::{DeleteMark, Mark, Settings};
 use eframe::egui::{self, emath::GuiRounding};
 
@@ -27,76 +29,26 @@ impl App {
             STRIP_BOX.x + 2.0 * CELL_MARGIN,
             cell_height(ui, STRIP_BOX.y),
         );
-        let reveal = std::mem::take(&mut self.reveal);
-        let jump = std::mem::take(&mut self.jump);
-        let mut picked = None;
-        let (current, other) = (self.current.index(), self.other());
-        let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
-        let changing = Changing {
-            scan: self.scan.as_ref(),
-            changed: &self.changed,
-        };
-        let bursts = &self.bursts;
-        let settings = &self.settings.in_use;
-        let selection = &self.selection;
-        let in_view = &mut self.in_view;
+        let count = self.rows.len();
+        let whole = cell.x * count as f32;
         // The mouse wheel scrolls the strip sideways, without Shift.
         ui.style_mut().always_scroll_the_only_direction = true;
         let area_name = ("strip", self.picks);
-        let mut area = egui::ScrollArea::horizontal()
-            .id_salt(area_name)
-            .auto_shrink(false);
-        if jump && let Some(i) = current {
-            forget_scroll(ui, area_name);
-            let whole = cell.x * rows.len() as f32;
+        let mut area = egui::ScrollArea::horizontal().id_salt(area_name);
+        if let Some(i) = self.jump_to(ui, area_name) {
             let offset = centred(i as f32 * cell.x, cell.x, ui.available_width(), whole);
             area = area.horizontal_scroll_offset(offset);
         }
-        area.show_viewport(ui, |ui, viewport| {
-            ui.set_width(cell.x * rows.len() as f32);
+        let at = |i: usize| egui::vec2(i as f32 * cell.x, 0.0);
+        self.photos(ui, area, cell, at, |ui, viewport| {
+            ui.set_width(whole);
             ui.set_height(cell.y);
-            let origin = ui.max_rect().min;
-            let at = |i: usize| origin + egui::vec2(i as f32 * cell.x, 0.0);
-            if reveal && let Some(i) = current {
-                ui.scroll_to_rect(egui::Rect::from_min_size(at(i), cell), None);
-            }
-            let shown =
-                current.is_some_and(|i| ui.is_rect_visible(egui::Rect::from_min_size(at(i), cell)));
-            *in_view = still_in_view(ui, *in_view || reveal, shown);
             // One cell past the right edge too, as egui's `show_rows` does, so its thumbnail
             // is loading before it scrolls into view.
-            let first = ((viewport.min.x / cell.x).floor().max(0.0) as usize).min(rows.len());
-            let end = ((viewport.max.x / cell.x).ceil().max(0.0) as usize + 1).min(rows.len());
-            let shown = &rows[first..end];
-            // The other side shows its thumbnail while its picture loads.
-            let beside = other.filter(|i| !(first..end).contains(i));
-            let beside = beside.and_then(|i| rows.get(i));
-            let wanted = shown.iter().chain(beside);
-            thumbs.want(wanted.map(|r| (r.key.as_path(), &r.photo)));
-            ui.skip_ahead_auto_ids(first);
-            for (row, i) in shown.iter().zip(first..) {
-                let rect = egui::Rect::from_min_size(at(i), cell);
-                let photo = Cell {
-                    row,
-                    mark: marks.get(&row.key),
-                    cropped: marks.applied_crop(&row.key).is_some(),
-                    bordered: marks.border(&row.key).is_some(),
-                    burst: bursts.shown(rows, i),
-                    on: current == Some(i),
-                    beside: other == Some(i),
-                    selected: selection.contains(&row.key),
-                };
-                let thumb = thumb_of(thumbs, changing, row);
-                let response = photo_cell(ui, rect, photo, settings, thumb);
-                if response.clicked() {
-                    picked = Some(i);
-                }
-                self.menu.open_on(&response, &row.photo);
-            }
+            let first = (viewport.min.x / cell.x).floor().max(0.0) as usize;
+            let end = (viewport.max.x / cell.x).ceil().max(0.0) as usize + 1;
+            first.min(count)..end.min(count)
         });
-        if let Some(i) = picked {
-            self.click_photo(ui, i);
-        }
     }
 
     /// The grid: rows of thumbnails, as many to a row as fit. Only the rows on
@@ -113,8 +65,47 @@ impl App {
         let cell_width = (width / columns as f32).floor();
         let thumb_height = ((cell_width - 2.0 * CELL_MARGIN).max(0.0) * 2.0 / 3.0).round();
         let cell = egui::vec2(cell_width, cell_height(ui, thumb_height));
-        let reveal = std::mem::take(&mut self.reveal);
+        let count = self.rows.len();
+        let lines = count.div_ceil(columns);
+        let whole = cell.y * lines as f32;
+        let area_name = ("grid", self.picks);
+        let mut area = egui::ScrollArea::vertical().id_salt(area_name);
+        if let Some(i) = self.jump_to(ui, area_name) {
+            let top = (i / columns) as f32 * cell.y;
+            area = area.vertical_scroll_offset(centred(top, cell.y, ui.available_height(), whole));
+        }
+        let at = |i: usize| {
+            let (line, column) = (i / columns, i % columns);
+            egui::vec2(column as f32 * cell.x, line as f32 * cell.y)
+        };
+        self.photos(ui, area, cell, at, |ui, viewport| {
+            ui.set_height(whole);
+            let first_line = (viewport.min.y / cell.y).floor().max(0.0) as usize;
+            let end_line = (viewport.max.y / cell.y).ceil().max(0.0) as usize + 1;
+            (first_line * columns).min(count)..(end_line * columns).min(count)
+        });
+    }
+
+    /// The photo that the scroll area `area_name` jumps to, when it's due to jump to the current one.
+    /// The area then forgets how far it was scrolled.
+    fn jump_to(&mut self, ui: &egui::Ui, area_name: (&str, u64)) -> Option<usize> {
         let jump = std::mem::take(&mut self.jump);
+        let current = self.current.index().filter(|_| jump)?;
+        forget_scroll(ui, area_name);
+        Some(current)
+    }
+
+    /// Draws the photos of the strip or the grid in `area`, each in a `cell` that `at` places from
+    /// the top left corner. `lay_out` makes room for all of them, and gives the ones to draw.
+    fn photos(
+        &mut self,
+        ui: &mut egui::Ui,
+        area: egui::ScrollArea,
+        cell: egui::Vec2,
+        at: impl Fn(usize) -> egui::Vec2,
+        lay_out: impl FnOnce(&mut egui::Ui, egui::Rect) -> Range<usize>,
+    ) {
+        let reveal = std::mem::take(&mut self.reveal);
         let mut picked = None;
         let (current, other) = (self.current.index(), self.other());
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
@@ -126,43 +117,23 @@ impl App {
         let settings = &self.settings.in_use;
         let selection = &self.selection;
         let in_view = &mut self.in_view;
-        let lines = rows.len().div_ceil(columns);
-        let area_name = ("grid", self.picks);
-        let mut area = egui::ScrollArea::vertical()
-            .id_salt(area_name)
-            .auto_shrink(false);
-        if jump && let Some(i) = current {
-            forget_scroll(ui, area_name);
-            let (top, whole) = ((i / columns) as f32 * cell.y, lines as f32 * cell.y);
-            let offset = centred(top, cell.y, ui.available_height(), whole);
-            area = area.vertical_scroll_offset(offset);
-        }
-        area.show_viewport(ui, |ui, viewport| {
-            ui.set_height(cell.y * lines as f32);
+        area.auto_shrink(false).show_viewport(ui, |ui, viewport| {
+            let drawn = lay_out(ui, viewport);
             let origin = ui.max_rect().min;
-            let at = |i: usize| {
-                let (line, column) = (i / columns, i % columns);
-                origin + egui::vec2(column as f32 * cell.x, line as f32 * cell.y)
-            };
+            let rect = |i: usize| egui::Rect::from_min_size(origin + at(i), cell);
             if reveal && let Some(i) = current {
-                ui.scroll_to_rect(egui::Rect::from_min_size(at(i), cell), None);
+                ui.scroll_to_rect(rect(i), None);
             }
-            let shown =
-                current.is_some_and(|i| ui.is_rect_visible(egui::Rect::from_min_size(at(i), cell)));
+            let shown = current.is_some_and(|i| ui.is_rect_visible(rect(i)));
             *in_view = still_in_view(ui, *in_view || reveal, shown);
-            let first_line = (viewport.min.y / cell.y).floor().max(0.0) as usize;
-            let end_line = (viewport.max.y / cell.y).ceil().max(0.0) as usize + 1;
-            let first = (first_line * columns).min(rows.len());
-            let end = (end_line * columns).min(rows.len());
-            let shown = &rows[first..end];
             // The other side shows its thumbnail while its picture loads.
-            let beside = other.filter(|i| !(first..end).contains(i));
+            let beside = other.filter(|i| !drawn.contains(i));
             let beside = beside.and_then(|i| rows.get(i));
-            let wanted = shown.iter().chain(beside);
+            let wanted = rows[drawn.clone()].iter().chain(beside);
             thumbs.want(wanted.map(|r| (r.key.as_path(), &r.photo)));
-            ui.skip_ahead_auto_ids(first);
-            for (row, i) in shown.iter().zip(first..) {
-                let rect = egui::Rect::from_min_size(at(i), cell);
+            ui.skip_ahead_auto_ids(drawn.start);
+            for i in drawn {
+                let row = &rows[i];
                 let photo = Cell {
                     row,
                     mark: marks.get(&row.key),
@@ -174,7 +145,7 @@ impl App {
                     selected: selection.contains(&row.key),
                 };
                 let thumb = thumb_of(thumbs, changing, row);
-                let response = photo_cell(ui, rect, photo, settings, thumb);
+                let response = photo_cell(ui, rect(i), photo, settings, thumb);
                 if response.clicked() {
                     picked = Some(i);
                 }
