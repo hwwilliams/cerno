@@ -25,6 +25,7 @@ use cerno_core::{
 use eframe::egui;
 
 use crate::list::{self, Row};
+use crate::run::cant;
 
 /// What a mark key marks the current photo for (D-28).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -441,15 +442,7 @@ pub struct Failed {
 impl fmt::Display for Failed {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let name = self.photo.base().to_string_lossy();
-        let action = self.action[usize::from(self.count > 1)];
-        match self.count {
-            1 => write!(f, "Can't {action} {name}: {}", self.error)?,
-            n => write!(
-                f,
-                "Can't {action} {n} photos. The first is {name}: {}",
-                self.error
-            )?,
-        }
+        f.write_str(&cant(self.action, self.count, &name, &self.error))?;
         match self.left_out.as_str() {
             "" => Ok(()),
             left_out => write!(f, ".{left_out}"),

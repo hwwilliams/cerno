@@ -11,6 +11,8 @@ use cerno_core::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::run::count;
+
 /// One photo in the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
@@ -250,10 +252,7 @@ pub fn title(path: &str, photos: usize, subfolders: usize) -> String {
     let photos = self::photos(photos);
     match subfolders {
         0 => format!("{path} · {photos}"),
-        n => format!(
-            "{path} · {photos}, including {}",
-            count(n, "subfolder", "subfolders")
-        ),
+        n => format!("{path} · {photos}, including {}", count(n, "subfolder")),
     }
 }
 
@@ -348,11 +347,7 @@ pub fn progress(listed: bool, done: bool) -> Option<&'static str> {
 
 /// A number of photos, such as "1 photo" or "12 photos".
 pub fn photos(n: usize) -> String {
-    count(n, "photo", "photos")
-}
-
-fn count(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
+    count(n, "photo")
 }
 
 #[cfg(test)]
