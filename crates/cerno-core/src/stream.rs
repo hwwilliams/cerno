@@ -428,8 +428,9 @@ impl Scanned {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::watch::tests::wait_for;
     use std::fs::{self, File};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     /// Photo files with no EXIF, so each sorts by its modified time, given in minutes.
     fn shoot(files: &[(&str, i64)]) -> tempfile::TempDir {
@@ -522,11 +523,7 @@ mod tests {
         let updates = finish(&mut scan);
         // One wake for each update, and one when the scan's threads end, just after `wait` sees
         // the end.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while woken.load(Ordering::Relaxed) < updates + 1 {
-            assert!(Instant::now() < deadline, "no wake at the end");
-            thread::sleep(Duration::from_millis(1));
-        }
+        wait_for(|| (woken.load(Ordering::Relaxed) > updates).then_some(()));
         assert_eq!(woken.load(Ordering::Relaxed), updates + 1);
         let scanned = scan.scanned();
         assert!(scanned.is_done() && scanned.is_listed());
@@ -544,12 +541,10 @@ mod tests {
     fn poll_takes_in_updates_until_the_scan_ends() {
         let tmp = shoot(&[("a.jpg", 2), ("x/b.jpg", 1)]);
         let mut scan = Scan::start(tmp.path().to_path_buf(), || {});
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !scan.scanned().is_done() {
-            assert!(Instant::now() < deadline, "the scan never ended");
+        wait_for(|| {
             scan.poll();
-            thread::sleep(Duration::from_millis(1));
-        }
+            scan.scanned().is_done().then_some(())
+        });
         assert_eq!(bases(&scan.scanned().view(tmp.path()).unwrap()), ["b", "a"]);
         assert!(!scan.poll());
     }
