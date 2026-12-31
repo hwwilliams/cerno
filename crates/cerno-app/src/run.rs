@@ -186,9 +186,7 @@ fn act(job: &Job, places: &Places) -> io::Result<Option<String>> {
                 .ok_or_else(|| io::Error::other("Cerno has no trash to use"))?;
             trash_photo(&job.photo, trash).map(|()| None)
         }
-        Mark::Move(to) => {
-            move_photo(&job.photo, to, places.home.as_deref()).map(|moved| moved.left)
-        }
+        Mark::Move(to) => move_photo(&job.photo, to, places.home.as_deref()),
     }
 }
 
