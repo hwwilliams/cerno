@@ -1483,7 +1483,6 @@ pub(crate) mod tests {
                     name: n.to_string(),
                     kind: cerno_core::Kind::Jpg,
                     subfolder: None,
-                    duplicate: false,
                 }
             })
             .collect()

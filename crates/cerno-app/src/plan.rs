@@ -435,12 +435,11 @@ mod tests {
     fn a_duplicate_takes_no_place_while_the_marks_are_read_again() {
         let delete = Some(Mark::Delete);
         let mut shoot = shoot(&[delete, None], &[]);
-        // As a.JPG would be beside a.jpg. It has no sidecar, so it's never marked (D-86).
-        let duplicate = Row {
-            key: shoot.key("a").with_extension("JPG"),
-            duplicate: true,
-            ..shoot.rows[0].clone()
-        };
+        // As a.raf would be beside a.RAF. It has no sidecar, so it's never marked (D-86).
+        let [first, key] = ["RAF", "raf"].map(|kind| shoot.key("a").with_extension(kind));
+        let mut duplicate = shoot.rows[0].clone();
+        duplicate.photo = cerno_core::pair([first, key.clone()]).remove(1);
+        duplicate.key = key;
         shoot.rows.push(duplicate);
         shoot.update("ab", "ab");
         assert_eq!(shoot.groups(), ["day1: trash: a"]);
