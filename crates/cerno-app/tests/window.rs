@@ -184,6 +184,14 @@ fn the_top_bars_buttons_do_what_their_keys_do() {
     }
     press(&mut harness, egui::Key::G);
     assert_eq!(lit_layouts(&harness), [false, true]);
+    // Two photos side by side show with the strip, and Grid goes back.
+    press(&mut harness, egui::Key::S);
+    for (name, lit) in [("Strip", [true, false]), ("Grid", [false, true])] {
+        assert_eq!(lit_layouts(&harness), [true, false], "before {name}");
+        tool(&harness, name).click();
+        harness.run();
+        assert_eq!(lit_layouts(&harness), lit, "after a click on {name}");
+    }
 
     for (name, shows) in [
         ("Export", "Output folder"),
