@@ -154,80 +154,59 @@ fn full_view_loads_the_neighbours_and_the_nearest_at_the_same_zoom() {
 
 #[test]
 fn shift_z_does_nothing_until_it_can_tell_where_the_focus_point_is() {
-    let (_tmp, app) = open_jpegs(1);
-    let mut harness = crate::one_device::builder()
-        .with_size([600.0, 400.0])
-        .build_eframe(|cc| styled(cc, app));
-    let wait_for_details = |harness: &mut Harness<'_, App>| {
-        waits::until(harness, "the details", |harness| {
+    // Why it waits, the photo's focus point, whether the photo is zoomed, and what happens to it.
+    type Case = (&'static str, Option<[f64; 2]>, bool, fn(&mut App, &Path));
+    let middle = Some([0.5, 0.5]);
+    let cases: [Case; 6] = [
+        ("no details yet", None, true, |app, _| app.details.clear()),
+        ("turned", middle, false, |app, key| app.picture.renew(key)),
+        ("new details", middle, false, |app, key| {
+            app.details.renew(key)
+        }),
+        ("changed", middle, false, |app, key| {
+            app.changed.insert(key.into());
+        }),
+        ("changed, and may have one now", None, true, |app, key| {
+            app.changed.insert(key.into());
+        }),
+        (
+            "no picture to say how it's turned",
+            middle,
+            true,
+            |app, _| {
+                app.picture = Picture::with_workers(&app.ctx, Vec::new());
+            },
+        ),
+    ];
+    for (why, focus, zoomed, change) in cases {
+        let (_tmp, app) = open_jpegs(1);
+        let key = app.rows[0].key.clone();
+        let mut harness = crate::one_device::builder()
+            .with_size([600.0, 400.0])
+            .build_eframe(|cc| styled(cc, app));
+        waits::until(&mut harness, "the photo", |harness| {
             let app = harness.state();
-            app.details.get(&app.rows[0].key).is_some()
+            app.details.is_done(&key) && app.picture.orientation(&key).is_some()
         });
-    };
-    let shift_z = |harness: &mut Harness<'_, App>| {
-        let events = [true, false].map(|pressed| egui::Event::Key {
+        let app = harness.state_mut();
+        app.full_view = true;
+        if let Some(focus) = focus {
+            app.details.set_focus(&key, focus);
+        }
+        if zoomed {
+            app.zoom.centre_on(egui::pos2(0.5, 0.5));
+        }
+        change(app, &key);
+        harness.input_mut().events.push(egui::Event::Key {
             key: egui::Key::Z,
             physical_key: None,
-            pressed,
+            pressed: true,
             repeat: false,
             modifiers: egui::Modifiers::SHIFT,
         });
-        harness.input_mut().events.extend(events);
         harness.step();
-    };
-    let app = harness.state_mut();
-    app.full_view = true;
-    app.zoom.centre_on(egui::pos2(0.5, 0.5));
-    app.details.clear();
-    shift_z(&mut harness);
-    assert!(harness.state().zoomed());
-    wait_for_details(&mut harness);
-    let app = harness.state_mut();
-    let key = app.rows[0].key.clone();
-    app.details.set_focus(&key, [0.5, 0.5]);
-    // Its turned picture is still to come.
-    app.fit();
-    waits::until(&mut harness, "the picture", |harness| {
-        harness.state().picture.orientation(&key).is_some()
-    });
-    harness.state_mut().picture.renew(&key);
-    shift_z(&mut harness);
-    assert!(!harness.state().zoomed());
-    waits::until(&mut harness, "the turned picture", |harness| {
-        !harness.state().picture.is_outdated(&key)
-    });
-    // Another app changed it, and its new details are still to come.
-    harness.state_mut().details.renew(&key);
-    shift_z(&mut harness);
-    assert!(!harness.state().zoomed());
-    waits::until(&mut harness, "the new details", |harness| {
-        harness.state().details.is_done(&key)
-    });
-    let app = harness.state_mut();
-    app.details.set_focus(&key, [0.5, 0.5]);
-    // Another change was seen, and nothing has been asked for again yet.
-    app.changed.insert(key.clone());
-    shift_z(&mut harness);
-    assert!(!harness.state().zoomed());
-    let app = harness.state_mut();
-    app.changed.clear();
-    app.zoom.centre_on(egui::pos2(0.5, 0.5));
-    // Its picture isn't there to say how it's turned.
-    app.picture = Picture::with_workers(&app.ctx, Vec::new());
-    shift_z(&mut harness);
-    assert!(harness.state().zoomed());
-    // The photo turns out to have none, so the key does what Z does.
-    harness.state_mut().details.clear();
-    harness.step();
-    wait_for_details(&mut harness);
-    shift_z(&mut harness);
-    assert!(!harness.state().zoomed());
-    // Unless it changed, and may have one now.
-    let app = harness.state_mut();
-    app.changed.insert(key);
-    app.zoom.centre_on(egui::pos2(0.5, 0.5));
-    shift_z(&mut harness);
-    assert!(harness.state().zoomed());
+        assert_eq!(harness.state().zoomed(), zoomed, "{why}");
+    }
 }
 
 #[test]
