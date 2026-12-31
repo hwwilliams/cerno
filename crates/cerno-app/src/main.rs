@@ -192,13 +192,14 @@ fn main() -> eframe::Result {
     // Once the window has closed and its files are saved, the new version opens on the same folder
     // (D-135). This comes after the socket closes, so the new version doesn't hand its folder to
     // this one, and after the marker is finished, so it doesn't report a crash.
-    // A folder that was accepted and hasn't opened when the window closes opens in a new one (#491),
-    // even after an error. Only on Linux does a later start quit once its folder is accepted.
-    // Neither opens when a signal asked Cerno to quit (D-157).
+    // When a folder was accepted and hasn't opened when the window closes, Cerno starts again on it
+    // (#491), even after an error. When another Cerno is open by then, that one takes the folder. Only
+    // on Linux does a later start quit once its folder is accepted.
+    // Neither happens when a signal asked Cerno to quit (D-157).
     let opens_again = !asked_to_quit.load(Ordering::Relaxed);
     if opens_again && let Some(path) = closing.left_over().filter(|_| cfg!(target_os = "linux")) {
         if let Err(e) = reopen_command(&place, args.new_window, &path).spawn() {
-            log::error!("Can't open {} in a new window: {e}", path.display());
+            log::error!("Can't start Cerno again on {}: {e}", path.display());
         }
     } else if opens_again
         && ended.is_ok()
