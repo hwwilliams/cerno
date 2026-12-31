@@ -25,7 +25,6 @@ use crate::export_run::{
 use crate::list::{self, Row};
 use crate::look;
 use crate::marks::{Marks, Unreadable};
-use crate::run::count;
 use crate::selection::Selection;
 use crate::settings_dialog::export::{FOLDER, PATTERN, folder_advice, pattern_advice};
 use crate::settings_dialog::metadata::line_name;
@@ -397,14 +396,6 @@ impl<'a> Plan<'a> {
         };
         if let Some(named) = &named {
             let (named, _) = &**named;
-            let repeated = repeats(named);
-            if repeated > 0 && !settings.number_repeated_names {
-                problems.push(format!(
-                    "{} would repeat a name. Add {{name}} or {{n}} to the pattern, or turn on \
-                     numbering in Settings.",
-                    count(repeated, "file"),
-                ));
-            }
             // A file already there with the name gets the export a number at the end, which can make the
             // name longer.
             let longest = |named: &Named| match picked.if_exists {
@@ -1519,14 +1510,14 @@ mod tests {
     }
 
     #[test]
-    fn repeated_names_get_a_number_or_keep_export_off_as_settings_say() {
-        let mut shoot = shoot(&[None, None, None]);
+    fn repeated_names_get_a_number_and_the_summary_says_so() {
+        let shoot = shoot(&[None, None, None]);
+        let window = shoot.window();
         let picked = Picked {
             which: Some(Which::Shown),
             pattern: "{preset}".to_owned(),
-            ..Picked::new(&shoot.window())
+            ..Picked::new(&window)
         };
-        let window = shoot.window();
         let plan = Plan::new(&picked, &window, &mut NameCache::default());
         assert!(plan.is_ready());
         assert_eq!(
@@ -1536,19 +1527,6 @@ mod tests {
         assert!(plan.summary(&picked).ends_with(
             "First file: 24-mp.jpg. 2 files repeat a name, so a number is added to the end: _2, _3…"
         ));
-
-        shoot.settings.number_repeated_names = false;
-        let window = shoot.window();
-        let plan = Plan::new(&picked, &window, &mut NameCache::default());
-        assert!(!plan.is_ready());
-        let problem = "2 files would repeat a name. Add {name} or {n} to the pattern, or turn on \
-                       numbering in Settings.";
-        assert_eq!(plan.problems, [problem]);
-        let picked = Picked {
-            pattern: "{preset}_{n}".to_owned(),
-            ..picked
-        };
-        assert!(Plan::new(&picked, &window, &mut NameCache::default()).is_ready());
     }
 
     #[test]

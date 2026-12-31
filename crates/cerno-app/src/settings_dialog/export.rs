@@ -1,5 +1,5 @@
-//! The Export section of the Settings dialog: the folder export starts with (D-45), how it names
-//! files, and whether repeated names get a number (D-46).
+//! The Export section of the Settings dialog: the folder export starts with (D-45), and how it names
+//! files (D-46).
 
 use cerno_core::{FolderProblem, PatternProblem, Settings};
 use eframe::egui;
@@ -12,9 +12,6 @@ pub(crate) const FOLDER: &str = "Output folder";
 
 /// The field for the file-name pattern.
 pub(crate) const PATTERN: &str = "File names";
-
-/// The switch for numbering repeated names.
-const NUMBER: &str = "Add a number to the end when file names repeat";
 
 impl SettingsDialog {
     /// Picks the output folder.
@@ -121,9 +118,6 @@ impl Open {
         if let Some(problem) = edited.pattern_problem() {
             look::Warning::new(ui, &pattern_advice(&problem), ui.available_width()).show(ui);
         }
-        ui.add_space(8.0);
-        look::checkbox(ui, &mut self.draft.number_repeated_names, NUMBER);
-        ui.weak("When this is off, two photos that would get the same name stop the export.");
         clicked
     }
 }
@@ -136,9 +130,7 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     use super::super::Section;
-    use super::super::tests::{
-        click, click_save, dialog, is_off, open_at, shown, switch_is_kept, type_in,
-    };
+    use super::super::tests::{click, click_save, dialog, is_off, open_at, shown, type_in};
     use super::*;
 
     fn saved(file: &Path) -> Settings {
@@ -194,7 +186,8 @@ mod tests {
     fn spaces_written_by_hand_stay() {
         let text = "[export]\nfolder = \"./out \"\nname_pattern = \"{n} \"\n";
         let (_tmp, file, mut harness) = open_at(Section::Export, text);
-        click(&mut harness, NUMBER);
+        click(&mut harness, "Viewing");
+        click(&mut harness, "Sharpen developed raws");
         click_save(&mut harness);
         let settings = saved(&file);
         assert_eq!(settings.export_folder, "./out ");
@@ -221,13 +214,6 @@ mod tests {
         harness.get_by_label_contains("changed by hand");
         harness.get_by_label_contains("Cerno doesn't know {size}.");
         assert!(!harness.state().open.as_ref().unwrap().is_changed());
-    }
-
-    #[test]
-    fn numbering_repeated_names_can_be_turned_off_and_on() {
-        switch_is_kept(Section::Export, NUMBER, true, |settings| {
-            settings.number_repeated_names
-        });
     }
 
     #[test]
@@ -273,7 +259,7 @@ mod tests {
         let mut dialog = dialog(None, None, "/none".into());
         dialog.section = Section::Export;
         let harness = shown(dialog);
-        for label in [FOLDER, PATTERN, NUMBER, "Browse… for the output folder"] {
+        for label in [FOLDER, PATTERN, "Browse… for the output folder"] {
             assert!(is_off(&harness, label), "{label}");
         }
     }

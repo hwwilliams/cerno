@@ -61,8 +61,6 @@ struct Case {
     pattern: String,
     output: &'static str,
     if_exists: IfExists,
-    /// Settings add a number to a name that two photos would get, or keep Export off.
-    numbered: bool,
 }
 
 fn spec() -> impl Strategy<Value = Spec> {
@@ -94,22 +92,18 @@ fn case() -> impl Strategy<Value = Case> {
         pattern,
         select(&OUTPUTS[..]),
         if_exists,
-        prop::bool::weighted(0.8),
     )
-        .prop_map(
-            |(mut specs, filled, pattern, output, if_exists, numbered)| {
-                let mut seen = BTreeSet::new();
-                specs.retain(|s| seen.insert((s.shoot, s.base)));
-                Case {
-                    specs,
-                    filled,
-                    pattern,
-                    output,
-                    if_exists,
-                    numbered,
-                }
-            },
-        )
+        .prop_map(|(mut specs, filled, pattern, output, if_exists)| {
+            let mut seen = BTreeSet::new();
+            specs.retain(|s| seen.insert((s.shoot, s.base)));
+            Case {
+                specs,
+                filled,
+                pattern,
+                output,
+                if_exists,
+            }
+        })
 }
 
 /// Writes a file that isn't there yet. A disk that ignores letter case may have it under another
@@ -219,16 +213,12 @@ fn name_key(file: &Path) -> (PathBuf, String) {
 }
 
 /// The rows of the photos in view, outside the export folder (D-31), and what an export of all of
-/// them would do once the dialog has filled in the names. An error when Settings keep Export off, as for a
-/// pattern that gives two photos one name, and then the problems the dialog says.
-fn export_order(case: &Case, root: &Path) -> Result<(Vec<Row>, Order), Vec<String>> {
+/// them would do once the dialog has filled in the names.
+fn export_order(case: &Case, root: &Path) -> (Vec<Row>, Order) {
     let shoot = root.join("shoot");
     let mut scan = Scan::start(shoot.clone(), || {});
     while scan.wait() {}
-    let settings = Settings {
-        number_repeated_names: case.numbered,
-        ..Settings::default()
-    };
+    let settings = Settings::default();
     let export_folder = ExportFolder::new(&settings.export_folder, None);
     let rows = list::rows_leaving_out(scan.scanned(), &shoot, &export_folder);
     let ctx = egui::Context::default();
@@ -269,9 +259,9 @@ fn export_order(case: &Case, root: &Path) -> Result<(Vec<Row>, Order), Vec<Strin
         ..Picked::new(&window)
     };
     let plan = Plan::new(&picked, &window, &mut NameCache::default());
-    let problems = plan.problems.clone();
-    let order = plan.order(&picked, &window).ok_or(problems)?;
-    Ok((rows, order))
+    assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+    let order = plan.order(&picked, &window).unwrap();
+    (rows, order)
 }
 
 /// The paths of `files`, by their `name_key`.
@@ -289,18 +279,7 @@ fn export_keeps_off_the_photos_names(case: &Case) -> Result<(), TestCaseError> {
     let tmp = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(tmp.path()).unwrap();
     make(case, &root);
-    let (rows, order) = match export_order(case, &root) {
-        Ok(ready) => ready,
-        // Only two photos with one name keep Export off, and only with numbering off in Settings.
-        Err(problems) => {
-            let repeats = |problem: &String| problem.contains("would repeat a name");
-            prop_assert!(
-                !case.numbered && !problems.is_empty() && problems.iter().all(repeats),
-                "{problems:?}"
-            );
-            return Ok(());
-        }
-    };
+    let (rows, order) = export_order(case, &root);
     let jobs = order.jobs.len();
     let before = files(&root);
     let photos_before = photos(&root);

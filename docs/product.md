@@ -60,7 +60,7 @@ A decision gets a row when someone who doesn't know the reason could undo it by 
 | D-43 | Stepping back to Free clears the box, so a free crop always starts with a drag. |
 | D-44 | The export dialog offers this photo, the selected photos, and the photos shown, which follow the filter (user, 2026-12-30). View-only files are left out of all of them (D-180). |
 | D-45 | An export folder that starts with `./` is inside each photo's own folder. When a file with the export name already exists, a number is added by default. Skip and Replace are the other choices. Replace never overwrites a photo's own files. |
-| D-46 | Export file names come from a pattern in Settings. When two photos would get the same name, a setting decides whether a number is added to the end or the export is blocked. |
+| D-46 | Export file names come from a pattern in Settings. When two photos would get the same name, a number is added to the end (user, 2026-12-30). |
 | D-47 | Export runs in the background with a progress bar, so culling can go on. A Stop button beside the bar finishes the photo it's on and keeps the files already saved. Closing Cerno does the same. One export runs at a time, and it can hold any number of photos. |
 | D-48 | The starting size presets are 24 MP (6000 px long side, quality 90), Full size (quality 85), Under 10 MB (full size, quality 95, at most 10 MB), 4K (3840 px, quality 90), Share (2048 px, quality 85) and Instagram (1440 px, quality 90). |
 | D-49 | A preset's JPEG quality is from 50 to 100. A preset can set a maximum file size. Export then lowers the quality until the file fits, to 50 at the lowest. A photo that is still too big isn't saved, and Cerno says so. |
