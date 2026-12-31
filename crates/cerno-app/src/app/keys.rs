@@ -18,7 +18,6 @@ impl App {
             || self.export.is_open()
             || self.menu.is_open()
             || self.update_dialog.is_open()
-            || self.updated.is_dialog_open()
     }
 
     /// Whether the keys act on the photos. A dialog takes them while it's open, and so does a text

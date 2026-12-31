@@ -101,7 +101,6 @@ impl App {
         self.picture.sharpen_raws(self.settings.in_use.sharpen_raws);
         self.key_list.show(ctx);
         self.show_update_dialog(ctx);
-        self.updated.show_dialog(ctx);
         self.show_mark_dialogs(ctx);
         self.show_export(ctx);
         if let Some(Picked { entry, file, photo }) = self.menu.show(ctx) {
@@ -129,7 +128,7 @@ impl App {
         }
         // The two never show at once, so a small window has room for the one there is.
         if room == 0.0 {
-            room = self.updated.show_message(ctx);
+            room = self.updated.show(ctx);
         }
         self.notice.show(ctx, room, None);
     }
@@ -299,7 +298,6 @@ impl App {
         self.clear.close();
         self.export.close();
         self.update_dialog.close(self.installing.state());
-        self.updated.close_dialog();
         self.menu.close();
     }
 }
