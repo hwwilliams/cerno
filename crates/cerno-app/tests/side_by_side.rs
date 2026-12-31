@@ -317,7 +317,7 @@ fn zoom_and_pan_move_both_the_landscape_and_the_portrait_together() {
 }
 
 #[test]
-fn the_captions_line_up_below_the_photos_in_the_strip_and_the_grid_of_the_smallest_window() {
+fn the_captions_line_up_below_the_photos_in_every_view_of_the_smallest_window() {
     let a = solid_jpeg(1200, 800, RED);
     let b = solid_jpeg(800, 1200, BLUE);
     let tmp = folder(&[("a.jpg", a), ("b.jpg", b)]);
@@ -325,9 +325,11 @@ fn the_captions_line_up_below_the_photos_in_the_strip_and_the_grid_of_the_smalle
     press(&mut h, Key::S);
     h.set_size(MIN_SIZE.into());
     h.run();
-    for view in ["strip", "grid"] {
-        if view == "grid" {
-            press(&mut h, Key::G);
+    for view in ["strip", "grid", "full view"] {
+        match view {
+            "grid" => press(&mut h, Key::G),
+            "full view" => press(&mut h, Key::Enter),
+            _ => {}
         }
         pair(&mut h, ["a", "b"], 0);
         if view == "grid" {
