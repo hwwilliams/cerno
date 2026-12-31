@@ -50,7 +50,7 @@ mod webp;
 pub mod xmp;
 mod zone;
 
-pub use apply::{Moved, move_photo, target_folder, trash_photo};
+pub use apply::{move_photo, target_folder, trash_photo};
 pub use border::{Border, BorderLayout, BorderShape, BorderText};
 pub use burst::{Run, bursts};
 pub use cache::{Cache, DEFAULT_LIMIT};
