@@ -181,7 +181,7 @@ impl App {
             if *key == egui::Key::U && !*repeat {
                 self.held_u.back = shift;
             }
-            let (full_view, layout) = (self.full_view, self.layout);
+            let (full_view, layout) = (self.full_view, self.shown_layout());
             // Full view's keys, held down, are still full view's, though they act once.
             let comparing = self.compare.is_some();
             let can_zoom = full_view || comparing;
@@ -276,7 +276,11 @@ impl App {
             // With no folder there's nothing to show, apply or export.
             Act::FullView | Act::Open(Dialog::Apply | Dialog::Export) if self.scan.is_none() => {}
             // The current photo stays current, and the new layout scrolls to it.
-            Act::Layout => self.layout = self.layout.toggled(),
+            Act::Layout => {
+                let shown = self.shown_layout();
+                self.stop_comparing();
+                self.layout = shown.toggled();
+            }
             Act::FullView => {
                 self.full_view = !self.full_view;
                 // Opened on this photo, so the scan can't put another in its place.
@@ -332,7 +336,7 @@ impl App {
             Act::Open(Dialog::Apply) => self.apply.open(),
             Act::Open(Dialog::Export) => self.export.open(),
             Act::Move(step) => {
-                let columns = if self.layout == Layout::Grid && !self.full_view {
+                let columns = if self.shown_layout() == Layout::Grid && !self.full_view {
                     self.columns
                 } else {
                     1

@@ -290,6 +290,7 @@ The layout, full view, side by side, crop mode and border mode are separate fiel
 | Full view | Enter or Esc | The layout from before |
 | Strip, grid or full view | S, with exactly two photos selected, or else with a next photo | Side by side |
 | Side by side | S or Esc, or either of its photos leaves the list | The view from before |
+| Side by side in the browser view | G | Grid |
 | Any of these | C, on a photo that can be cropped | Crop mode |
 | Any of these | B, on a photo that can have a border | Border mode |
 | Crop or border mode | Save, Cancel or Remove | The view from before |
