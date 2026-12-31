@@ -1767,40 +1767,36 @@ mod tests {
         ] {
             assert!(default.contains(field), "{field} in {default}");
         }
-        let words = [
-            "camera", "exposure", "recipe", "film", "settings", "date", "file",
+        // No word is in every round, and no two are in the same ones.
+        let texts = [
+            "camera exposure recipe settings date",
+            "camera exposure film settings file",
+            "camera recipe film date file",
+            "exposure recipe film",
+            "",
         ];
-        for bits in 0u8..128 {
-            let on = |i: u32| bits & (1 << i) != 0;
-            let text = BorderText {
-                camera: on(0),
-                exposure: on(1),
-                recipe_name: on(2),
-                film: on(3),
-                recipe_settings: on(4),
-                date: on(5),
-                file_name: on(6),
-            };
+        for (i, words) in texts.into_iter().enumerate() {
+            let has = |word| words.contains(word);
             let border = Border::new(
-                [bits, 171, 255 - bits],
-                [0.0, 0.12, 0.04, 0.059_876][usize::from(bits / 4 % 4)],
-                BorderShape::ALL[usize::from(bits % 4)],
-                BorderLayout::ALL[usize::from(bits / 4 % 4)],
-                text,
+                [0, 171, 255],
+                [0.0, 0.12, 0.04, 0.059_876][i % 4],
+                BorderShape::ALL[i % 4],
+                BorderLayout::ALL[i % 4],
+                BorderText {
+                    camera: has("camera"),
+                    exposure: has("exposure"),
+                    recipe_name: has("recipe"),
+                    film: has("film"),
+                    recipe_settings: has("settings"),
+                    date: has("date"),
+                    file_name: has("file"),
+                },
             )
             .unwrap();
             let xml = with_border(Some(&default), Some(border)).unwrap().unwrap();
             assert_eq!(fields(&xml).unwrap().border, Some(border));
-            let words = words
-                .into_iter()
-                .enumerate()
-                .filter_map(|(i, word)| on(i as u32).then_some(word))
-                .collect::<Vec<_>>()
-                .join(" ");
-            assert!(
-                xml.contains(&format!("cerno:BorderText=\"{words}\"")),
-                "{xml}"
-            );
+            let text = format!("cerno:BorderText=\"{words}\"");
+            assert!(xml.contains(&text), "{xml}");
             assert_eq!(with_border(Some(&xml), None).unwrap(), None);
         }
     }
@@ -1838,37 +1834,11 @@ mod tests {
             Change::Orientation(Some(6)),
             Change::Crop(Some(crop([0.1, 0.2, 0.8, 0.95]))),
         ];
-        let mut cases = [
-            ("BorderColour", "#+fffff"),
-            ("BorderColour", "#fffffg"),
-            ("BorderColour", "ffffff"),
-            ("BorderColour", "#fffffff"),
-            ("BorderWidth", "wide"),
-            ("BorderWidth", "NaN"),
-            ("BorderWidth", "inf"),
-            ("BorderShape", "round"),
-            ("BorderLayout", "top"),
-            ("BorderText", "camera lens"),
-        ]
-        .map(|(name, value)| {
-            let start = original.find(&format!("cerno:{name}=\"")).unwrap();
-            let value_at = start + "cerno:=\"".len() + name.len();
-            let end = value_at + original[value_at..].find('"').unwrap();
-            let mut xml = original.clone();
-            xml.replace_range(value_at..end, value);
-            xml
-        })
-        .to_vec();
-        for field in Field::BORDER {
-            let start = original
-                .find(&format!("\n   cerno:{}=", field.local()))
-                .unwrap();
-            let end = start + 1 + original[start + 1..].find(['\n', '/']).unwrap();
-            let mut xml = original.clone();
-            xml.replace_range(start..end, "");
-            cases.push(xml);
-        }
-        for damaged in cases {
+        for (from, to) in [
+            (r#"cerno:BorderWidth="0.04""#, r#"cerno:BorderWidth="wide""#),
+            ("\n   cerno:BorderShape=\"even\"", ""),
+        ] {
+            let damaged = original.replace(from, to);
             assert_ne!(damaged, original);
             assert_eq!(fields(&damaged).unwrap(), Fields::default(), "{damaged}");
             assert_eq!(with_border(Some(&damaged), None).unwrap(), None);

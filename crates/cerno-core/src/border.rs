@@ -288,9 +288,11 @@ mod tests {
             "",
             "#ffffff 0.04 even tiers",
             "#fffff 0.04 even tiers camera",
+            "#+fffff 0.04 even tiers camera",
             "#ffffff wide even tiers camera",
             "#ffffff NaN even tiers camera",
             "#ffffff 0.04 round tiers camera",
+            "#ffffff 0.04 even top camera",
             "#ffffff 0.04 even tiers lens",
         ] {
             assert_eq!(Border::from_line(damaged), None, "{damaged}");
