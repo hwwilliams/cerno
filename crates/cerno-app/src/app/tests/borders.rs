@@ -1,6 +1,7 @@
 //! Borders in the window.
 
 use super::*;
+use crate::border_mode::BarButton;
 
 #[test]
 fn a_border_badge_follows_the_crop_badge_in_the_strip_and_grid() {
@@ -115,4 +116,19 @@ fn a_new_border_starts_from_the_last_one_saved_also_after_a_restart() {
     // A line that isn't a border counts as none saved.
     storage.set_string(LAST_BORDER, "#336699 wide".into());
     assert_eq!(next(&storage), (None, None));
+}
+
+#[test]
+fn a_border_isnt_saved_while_the_picture_is_loading() {
+    let tmp = shoot(&["a.jpg"]);
+    let ctx = egui::Context::default();
+    let mut app = App::new(&ctx, Some(tmp.path().into()), None);
+    settle(&mut app);
+    // No frame has asked for the picture yet, and it won't load.
+    app.border_key(&ctx);
+    app.border_bar(BarButton::Save, &ctx);
+    assert!(app.border_mode.is_some());
+    assert!(app.marks.border(&app.rows[0].key).is_none());
+    let texts: Vec<_> = app.notice.texts().collect();
+    assert_eq!(texts, ["The picture is still loading."]);
 }

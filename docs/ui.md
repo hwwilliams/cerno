@@ -331,7 +331,7 @@ C starts crop mode (D-25). Crop mode has two kinds of crop, and both show the sa
 In both kinds, the mouse wheel, a pinch and Z zoom, and a middle-button drag pans (D-36). Esc leaves zoom first, then crop mode.
 
 The crop bar takes the place of the strip, or of the grid, while crop mode is on (D-113). It has the ratios and three buttons:
-- **Save** (Enter) writes the crop to the sidecar and leaves crop mode.
+- **Save** (Enter) writes the crop to the sidecar and leaves crop mode. While the photo's picture is still loading, Save changes nothing, and a message says so.
 - **Cancel** (Esc) leaves crop mode and drops the changes made since C was pressed. A crop saved earlier stays as it was.
 - **Remove crop** (Backspace) deletes the crop saved in the sidecar, so the photo goes back to its full frame. The button shows only when the photo has a saved crop. It's there for one that can't be read too (#471).
 
