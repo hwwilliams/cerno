@@ -3822,7 +3822,8 @@ fn full_view_shows_how_far_its_zoomed_with_z_the_wheel_and_a_pinch() {
         let_pass(&mut harness, 1.0);
         assert_eq!(zoom_level(&harness).as_deref(), expected);
     }
-    for (factor, expected) in [(3.0, Some("75%")), (100.0, Some("800%")), (0.01, None)] {
+    // The first is 75.75%.
+    for (factor, expected) in [(3.03, Some("76%")), (100.0, Some("800%")), (0.01, None)] {
         harness.event(egui::Event::Zoom(factor));
         harness.run();
         assert_eq!(zoom_level(&harness).as_deref(), expected);
