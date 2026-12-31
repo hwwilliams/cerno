@@ -102,7 +102,7 @@ fn main() -> eframe::Result {
     // A start that handed its path to the open Cerno has quit by now, so it never reads or makes a
     // marker (D-156).
     let (ending, marker) = start_crash_reports(log_folder.clone(), details.clone());
-    quit::finish_on_signals(marker.clone(), waker.clone());
+    let asked_to_quit = quit::finish_on_signals(marker.clone(), waker.clone());
     let finish = marker.clone();
     let opened = Arc::new(AtomicBool::new(false));
     let opens = opened.clone();
@@ -200,11 +200,14 @@ fn main() -> eframe::Result {
     // this one, and after the marker is finished, so it doesn't report a crash.
     // A folder that was accepted and hasn't opened when the window closes opens in a new one (#491),
     // even after an error. Only on Linux does a later start quit once its folder is accepted.
-    if let Some(path) = closing.left_over().filter(|_| cfg!(target_os = "linux")) {
+    // Neither opens when a signal asked Cerno to quit (D-157).
+    let opens_again = !asked_to_quit.load(Ordering::Relaxed);
+    if opens_again && let Some(path) = closing.left_over().filter(|_| cfg!(target_os = "linux")) {
         if let Err(e) = reopen_command(&place, args.new_window, &path).spawn() {
             log::error!("Can't open {} in a new window: {e}", path.display());
         }
-    } else if ended.is_ok()
+    } else if opens_again
+        && ended.is_ok()
         && let Some(folder) = restart.take()
         && let Err(e) = place.relaunch(folder.as_deref())
     {
