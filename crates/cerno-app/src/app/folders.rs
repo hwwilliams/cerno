@@ -194,7 +194,7 @@ impl App {
     pub(super) fn update_bursts(&mut self) {
         let copies = self.settings.in_use.copies_in_bursts;
         let version = Some((self.details.version(), copies));
-        if self.bursts_found == version || self.stale || !self.details.are_all_done() {
+        if self.bursts_found == version || !self.has_all_details() {
             return;
         }
         if let Some(folder) = self.selected_folder() {

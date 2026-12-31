@@ -648,10 +648,10 @@ impl App {
 
     /// Whether the shot details of every photo in the folder have been read.
     pub fn has_all_details(&self) -> bool {
-        // Until the next frame, another folder's photos aren't in the view yet.
-        let is_shown = !self.is_scanning() && !self.picked_folder;
+        // The photos in view aren't the folder's until the scan has ended and the list has what it found.
+        let has_photos = !self.is_scanning() && !self.stale && !self.picked_folder;
         let mut photos = self.show.photos().iter();
-        is_shown && photos.all(|row| self.details.is_done(&row.key))
+        has_photos && photos.all(|row| self.details.is_done(&row.key))
     }
 
     /// The OS window title: the selected folder's name.

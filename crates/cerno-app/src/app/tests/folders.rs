@@ -213,7 +213,7 @@ fn the_burst_lines_stay_as_they_were_until_every_photo_is_read() {
         waits::until_true("the details", || {
             app.details.poll();
             app.details.want([]);
-            app.details.are_all_done()
+            app.has_all_details()
         });
         for &(name, number) in numbers {
             app.details.loaded_mut(&key(name)).frame = Some(cerno_core::Frame {
