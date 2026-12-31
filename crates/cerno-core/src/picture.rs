@@ -359,7 +359,9 @@ fn picture_within(preview: &Preview, cut: &Cut, most: usize) -> Result<Rgb, Erro
 mod tests {
     use super::*;
     use crate::colour::tests::{ADOBE, adobe_in_srgb, adobe_jpeg, near};
-    use crate::preview::tests::{camera_jpeg, jpeg, photo, raf_claiming, raf_with, solid_jpeg};
+    use crate::preview::tests::{
+        all, camera_jpeg, jpeg, photo, raf_claiming, raf_with, solid_jpeg,
+    };
     use crate::thumb::{Turn, orient};
 
     fn px(long: u32) -> Size {
@@ -460,15 +462,6 @@ mod tests {
             let rgb = load_picture(&p, wide).unwrap().rgb;
             assert_eq!((rgb.width, rgb.height), (100, 150));
         }
-    }
-
-    /// Whether every pixel is near `rgb`.
-    fn all(picture: &Rgb, rgb: [u8; 3]) -> bool {
-        picture.pixels.len() == (picture.width * picture.height * 3) as usize
-            && picture
-                .pixels
-                .chunks(3)
-                .all(|px| (0..3).all(|i| px[i].abs_diff(rgb[i]) < 20))
     }
 
     #[test]

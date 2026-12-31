@@ -466,6 +466,15 @@ pub(crate) mod tests {
         encode(width, height, &pixels)
     }
 
+    /// Whether every pixel is near `rgb`.
+    pub(crate) fn all(picture: &crate::Rgb, rgb: [u8; 3]) -> bool {
+        picture.pixels.len() == (picture.width * picture.height * 3) as usize
+            && picture
+                .pixels
+                .chunks(3)
+                .all(|px| (0..3).all(|i| px[i].abs_diff(rgb[i]) < 20))
+    }
+
     /// A JPEG of `width` × `height` pixels, each coloured by `colour(x, y)`.
     pub(crate) fn jpeg(
         width: usize,
