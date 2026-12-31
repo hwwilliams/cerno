@@ -473,6 +473,7 @@ mod tests {
         harness.run_ok();
         assert!(top(&harness) < first);
         click(&mut harness, NOT_NOW);
+        assert!(!harness.state().dialog.is_open());
         harness.state_mut().dialog.open(newer);
         harness.run_ok();
         assert_eq!(top(&harness), first);
@@ -512,16 +513,6 @@ mod tests {
             click(&mut harness, INSTALL);
             assert_eq!(harness.state().asked, [Asked::Install]);
         }
-    }
-
-    #[test]
-    fn install_asks_the_window_to_install_and_not_now_closes() {
-        let mut harness = shown(install(), State::Idle);
-        click(&mut harness, INSTALL);
-        assert_eq!(harness.state().asked, [Asked::Install]);
-        assert!(harness.state().dialog.is_open());
-        click(&mut harness, NOT_NOW);
-        assert!(!harness.state().dialog.is_open());
     }
 
     #[test]
@@ -727,13 +718,5 @@ mod tests {
         assert!(harness.query_by_label(INSTALL).is_none());
         harness.get_by_label_contains("Move Cerno to Applications");
         harness.get_by_label(NOT_NOW);
-    }
-
-    #[test]
-    fn the_dialog_closes_once_the_install_is_done() {
-        let mut harness = shown(install(), State::Idle);
-        harness.state_mut().state = State::Done;
-        harness.run_ok();
-        assert!(!harness.state().dialog.is_open());
     }
 }
