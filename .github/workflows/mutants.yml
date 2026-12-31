@@ -51,7 +51,6 @@ jobs:
       # (checks.yml). This workflow never runs there. .cargo/mutants.toml holds the other settings.
       # The run stops after 100 minutes, so the summary can still list what it found by then.
       - name: Test each change to the lines the pull request touched
-        id: mutants
         run: |
           git diff HEAD^1 HEAD > "$RUNNER_TEMP/pull-request.diff"
           status=0
@@ -61,12 +60,15 @@ jobs:
           # 2 means a change was missed, 3 that one timed out, and 124 that the run ran out of
           # time. Any other failure, such as tests that fail without a change, fails the run.
           case $status in 0 | 2 | 3 | 124) ;; *) exit "$status" ;; esac
+          if [[ $status == 124 ]]; then
+            echo "The run stopped after 100 minutes, so these lists may be short." \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
       # cargo-mutants' own lists. It writes none when the pull request changes no line it can change.
       - name: Write the summary
-        if: always() && steps.mutants.outcome != 'skipped'
         run: |
           for list in missed timeout; do
             printf '### %s\n\n```\n' "$list"
-            cat "$RUNNER_TEMP/mutants.out/$list.txt" || echo "No list. The step before says why."
+            cat "$RUNNER_TEMP/mutants.out/$list.txt" || echo "No line that cargo-mutants can change."
             printf '```\n\n'
           done >> "$GITHUB_STEP_SUMMARY"
