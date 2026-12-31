@@ -4905,24 +4905,6 @@ fn a_question_mark_typed_without_shift_opens_the_key_list_but_not_with_ctrl() {
     harness.get_by_label("Moving around");
 }
 
-#[test]
-fn a_question_mark_works_again_after_shift_was_let_go_first() {
-    let tmp = numbered(3);
-    let mut harness = open(tmp.path());
-    for time in ["first", "second"] {
-        harness.event(key(egui::Key::Questionmark, true, egui::Modifiers::SHIFT));
-        harness.run();
-        assert!(
-            harness.query_by_label("Moving around").is_some(),
-            "the {time} time"
-        );
-        // Without Shift, the same key comes up as a /.
-        harness.event(key(egui::Key::Slash, false, egui::Modifiers::NONE));
-        press(&mut harness, egui::Key::Escape);
-        assert!(harness.query_by_label("Moving around").is_none());
-    }
-}
-
 /// Two folders, x and z, of 100 empty photos each. Sorted by time, those in z come first and each
 /// folder's names run backwards, so every photo moves as the scan reads the times.
 fn two_folders() -> tempfile::TempDir {

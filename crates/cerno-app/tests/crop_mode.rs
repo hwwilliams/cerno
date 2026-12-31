@@ -703,7 +703,6 @@ fn messages_show_over_the_crop_bar_and_the_crash_warning_waits() {
 fn the_key_list_opens_again_after_shift_was_let_go_first() {
     let tmp = wide();
     let mut harness = open(tmp.path());
-    press(&mut harness, Key::C);
     let key = |key, pressed, modifiers| egui::Event::Key {
         key,
         physical_key: None,
@@ -711,14 +710,21 @@ fn the_key_list_opens_again_after_shift_was_let_go_first() {
         repeat: false,
         modifiers,
     };
-    for time in ["first", "second"] {
-        harness.event(key(Key::Questionmark, true, egui::Modifiers::SHIFT));
-        harness.run();
-        assert!(shows(&harness, "Moving around"), "the {time} time");
-        // Without Shift, the same key comes up as a /.
-        harness.event(key(Key::Slash, false, egui::Modifiers::NONE));
-        press(&mut harness, Key::Escape);
-        assert!(is_cropping(&harness) && !shows(&harness, "Moving around"));
+    for cropping in [false, true] {
+        if cropping {
+            press(&mut harness, Key::C);
+        }
+        for time in ["first", "second"] {
+            harness.event(key(Key::Questionmark, true, egui::Modifiers::SHIFT));
+            harness.run();
+            let what = format!("the {time} time, in crop mode: {cropping}");
+            assert!(shows(&harness, "Moving around"), "{what}");
+            // Without Shift, the same key comes up as a /.
+            harness.event(key(Key::Slash, false, egui::Modifiers::NONE));
+            press(&mut harness, Key::Escape);
+            assert_eq!(is_cropping(&harness), cropping);
+            assert!(!shows(&harness, "Moving around"));
+        }
     }
 }
 

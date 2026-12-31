@@ -452,7 +452,6 @@ impl App {
             egui::Key::Z if command => return None,
             egui::Key::Comma => Act::Open(Dialog::Settings),
             egui::Key::E => Act::Open(Dialog::Export),
-            egui::Key::Questionmark => Act::Open(Dialog::KeyList),
             _ => match &self.border_mode {
                 Some(mode) => return border_mode_key(mode, key),
                 None => return self.crop_mode_key(key, modifiers),
