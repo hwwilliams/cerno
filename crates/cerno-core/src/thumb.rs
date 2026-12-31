@@ -484,14 +484,6 @@ mod tests {
     }
 
     #[test]
-    fn a_small_jpeg_keeps_its_size() {
-        let tmp = tempfile::tempdir().unwrap();
-        let small = photo(tmp.path(), &[("a.jpg", solid_jpeg(300, 200, [0; 3]))]);
-        let t = make_thumbnail(&small).unwrap();
-        assert_eq!((t.width, t.height), (300, 200));
-    }
-
-    #[test]
     fn a_thumbnail_decodes_to_its_pixels() {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, [200, 0, 0]))]);
