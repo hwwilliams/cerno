@@ -896,6 +896,12 @@ pub(crate) mod tests {
         }
         // 238 is −18.
         assert_eq!(acros(1, 238, 0), acros(1, -18, 0));
+
+        // Monochrome is toned like Acros.
+        const MONOCHROME: Setting = (SATURATION, 3, &[0x300]);
+        let toned = settings(&[MONOCHROME, (TONING_WARM, 1, &[3])], &[FILM_MODE]).unwrap();
+        let said = ("Toning", "WC+3 MG0".to_owned());
+        assert_eq!(toned.labelled().last(), Some(&said));
     }
 
     #[test]
