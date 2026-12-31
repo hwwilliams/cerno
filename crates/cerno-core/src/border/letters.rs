@@ -277,7 +277,7 @@ mod tests {
             weight,
             opacity: 1.0,
         };
-        // Measured in the design, drawn by Chrome at 1200 px wide.
+        // Measured in the clickable mockup that #554 deleted, drawn by Chrome at 1200 px wide.
         for (text, size, weight, wide) in [
             ("FUJIFILM X100VI", 22.0, Weight::Bold, 178.0),
             ("ISO 400", 22.0, Weight::Medium, 85.0),
