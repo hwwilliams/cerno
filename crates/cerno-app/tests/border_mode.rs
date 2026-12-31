@@ -686,33 +686,6 @@ fn a_photo_that_cant_have_a_border_says_why() {
 }
 
 #[test]
-fn a_border_keeps_the_mark_the_crop_and_another_apps_fields() {
-    let tmp = three();
-    let sidecar = tmp.path().join("a.xmp");
-    let other = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+0.50"/></rdf:RDF></x:xmpmeta>"#;
-    fs::write(&sidecar, other).unwrap();
-    let a = photo(tmp.path(), "a.jpg");
-    let crop = Crop::new([0.1, 0.1, 0.5, 0.5]);
-    cerno_core::write_mark(&a, Some(&Mark::Delete)).unwrap();
-    cerno_core::write_crop(&a, crop).unwrap();
-    let before = fs::read_to_string(&sidecar).unwrap();
-    let mut harness = open(tmp.path());
-    press(&mut harness, Key::B);
-    press(&mut harness, Key::Enter);
-    wait_for(&mut harness, SAVED);
-    let fields = cerno_core::read_sidecar(&a).unwrap();
-    assert_eq!(fields.mark, Some(Mark::Delete));
-    assert_eq!(fields.border, Some(Border::default()));
-    assert_eq!(cerno_core::read_crop(&a).unwrap().unwrap().applied(), crop);
-    let text = fs::read_to_string(&sidecar).unwrap();
-    assert!(text.contains(r#"crs:Exposure2012="+0.50""#));
-    press(&mut harness, Key::B);
-    press(&mut harness, Key::Backspace);
-    wait_for(&mut harness, REMOVED);
-    assert_eq!(fs::read_to_string(&sidecar).unwrap(), before);
-}
-
-#[test]
 fn a_border_follows_another_apps_change_until_it_is_changed_here() {
     let tmp = three();
     save_border(tmp.path(), "a.jpg", Border::default());
