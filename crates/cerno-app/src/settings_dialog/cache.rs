@@ -171,10 +171,7 @@ impl Open {
     ) -> Option<Button> {
         let mut clicked = None;
         ui.label(look::bold_text("Thumbnail cache"));
-        ui.weak(
-            "Holds a thumbnail of each photo, so folders open fast, and the last photo viewed in each \
-             folder. Emptying it loses no marks. Thumbnails are made again as you browse.",
-        );
+        ui.weak("Emptying the cache loses no marks.");
         ui.add_space(8.0);
         ui.add_enabled_ui(can_save, |ui| {
             if self.folder_and_limit(ui, default_folder, held) {
@@ -226,10 +223,7 @@ impl Open {
                 look::Warning::new(ui, &text, ui.available_width()).show(ui);
             }
         });
-        ui.weak(
-            "A 3,000-photo shoot takes about 100–150 MB. When the cache is full, the photos viewed \
-             longest ago go first.",
-        );
+        ui.weak("A 3,000-photo shoot takes about 100–150 MB.");
         browse.inner
     }
 }
