@@ -23,8 +23,7 @@ const TRIES: usize = 3;
 static WRITING: Mutex<()> = Mutex::new(());
 
 /// Where a photo's sidecar is, or goes when it has none yet: the base name with `.xmp`, in the
-/// photo's folder. A duplicate has no sidecar of its own (D-86) and neither has a view-only file
-/// (D-180), so they get `None`.
+/// photo's folder. None for a photo that can't be marked.
 pub fn sidecar_path(photo: &Photo) -> Option<PathBuf> {
     if !photo.can_be_marked() {
         return None;
@@ -38,8 +37,8 @@ pub fn sidecar_path(photo: &Photo) -> Option<PathBuf> {
 
 /// The photo's mark, EXIF orientation from 1 to 8, crop and border, read from its sidecar, whichever
 /// app wrote them. The photo shows turned by that orientation in place of its file's own (D-105).
-/// A photo with no sidecar has none of them, and neither has a duplicate (D-86) or a view-only
-/// file (D-180). A sidecar that is a link to a missing file is an error.
+/// A photo with no sidecar has none of them, and neither has one that can't be marked. A sidecar that
+/// is a link to a missing file is an error.
 pub fn read_sidecar(photo: &Photo) -> io::Result<Fields> {
     find(photo)?.map_or(Ok(Fields::default()), |(_, sidecar)| {
         xmp::fields(&sidecar.text)
@@ -79,8 +78,7 @@ pub(crate) fn turn_and_fields(photo: &Photo) -> io::Result<(Option<u16>, Fields)
     Ok((turn, saved))
 }
 
-/// The photo's sidecar, read from disk, and where it is. A duplicate has none (D-86), nor
-/// has a view-only file (D-180).
+/// The photo's sidecar, read from disk, and where it is. None for a photo that can't be marked.
 pub(crate) fn find(photo: &Photo) -> io::Result<Option<(PathBuf, Sidecar)>> {
     if !photo.can_be_marked() {
         return Ok(None);
@@ -107,10 +105,9 @@ pub(crate) fn find(photo: &Photo) -> io::Result<Option<(PathBuf, Sidecar)>> {
 /// sidecar when needed, and deletes one Cerno created once nothing is left in it (D-42). Gives the
 /// mark the photo had before.
 ///
-/// A duplicate (D-72) can't be marked, since the sidecar with its base name belongs to the
-/// photo that paired (D-86). A view-only file can't be marked either (D-180). A read-only
-/// sidecar is left as it is, and so is one that already holds this mark. A photo that was moved, trashed
-/// or deleted since isn't marked either, so that no sidecar is left where it was.
+/// A photo that can't be marked is an error. A read-only sidecar is left as it is, and so is one that
+/// already holds this mark. A photo that was moved, trashed or deleted since isn't marked, so that no
+/// sidecar is left where it was.
 pub fn write_mark(photo: &Photo, mark: Option<&Mark>) -> io::Result<Option<Mark>> {
     Ok(write_mark_keeping(photo, mark)?.mark)
 }
@@ -197,8 +194,7 @@ pub fn put_back(photo: &Photo, before: &Before) -> io::Result<()> {
 
 /// Turns the photo 90° from the way it shows now, and writes its new orientation to the sidecar.
 /// Turning it back to the camera's orientation removes the field (D-105). The photo's files never
-/// change. Gives the orientation the sidecar has now. A duplicate or a view-only file can't
-/// be turned, as it can't be marked (`write_mark`).
+/// change. Gives the orientation the sidecar has now. A photo that can't be marked can't be turned.
 pub fn turn_photo(photo: &Photo, turn: Turn) -> io::Result<Option<u16>> {
     refuse_unmarkable(photo)?;
     let camera = camera_orientation(photo)?;
@@ -215,7 +211,7 @@ pub fn turn_photo(photo: &Photo, turn: Turn) -> io::Result<Option<u16>> {
 /// Writes `crop` to the photo's sidecar, or clears its crop when `crop` is `None` (D-04). The sidecar is
 /// made and deleted as `write_mark` does it. The crop is one of the photo as its files store it
 /// (`Crop::stored`). A tilted crop from another app is left as it is, which is an error (D-184). So is a
-/// crop of a duplicate or a view-only file.
+/// crop of a photo that can't be marked.
 pub fn write_crop(photo: &Photo, crop: Option<Crop>) -> io::Result<()> {
     write(photo, |old| xmp::with_crop(old, crop))
 }
