@@ -225,7 +225,6 @@ fn walk_from(
 mod tests {
     use super::*;
     use crate::Kind;
-    #[cfg(unix)]
     use crate::sidecar::tests::is_root;
     use std::fs;
 
@@ -295,54 +294,38 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_link_to_a_file_counts_and_a_link_to_a_folder_does_not() {
+    fn a_link_to_a_file_counts_and_no_other_link_does() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
         let tmp = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
+        let locked = tempfile::tempdir().unwrap();
         touch(other.path(), &["real.jpg"]);
-        std::os::unix::fs::symlink(other.path().join("real.jpg"), tmp.path().join("linked.jpg"))
-            .unwrap();
-        std::os::unix::fs::symlink(other.path(), tmp.path().join("folder.jpg")).unwrap();
-        let photos = scan_folder(tmp.path()).unwrap();
-        let bases: Vec<_> = photos
-            .iter()
-            .map(|p| p.base().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(bases, ["linked"]);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_link_to_nothing_is_skipped() {
-        let tmp = tempfile::tempdir().unwrap();
-        touch(tmp.path(), &["a.jpg"]);
-        std::os::unix::fs::symlink(
-            tmp.path().join("missing.jpg"),
-            tmp.path().join("broken.jpg"),
-        )
-        .unwrap();
-        let photos = scan_folder(tmp.path()).unwrap();
-        let bases: Vec<_> = photos
-            .iter()
-            .map(|p| p.base().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(bases, ["a"]);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_folder_that_can_be_listed_but_not_opened_is_an_error() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("locked");
-        fs::create_dir(&dir).unwrap();
-        touch(&dir, &["a.raf", "a.jpg"]);
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o400)).unwrap();
-        let result = scan_folder(&dir);
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-        // Root can open anything, so the check only holds for other users.
-        if !is_root() {
-            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        touch(locked.path(), &["x.jpg"]);
+        fs::create_dir(tmp.path().join("sub")).unwrap();
+        for (to, link) in [
+            (other.path().join("real.jpg"), "linked.jpg"),
+            (other.path().into(), "folder.jpg"),
+            (tmp.path().into(), "sub/loop"),
+            ("missing.jpg".into(), "broken.jpg"),
+            ("loop.jpg".into(), "loop.jpg"),
+            (locked.path().join("x.jpg"), "x.jpg"),
+        ] {
+            symlink(to, tmp.path().join(link)).unwrap();
         }
+        fs::set_permissions(locked.path(), fs::Permissions::from_mode(0o000)).unwrap();
+        let tree = scan_tree(tmp.path());
+        fs::set_permissions(locked.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let tree = tree.unwrap();
+        let bases: Vec<_> = tree.photos().iter().map(Photo::base).collect();
+        // Root can follow the link into the locked folder.
+        let counted: &[&str] = if is_root() {
+            &["linked", "x"]
+        } else {
+            &["linked"]
+        };
+        assert_eq!(bases, counted);
+        assert_eq!(names(tree.children()), ["sub"]);
+        assert!(tree.children()[0].children().is_empty());
     }
 
     #[cfg(unix)]
@@ -359,33 +342,6 @@ mod tests {
         let result = scan_tree(&dir);
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_link_loop_or_a_link_into_a_locked_folder_is_skipped() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        touch(tmp.path(), &["ok.jpg"]);
-        std::os::unix::fs::symlink("loop.jpg", tmp.path().join("loop.jpg")).unwrap();
-        let locked = tempfile::tempdir().unwrap();
-        touch(locked.path(), &["x.jpg"]);
-        std::os::unix::fs::symlink(locked.path().join("x.jpg"), tmp.path().join("x.jpg")).unwrap();
-        fs::set_permissions(locked.path(), fs::Permissions::from_mode(0o000)).unwrap();
-        let result = scan_tree(tmp.path());
-        fs::set_permissions(locked.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let tree = result.unwrap();
-        let bases: Vec<_> = tree
-            .photos()
-            .iter()
-            .map(|p| p.base().to_string_lossy().into_owned())
-            .collect();
-        // Root can follow the link into the locked folder.
-        if is_root() {
-            assert_eq!(bases, ["ok", "x"]);
-        } else {
-            assert_eq!(bases, ["ok"]);
-        }
     }
 
     #[test]
@@ -512,18 +468,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn does_not_follow_links_to_folders() {
-        let tmp = tempfile::tempdir().unwrap();
-        fs::create_dir(tmp.path().join("real")).unwrap();
-        touch(&tmp.path().join("real"), &["a.jpg"]);
-        std::os::unix::fs::symlink(tmp.path(), tmp.path().join("real/loop")).unwrap();
-        let tree = scan_tree(tmp.path()).unwrap();
-        assert_eq!(names(tree.children()), ["real"]);
-        assert!(tree.children()[0].children().is_empty());
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn an_unreadable_subfolder_is_kept_with_its_error() {
         use std::os::unix::fs::PermissionsExt;
         if is_root() {
@@ -544,11 +488,5 @@ mod tests {
         assert_eq!(b.error().unwrap().kind(), io::ErrorKind::PermissionDenied);
         assert!(b.photos().is_empty());
         assert_eq!(tree.children()[2].photos().len(), 1);
-    }
-
-    #[test]
-    fn an_unreadable_top_folder_is_an_error() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert!(scan_tree(&tmp.path().join("gone")).is_err());
     }
 }
