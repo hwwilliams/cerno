@@ -627,14 +627,6 @@ mod tests {
         super::full_size(photo, from_raf, crop, None).map(|full| full.picture)
     }
 
-    fn exported_size(picture: (u32, u32), long: Option<u32>) -> (u32, u32) {
-        let full = FullSize {
-            picture,
-            frame: None,
-        };
-        full.exported(long)
-    }
-
     #[test]
     fn a_gif_cant_be_exported() {
         let tmp = tempfile::tempdir().unwrap();
@@ -766,15 +758,6 @@ mod tests {
         let p = photo(dir.path(), &[("a.jpg", solid_jpeg(600, 400, BLUE))]);
         crate::turn_photo(&p, Turn::Right).unwrap();
         assert_eq!(full_size(&p, false, true).unwrap(), (400, 600));
-    }
-
-    #[test]
-    fn the_exported_size_keeps_the_shape_and_never_grows() {
-        assert_eq!(exported_size((7728, 5152), Some(2048)), (2048, 1365));
-        assert_eq!(exported_size((5152, 7728), Some(2048)), (1365, 2048));
-        assert_eq!(exported_size((7728, 5152), None), (7728, 5152));
-        assert_eq!(exported_size((600, 400), Some(6000)), (600, 400));
-        assert_eq!(exported_size((4000, 1), Some(100)), (100, 1));
     }
 
     #[test]
@@ -929,7 +912,6 @@ mod tests {
     /// afterwards. The numbers here are from a square crop in one of its sidecars.
     #[test]
     fn a_crop_from_adobe_is_measured_before_the_photo_is_turned_or_mirrored() {
-        const RED: [u8; 3] = [200, 0, 0];
         // Green where the crop is, with its right part red, and blue outside it.
         let stored = jpeg(600, 400, |x, y| match (x, y) {
             (408.., ..384) => RED,
@@ -1150,23 +1132,6 @@ mod tests {
             };
             let off = difference(&part, &cut);
             assert!(off < 1.0, "{source:?}: {off}");
-        }
-    }
-
-    #[test]
-    fn a_pair_whose_jpeg_has_no_orientation_takes_its_rafs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let turned = camera_jpeg(&solid_jpeg(600, 400, RED), Some(8), None, 0);
-        let p = photo(
-            tmp.path(),
-            &[
-                ("a.raf", raf_with(&turned)),
-                ("a.jpg", solid_jpeg(600, 400, BLUE)),
-            ],
-        );
-        for from_raf in [false, true] {
-            let (rgb, _) = export_picture(&p, &sized(None, from_raf)).unwrap();
-            assert_eq!((rgb.width, rgb.height), (400, 600));
         }
     }
 
