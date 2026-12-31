@@ -23,8 +23,6 @@ pub struct Row {
     /// The subfolder that holds the photo, relative to the selected folder, when it isn't
     /// directly in it.
     pub subfolder: Option<PathBuf>,
-    /// Another file has the same base name, so this one pairs with nothing (D-72).
-    pub duplicate: bool,
     pub photo: Photo,
 }
 
@@ -32,7 +30,7 @@ impl Row {
     /// Whether the photo can be marked and turned. A duplicate can't (D-86), and a view-only
     /// file can't (D-180).
     pub fn can_be_marked(&self) -> bool {
-        !self.duplicate && self.photo.can_be_marked()
+        self.photo.can_be_marked()
     }
 }
 
@@ -75,7 +73,6 @@ pub fn rows_leaving_out(scanned: &Scanned, folder: &Path, export: &ExportFolder)
                 name: photo.base().to_string_lossy().into_owned(),
                 kind: photo.kind(),
                 subfolder: view.subfolder_of(e).map(Path::to_path_buf),
-                duplicate: photo.is_duplicate(),
                 photo: photo.clone(),
             })
         })
@@ -377,7 +374,12 @@ mod tests {
         rows.iter()
             .map(|r| {
                 let sub = r.subfolder.as_deref().map(|s| s.display().to_string());
-                (r.name.clone(), kind_label(r.kind), sub, r.duplicate)
+                (
+                    r.name.clone(),
+                    kind_label(r.kind),
+                    sub,
+                    r.photo.is_duplicate(),
+                )
             })
             .collect()
     }

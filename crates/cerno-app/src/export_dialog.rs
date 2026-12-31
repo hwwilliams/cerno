@@ -1326,7 +1326,6 @@ mod tests {
             name: "0".to_owned(),
             kind: photo.kind(),
             subfolder: None,
-            duplicate: false,
             photo,
         };
         shoot.marks.read_now(&row);

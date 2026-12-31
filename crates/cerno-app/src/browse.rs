@@ -336,7 +336,7 @@ pub fn row_of(rows: &[Row], path: &Path) -> Option<usize> {
     let kind = cerno_core::pair([path.to_path_buf()]).first()?.kind();
     let wanted = (path.parent(), path.file_stem());
     let other = |row: &Row| {
-        !row.duplicate
+        !row.photo.is_duplicate()
             && other_half(kind) == Some(row.kind)
             && (row.key.parent(), row.key.file_stem()) == wanted
     };
@@ -358,7 +358,7 @@ impl<'a> FindAgain<'a> {
             .flat_map(|row| files(row).map(move |file| (file, row)));
         let by_name = rows
             .iter()
-            .filter(|row| !row.duplicate && other_half(row.kind).is_some());
+            .filter(|row| !row.photo.is_duplicate() && other_half(row.kind).is_some());
         FindAgain {
             by_file: by_file.collect(),
             by_name: by_name.map(|row| (name_of(&row.key), row)).collect(),
@@ -399,7 +399,6 @@ pub mod tests {
                     name: n.to_string(),
                     kind: cerno_core::Kind::Jpg,
                     subfolder: None,
-                    duplicate: false,
                 }
             })
             .collect()
@@ -413,7 +412,6 @@ pub mod tests {
             name: photo.base().to_string_lossy().into_owned(),
             kind: photo.kind(),
             subfolder: None,
-            duplicate: false,
             photo,
         }
     }
@@ -630,7 +628,6 @@ pub mod tests {
                 kind: photo.kind(),
                 photo,
                 subfolder: None,
-                duplicate: false,
             }
         };
         // Both JPEGs called a go at once, and the RAF of the other photo stays.

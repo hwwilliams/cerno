@@ -69,7 +69,6 @@ mod tests {
             name: photo.base().to_string_lossy().into_owned(),
             kind: photo.kind(),
             subfolder: None,
-            duplicate: false,
             photo,
         }
     }
@@ -125,9 +124,9 @@ mod tests {
 
     #[test]
     fn a_duplicate_and_its_pair_are_selected_apart() {
-        let mut duplicate = row(&["/s/a.jpeg"]);
-        duplicate.duplicate = true;
-        let rows = [row(&["/s/a.raf", "/s/a.jpg"]), duplicate];
+        let mut duplicate = row(&["/s/a.jpg"]);
+        duplicate.photo = cerno_core::pair(["/s/a.jpeg".into(), "/s/a.jpg".into()]).remove(1);
+        let rows = [row(&["/s/a.raf", "/s/a.jpeg"]), duplicate];
         for picked in [0, 1] {
             let mut selection = Selection::default();
             selection.toggle(&rows[picked].key);
