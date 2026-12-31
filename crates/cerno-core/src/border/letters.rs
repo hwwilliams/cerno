@@ -2,16 +2,12 @@
 //! resvg does the work, which draws the letters as shapes. So they come out the same at every size, and
 //! no wider or narrower than they were measured.
 
-use std::collections::HashMap;
 use std::fmt::Write;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::LazyLock;
 
 use resvg::tiny_skia::{Color, Pixmap, Transform};
 use resvg::usvg::fontdb::Database;
-use resvg::usvg::{
-    Font, FontData, FontKey, FontResolver, FontdbResolver, ImageHrefResolver, Node, Options,
-    Resolvers, Tree,
-};
+use resvg::usvg::{FontdbResolver, ImageHrefResolver, Node, Options, Resolvers, Tree};
 
 use crate::flat::without_alpha;
 use crate::thumb::Rgb;
@@ -201,64 +197,16 @@ const OWN: [&[u8]; 3] = [
     include_bytes!("../../../../assets/fonts/instrument-sans/InstrumentSans-Bold.ttf"),
 ];
 
-static FACES: LazyLock<Faces> = LazyLock::new(|| Faces {
-    own: FontdbResolver::new(own_faces),
-    all: FontdbResolver::new(|| {
-        let mut faces = own_faces();
-        faces.load_system_fonts();
+/// The typeface alone. A letter that it lacks, such as a Japanese one, shows as an empty box.
+static FACES: LazyLock<FontdbResolver> = LazyLock::new(|| {
+    FontdbResolver::new(|| {
+        let mut faces = Database::new();
+        for face in OWN {
+            faces.load_font_data(face.to_vec());
+        }
         faces
-    }),
-    found: Mutex::default(),
-    last: Mutex::default(),
+    })
 });
-
-fn own_faces() -> Database {
-    let mut faces = Database::new();
-    for face in OWN {
-        faces.load_font_data(face.to_vec());
-    }
-    faces
-}
-
-/// The typeface, and the computer's fonts for the letters it lacks, such as those of a recipe with a
-/// Japanese name. Those fonts take a moment to find, so they're looked for once a letter needs one.
-struct Faces {
-    own: FontdbResolver,
-    /// The typeface's faces first, so they have the same keys as in `own`.
-    all: FontdbResolver,
-    /// The face found for each letter, or None when no font has it. Finding one opens every font of the
-    /// computer, and each measuring asks again.
-    found: Mutex<Found>,
-    /// The computer's font that was read last. A font with Japanese letters can take up many megabytes,
-    /// and each measuring asks for it again.
-    last: Mutex<Option<(FontKey, FontData)>>,
-}
-
-/// The faces found, by the letter and the faces that don't have it.
-type Found = HashMap<(char, Vec<FontKey>), Option<FontKey>>;
-
-impl FontResolver for Faces {
-    fn select_font(&self, font: &Font) -> Option<FontKey> {
-        self.own.select_font(font)
-    }
-
-    fn select_fallback(&self, c: char, font: &Font, used: &[FontKey]) -> Option<FontKey> {
-        let mut found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
-        *(found.entry((c, used.to_vec())))
-            .or_insert_with(|| self.all.select_fallback(c, font, used))
-    }
-
-    fn load(&self, key: FontKey) -> Option<FontData> {
-        if key.0 < OWN.len() as u64 {
-            return self.own.load(key);
-        }
-        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        if last.as_ref().is_none_or(|(there, _)| *there != key) {
-            *last = Some((key, self.all.load(key)?));
-        }
-        last.as_ref().map(|(_, font)| font.clone())
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -309,6 +257,13 @@ mod tests {
     }
 
     #[test]
+    fn a_letter_that_the_typeface_lacks_is_an_empty_box() {
+        let wide = width("夜", FULL);
+        assert!(wide > 0.0);
+        assert_eq!(width("★", FULL), wide);
+    }
+
+    #[test]
     fn text_is_drawn_at_its_place() {
         let run = Run {
             text: "HH".into(),
@@ -339,14 +294,5 @@ mod tests {
         assert_eq!(drawn.pixels[..3], paper);
         // A photo of one pixel has no room for text.
         assert!(draw(&[], None, [ink, paper], [0, 0, 1, 0], [0.0; 2], 1.0).is_none());
-    }
-
-    #[test]
-    fn a_font_of_the_computer_is_read_once() {
-        let first = FontKey(OWN.len() as u64);
-        // A computer without fonts has nothing to check.
-        if let (Some(font), Some(again)) = (FACES.load(first), FACES.load(first)) {
-            assert!(std::sync::Arc::ptr_eq(&font.data, &again.data));
-        }
     }
 }
