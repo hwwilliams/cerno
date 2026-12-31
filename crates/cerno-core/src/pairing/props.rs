@@ -13,7 +13,6 @@ use proptest::sample::{select, subsequence};
 
 use super::*;
 use crate::file::folder_of;
-use crate::pairing::{Kind, pair};
 use crate::view_only::Format;
 
 /// The base names, two of which differ only in letter case.

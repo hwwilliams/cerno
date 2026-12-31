@@ -228,6 +228,9 @@ pub fn pair(files: impl IntoIterator<Item = PathBuf>) -> Vec<Photo> {
 }
 
 #[cfg(test)]
+mod props;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
