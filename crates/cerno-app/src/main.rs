@@ -32,10 +32,6 @@ struct Args {
     /// `--new-window`. The Mac has one Cerno.app at a time, so only Linux heeds it.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     new_window: bool,
-    /// `--reopen`, which a closing Cerno gives the one it starts on a folder it never opened. It
-    /// never hands that folder to another Cerno, since a folder asked for there is newer.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    reopen: bool,
 }
 
 impl Args {
@@ -46,8 +42,6 @@ impl Args {
         for arg in args {
             if arg == "--new-window" {
                 parsed.new_window = true;
-            } else if arg == "--reopen" {
-                parsed.reopen = true;
             } else if parsed.path.is_none() && !arg.is_empty() {
                 parsed.path = Some(full_path(PathBuf::from(arg)));
             }
@@ -230,7 +224,6 @@ fn reopen_command(place: &Place, new_window: bool, left_over: &Path) -> Command 
             .unwrap_or_else(this_program),
     };
     let mut command = Command::new(program);
-    command.arg("--reopen");
     if new_window {
         command.arg("--new-window");
     }
@@ -325,11 +318,6 @@ mod one_window {
         let Some(runtime) = runtime.filter(|_| !args.new_window) else {
             return Begin::Window(None);
         };
-        if args.reopen {
-            let claimed = instance::claim(&runtime)
-                .inspect_err(|e| eprintln!("cerno: can't listen for later starts: {e}"));
-            return Begin::Window(claimed.ok().flatten());
-        }
         let request = match &args.path {
             Some(path) => Request::Open(path.clone()),
             None => Request::Front,
@@ -538,11 +526,10 @@ mod tests {
         let appimage = Place::AppImage("/apps/Cerno.AppImage".into());
         let command = reopen_command(&appimage, false, Path::new("/shoot"));
         assert_eq!(command.get_program(), "/apps/Cerno.AppImage");
-        assert_eq!(args(command), ["--reopen", "/shoot"]);
+        assert_eq!(args(command), ["/shoot"]);
         let command = reopen_command(&Place::Elsewhere, true, Path::new("/shoot"));
         assert_eq!(command.get_program(), std::env::current_exe().unwrap());
-        assert_eq!(args(command), ["--reopen", "--new-window", "/shoot"]);
-        assert!(parse(&["--reopen", "/shoot"]).reopen);
+        assert_eq!(args(command), ["--new-window", "/shoot"]);
     }
 
     #[test]
@@ -602,26 +589,9 @@ mod tests {
         }
 
         #[test]
-        fn a_reopened_folder_is_never_handed_to_a_cerno_that_has_opened_meanwhile() {
-            let tmp = tempfile::tempdir().unwrap();
-            let args = Args {
-                path: Some(tmp.path().to_path_buf()),
-                reopen: true,
-                ..Args::default()
-            };
-            let Begin::Window(claimed @ Some(_)) = begin(&args, runtime(&tmp)) else {
-                panic!("the only start didn't get the lock");
-            };
-            let open = OneWindow::serve(claimed);
-            assert!(matches!(begin(&args, runtime(&tmp)), Begin::Window(None)));
-            assert_eq!(open.mailbox().take(), None);
-        }
-
-        #[test]
         fn new_window_or_no_runtime_folder_opens_a_window_without_the_socket() {
             let tmp = tempfile::tempdir().unwrap();
             let args = Args {
-                path: None,
                 new_window: true,
                 ..Args::default()
             };

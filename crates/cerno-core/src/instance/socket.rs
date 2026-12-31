@@ -115,7 +115,7 @@ fn is_between_cernos(e: &io::Error) -> bool {
 /// Takes the lock in `folder`, making the folder when it isn't there, and listens on its socket. None
 /// when another Cerno holds the lock. A socket whose lock no one holds was left by a Cerno that crashed,
 /// and this one takes its place.
-pub fn claim(folder: &Path) -> io::Result<Option<Claimed>> {
+fn claim(folder: &Path) -> io::Result<Option<Claimed>> {
     make_private(folder)?;
     let file = OpenOptions::new()
         .read(true)
