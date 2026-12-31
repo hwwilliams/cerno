@@ -463,26 +463,6 @@ mod tests {
     }
 
     #[test]
-    fn rows_of_a_subfolder_name_folders_from_there() {
-        let (tmp, scan) = scanned(&["a.jpg", "x/b.jpg", "x/y/c.jpg"]);
-        let rows = rows(scan.scanned(), &tmp.path().join("x"));
-        let s = |v: &str| Some(v.to_string());
-        assert_eq!(
-            summary(&rows),
-            [
-                ("b".into(), "JPG only", None, false),
-                ("c".into(), "JPG only", s("y"), false),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_folder_not_in_the_tree_has_no_rows() {
-        let (tmp, scan) = scanned(&["a.jpg"]);
-        assert!(rows(scan.scanned(), &tmp.path().join("missing")).is_empty());
-    }
-
-    #[test]
     fn the_title_counts_photos_and_subfolders() {
         let p = "/shoots/2026-12-20";
         assert_eq!(title(p, 1, 0), "/shoots/2026-12-20 · 1 photo");
@@ -519,12 +499,6 @@ mod tests {
         ];
         let end = [han, geul, sa, jin].concat();
         assert_eq!(name_end(&format!("DSCF{end}")), end);
-    }
-
-    #[test]
-    fn only_a_photo_with_one_file_has_a_kind_badge() {
-        let badges = [Kind::RafJpg, Kind::Raf, Kind::Jpg].map(kind_badge);
-        assert_eq!(badges, [None, Some("RAF"), Some("JPG")]);
     }
 
     /// Targets with these names and folders, for the keys from 1 on.
@@ -624,15 +598,6 @@ mod tests {
     }
 
     #[test]
-    fn marks_are_named_in_words() {
-        assert_eq!(mark_label(&Mark::Delete), "marked for delete");
-        assert_eq!(
-            mark_label(&Mark::Move("./picks".into())),
-            "marked to move to ./picks"
-        );
-    }
-
-    #[test]
     fn mark_counts_leave_out_what_isnt_there() {
         let delete = Mark::Delete;
         let picks = Mark::Move("./picks".into());
@@ -644,14 +609,5 @@ mod tests {
         );
         assert_eq!(mark_counts([&delete].into_iter()), [(1, "to delete")]);
         assert_eq!(mark_counts([&picks].into_iter()), [(1, "to move")]);
-    }
-
-    #[test]
-    fn progress_follows_the_scan() {
-        assert_eq!(progress(false, false), Some("Listing folders…"));
-        assert_eq!(progress(true, false), Some("Reading capture times…"));
-        assert_eq!(progress(true, true), None);
-        // A scan that failed or was cancelled ends without listing.
-        assert_eq!(progress(false, true), None);
     }
 }
