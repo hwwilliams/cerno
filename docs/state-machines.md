@@ -608,7 +608,7 @@ Closing works in this order, so that nothing is left half done:
 5. A save in Settings and emptying the cache are finished.
 6. Every sidecar write is finished.
 
-A signal that asks Cerno to quit closes the window in the same order (`a_signal_to_quit_closes_the_window`). When that takes longer than 30 seconds, Cerno ends where it is (D-157).
+A signal that asks Cerno to quit closes the window (`a_signal_to_quit_closes_the_window`), in the same order. No folder opens in a new Cerno then. When that takes longer than 30 seconds, Cerno ends where it is (D-157).
 
 ## Known gaps
 
