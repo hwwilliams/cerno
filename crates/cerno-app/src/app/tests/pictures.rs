@@ -260,10 +260,17 @@ fn a_held_key_steps_once_a_frame_and_waits_for_the_picture() {
         assert_eq!(hold(&mut harness, 3), 1);
         harness.input_mut().events.push(right(false));
         assert_eq!(hold(&mut harness, 1), 2);
+        // U waits as the arrows do.
+        for _ in 0..2 {
+            let presses = std::iter::repeat_n(key_down(egui::Key::U), 3);
+            harness.input_mut().events.extend(presses);
+            harness.step();
+            assert_eq!(harness.state().current.index(), Some(3));
+        }
         // Once they come, each photo is on screen for a frame, however fast the key repeats.
         let app = harness.state_mut();
         app.picture = Picture::new(&app.ctx);
-        let mut at = 2;
+        let mut at = 3;
         waits::until_equal("how many photos were stepped to", &8, || {
             let before = harness.state().drawn.clone();
             let now = hold(&mut harness, 3);
@@ -304,27 +311,6 @@ fn a_photo_shown_at_fit_as_it_loads_has_no_zoom_level() {
     app.picture = Picture::new(&app.ctx);
     step_until(&mut harness, "Picture of 8", |h| shows(h, "Picture of 8"));
     assert!(shows(&harness, "Zoomed to 100%"));
-}
-
-#[test]
-fn u_held_down_waits_for_the_picture_too() {
-    for full_view in [false, true] {
-        let (_tmp, app) = open_jpegs(5);
-        let mut harness = crate::one_device::builder()
-            .with_size([600.0, 400.0])
-            .build_eframe(|cc| styled(cc, app));
-        let app = harness.state_mut();
-        app.full_view = full_view;
-        app.picture = Picture::with_workers(&app.ctx, Vec::new());
-        app.drawn = None;
-        harness.step();
-        for _ in 0..2 {
-            let presses = std::iter::repeat_n(key_down(egui::Key::U), 3);
-            harness.input_mut().events.extend(presses);
-            harness.step();
-            assert_eq!(harness.state().current.index(), Some(1));
-        }
-    }
 }
 
 #[test]
