@@ -17,7 +17,7 @@ use cerno_core::names::{Named, Names, file_name};
 use cerno_core::{ExportFolder, MetadataChoices, Photo, Scanned};
 use eframe::egui;
 
-use crate::run::count;
+use crate::run::{cant, count};
 use crate::task::Task;
 
 /// The most numbers tried for one photo's name before it fails.
@@ -547,10 +547,7 @@ impl Outcome {
         let Some((name, error)) = self.failed.first() else {
             return Vec::new();
         };
-        vec![match self.failed.len() {
-            1 => format!("Can't export {name}: {error}"),
-            n => format!("Can't export {n} photos. The first is {name}: {error}"),
-        }]
+        vec![cant(["export"; 2], self.failed.len(), name, error)]
     }
 }
 
