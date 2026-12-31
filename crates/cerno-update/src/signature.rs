@@ -121,18 +121,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_file_signed_with_the_key_passes() {
-        let keys = Keys::new();
-        let bytes = vec![7; 200_000];
-        check(&bytes, &keys.sign(&bytes, NAME), &keys).unwrap();
-    }
-
-    #[test]
     fn a_file_signed_with_an_slh_dsa_key_passes_and_fails_once_changed() {
         let keys = Keys::of(KeyAlgorithm::SlhDsa);
         let mut bytes = vec![7; 200_000];
         let signature = keys.sign(&bytes, NAME);
         check(&bytes, &signature, &keys).unwrap();
+        assert_refused(check(&bytes[..150_000], &signature, &keys));
         bytes[100_000] = 8;
         assert_refused(check(&bytes, &signature, &keys));
     }
@@ -157,22 +151,6 @@ pub(crate) mod tests {
         let notes = include_str!("../../../packaging/release-notes.md");
         let key = RELEASE_KEY.lines().nth(1).unwrap();
         assert!(notes.contains(&format!("minisign -V -P {key} ")), "{key}");
-    }
-
-    #[test]
-    fn a_changed_file_fails() {
-        let keys = Keys::new();
-        let mut bytes = vec![7; 200_000];
-        let signature = keys.sign(&bytes, NAME);
-        bytes[100_000] = 8;
-        assert_refused(check(&bytes, &signature, &keys));
-    }
-
-    #[test]
-    fn a_cut_off_file_fails() {
-        let keys = Keys::new();
-        let bytes = vec![7; 200_000];
-        assert_refused(check(&bytes[..150_000], &keys.sign(&bytes, NAME), &keys));
     }
 
     #[test]

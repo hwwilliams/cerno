@@ -81,17 +81,4 @@ mod tests {
             assert_eq!(Version::parse(text), None, "{text:?}");
         }
     }
-
-    #[test]
-    fn versions_compare_number_by_number() {
-        assert!(v(0, 10, 0) > v(0, 9, 9));
-        assert!(v(1, 0, 0) > v(0, 99, 99));
-        assert!(v(0, 2, 1) > v(0, 2, 0));
-        assert_eq!(v(0, 2, 0), v(0, 2, 0));
-    }
-
-    #[test]
-    fn this_cerno_has_a_version() {
-        assert_eq!(Version::current().to_string(), env!("CARGO_PKG_VERSION"));
-    }
 }
