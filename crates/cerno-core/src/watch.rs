@@ -1225,7 +1225,7 @@ fn taken_in(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs::{self, File};
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
@@ -1281,14 +1281,26 @@ mod tests {
         }
     }
 
-    /// Polls until `there` holds.
-    fn until(scan: &mut Scan, there: impl Fn(&Scanned) -> bool) {
+    /// Tries `look` again and again until it gives something.
+    #[track_caller]
+    pub(crate) fn wait_for<T>(mut look: impl FnMut() -> Option<T>) -> T {
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !there(scan.scanned()) {
+        loop {
+            if let Some(found) = look() {
+                return found;
+            }
             assert!(Instant::now() < deadline, "it never came");
             thread::sleep(Duration::from_millis(5));
-            scan.poll();
         }
+    }
+
+    /// Polls until `there` holds.
+    #[track_caller]
+    fn until(scan: &mut Scan, there: impl Fn(&Scanned) -> bool) {
+        wait_for(|| {
+            scan.poll();
+            there(scan.scanned()).then_some(())
+        });
     }
 
     /// The photos under `root` in view order, such as "a/x RafJpg".
@@ -1308,17 +1320,13 @@ mod tests {
     }
 
     /// Polls until a change comes for the photo with this base name.
+    #[track_caller]
     fn change(scan: &mut Scan, base: &str) -> Change {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            assert!(Instant::now() < deadline, "no change came");
+        wait_for(|| {
             scan.poll();
             let mut changes = scan.take_changes().into_iter();
-            if let Some(change) = changes.find(|c| c.photo.base() == base) {
-                return change;
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
+            changes.find(|c| c.photo.base() == base)
+        })
     }
 
     #[test]
@@ -1683,15 +1691,11 @@ mod tests {
         fs::write(root.join("a.jpg"), b"other").unwrap();
         *why.lock().unwrap() = None;
         // They'd come together.
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let mut bases = Vec::new();
-        while bases.is_empty() {
-            assert!(Instant::now() < deadline, "no change came");
-            thread::sleep(Duration::from_millis(5));
+        let changes = wait_for(|| {
             scan.poll();
-            let changes = scan.take_changes().into_iter();
-            bases.extend(changes.map(|change| change.photo.base().to_owned()));
-        }
+            Some(scan.take_changes()).filter(|changes| !changes.is_empty())
+        });
+        let bases: Vec<_> = changes.iter().map(|change| change.photo.base()).collect();
         assert_eq!(bases, ["a"]);
     }
 
@@ -1742,15 +1746,10 @@ mod tests {
         let (mut scan, why) = watch_refusing(root, &root.join("sub"));
         assert!(matches!(scan.take_unwatched(), Some(Unwatched::Failed(_))));
         *why.lock().unwrap() = Some(|| notify::ErrorKind::MaxFilesWatch);
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let said = loop {
-            assert!(Instant::now() < deadline, "the limit was never said");
+        let said = wait_for(|| {
             scan.poll();
-            if let Some(said) = scan.take_unwatched() {
-                break said;
-            }
-            thread::sleep(Duration::from_millis(5));
-        };
+            scan.take_unwatched()
+        });
         let limit = "the system's limit on watched folders is reached".to_owned();
         assert_eq!(said, Unwatched::GaveUp(limit));
     }
@@ -1919,16 +1918,11 @@ mod tests {
         // Polls until the change comes, and gives whether the photos changed by then.
         let mut write = |name: &str| {
             fs::write(root.join(name), b"other").unwrap();
-            let deadline = Instant::now() + Duration::from_secs(20);
             let mut changed = false;
-            loop {
-                assert!(Instant::now() < deadline, "no change came");
+            wait_for(|| {
                 changed |= scan.poll();
-                if !scan.take_changes().is_empty() {
-                    return changed;
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
+                (!scan.take_changes().is_empty()).then_some(changed)
+            })
         };
         assert!(!write("a.xmp"));
         assert!(!write("sub/b.xmp"), "a new one");
@@ -1980,13 +1974,12 @@ mod tests {
         let f = away.join("f.xmp");
         let before = linked_file(&f).unwrap();
         let saved = fs::metadata(&f).unwrap().modified().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while linked_file(&f).unwrap() == before {
-            assert!(Instant::now() < deadline, "its time never moved");
+        wait_for(|| {
             let mut kept = File::options().write(true).open(&f).unwrap();
             kept.write_all(b"other").unwrap();
             kept.set_modified(saved).unwrap();
-        }
+            (linked_file(&f).unwrap() != before).then_some(())
+        });
         for file in ["a.xmp", "b.xmp", "c.xmp"] {
             fs::write(away.join(file), b"other").unwrap();
         }
