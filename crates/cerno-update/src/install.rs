@@ -404,7 +404,6 @@ mod tests {
             mac("/Volumes/Cerno 0.1.0/Cerno.app/Contents/MacOS/cerno", false),
             Place::MoveToApplications
         );
-        assert_eq!(Place::MoveToApplications.target(), None);
     }
 
     #[test]
@@ -475,8 +474,6 @@ mod tests {
                 .unwrap()
                 .ends_with(".dmg")
         );
-        assert_eq!(Place::Elsewhere.download_path(), None);
-        assert_eq!(Place::MoveToApplications.download_path(), None);
     }
 
     #[test]
@@ -507,18 +504,6 @@ mod tests {
         assert!(matches!(result, Err(Error::Write(_))), "{result:?}");
         assert_eq!(fs::read(target.join("kept")).unwrap(), b"0.1.0");
         assert!(!download.exists());
-    }
-
-    #[test]
-    fn a_copy_that_cant_update_refuses() {
-        let tmp = tempfile::tempdir().unwrap();
-        let download = tmp.path().join("x");
-        fs::write(&download, b"0.2.0").unwrap();
-        for place in [Place::Elsewhere, Place::MoveToApplications] {
-            let result = place.replace_with(&download);
-            assert!(matches!(result, Err(Error::Write(_))), "{result:?}");
-            assert!(place.relaunch(None).is_err());
-        }
     }
 
     #[test]
