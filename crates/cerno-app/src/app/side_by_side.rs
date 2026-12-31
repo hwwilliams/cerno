@@ -39,8 +39,9 @@ impl App {
         let Some(compare) = self.compare.take() else {
             return;
         };
-        // The grid comes back at the current photo.
-        self.reveal = true;
+        // The grid comes back at the current photo. The strip was there all along, so it stays where it's
+        // scrolled to.
+        self.reveal |= self.layout == Layout::Grid;
         // Crop mode has a zoom of its own, on one photo.
         if self.is_editing() {
             return;
