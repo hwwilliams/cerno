@@ -220,22 +220,10 @@ fn compare(harness: &mut Harness<'_, App>, name: &str) {
     harness.snapshot_options(name, &options);
 }
 
-/// Draws frames until a node labelled `label` shows and has stayed in its place for 20 frames. A
-/// dialog moves while its content changes.
+/// Waits as `waits::until_still` does, then until the window settles.
 fn hold(harness: &mut Harness<'_, App>, label: &str) {
-    let (mut place, mut still) = (egui::Rect::NOTHING, 0);
-    until(harness, label, |harness| {
-        let now = harness
-            .query_by_label(label)
-            .map_or(egui::Rect::NOTHING, |node| node.rect());
-        still = if now != egui::Rect::NOTHING && now == place {
-            still + 1
-        } else {
-            0
-        };
-        place = now;
-        still == 20
-    });
+    waits::until_still(harness, label);
+    harness.run();
 }
 
 /// The window on the shoot for `view`, with `./picks` as the first target, once every thumbnail
