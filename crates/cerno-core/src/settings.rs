@@ -1670,6 +1670,8 @@ check_for_updates = true
             r#"# My settings
 [marking]
 go_to_next = true # faster
+# from an older Cerno, which had two looks to pick from
+delete_mark = "cross"
 
 [marking.targets]
 # for the album
@@ -1709,6 +1711,8 @@ limit_mb = 2_000
             r#"# My settings
 [marking]
 go_to_next = false # faster
+# from an older Cerno, which had two looks to pick from
+delete_mark = "cross"
 
 [marking.targets]
 # for the album

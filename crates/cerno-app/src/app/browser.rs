@@ -451,7 +451,7 @@ impl App {
         if let Some(filter) = picked {
             self.act_on_later_keys(ui.ctx());
             self.pick_filter(filter);
-            // Draw this frame again, so the bars drawn before this name the new filter.
+            // Draw this frame again, so the top bar, drawn before this, names the new filter.
             ui.ctx().request_discard("a filter was picked");
         }
     }

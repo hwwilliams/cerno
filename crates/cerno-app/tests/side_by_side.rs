@@ -318,7 +318,11 @@ fn zoom_and_pan_move_both_the_landscape_and_the_portrait_together() {
 
 #[test]
 fn two_photos_from_the_grid_show_as_large_as_from_the_strip_and_g_goes_back_to_the_grid() {
-    let tmp = four();
+    // Enough photos for a second row in the grid.
+    let names = [
+        "a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg", "g.jpg", "h.jpg",
+    ];
+    let tmp = folder(&names.map(|name| (name, solid_jpeg(600, 400, RED))));
     let mut h = open(tmp.path(), Settings::default());
     let places = |h: &Window| {
         ["Picture of a", "Picture of b", "a  ·", "b  ·"]

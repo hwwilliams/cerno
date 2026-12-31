@@ -302,7 +302,7 @@ S shows two photos next to each other (D-26, D-29), and so does the Side by side
 - The arrow keys, A and D step the active side through the shoot. The other side stays put, and the steps pass over its photo.
 - Marks go only to the active side's photo, also when both photos are selected (D-190). After a mark, the active side steps to the next photo, unless Settings turn that off (D-18).
 - In the strip or grid, the active photo has a solid outline and the other photo a dashed one.
-- It works in the browser view and in full view. In the grid layout, the two photos take the grid's place, with the strip under them. G shows the grid with one photo again, and so do S and Esc when side by side started there.
+- It works in the browser view and in full view. In the grid layout, the two photos take the grid's place, with the strip under them. In the browser view, G ends side by side and shows the grid. S and Esc go back to the layout from before.
 - Crop mode and border mode open on the active side's photo alone. The two photos come back when the mode ends.
 - S or Esc goes back to one photo, which is the active side's. This also happens when a photo leaves the view, because another filter is picked or the file is gone. The photo that is left then shows alone.
 
@@ -310,7 +310,7 @@ S shows two photos next to each other (D-26, D-29), and so does the Side by side
 
 **Captions:** a caption under each side shows the file name, its mark, and its shutter, aperture and ISO (D-60). A value that differs from the other side is underlined, so a change of exposure stands out. The captions sit below the photos and never cover them (D-113).
 - While the photos are zoomed, each caption shows the zoom level too.
-- What has too little room is cut short. The caption is as high for every photo, so the pictures keep their size while stepping.
+- What has too little room is cut short, and a very narrow caption leaves the zoom level out. The caption is as high for every photo, so the pictures keep their size while stepping.
 - In full view, the captions replace the shot details overlay, the photo's place in the view and the Exit full view button.
 
 ### Crop
