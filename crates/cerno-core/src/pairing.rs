@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn base_names_must_match_in_case() {
-        let photos = pair(paths(&["DSCF0001.RAF", "dscf0001.jpg"]));
+        let photos = pair(paths(&["DSCF0001.RAF", "dscf0001.jpg", "dscf0001.xmp"]));
         assert_eq!(
             summary(&photos),
             [
@@ -298,6 +298,7 @@ mod tests {
                 ("dscf0001".into(), Kind::Jpg, false)
             ]
         );
+        assert_eq!(photos[0].sidecar(), None);
     }
 
     #[test]
@@ -322,38 +323,6 @@ mod tests {
     }
 
     #[test]
-    fn a_second_jpg_with_the_same_base_name_is_a_duplicate() {
-        // Byte order puts "x.JPG" before "x.jpg", so the upper-case one pairs.
-        let photos = pair(paths(&["x.raf", "x.jpg", "x.JPG", "x.xmp"]));
-        assert_eq!(
-            summary(&photos),
-            [
-                ("x".into(), Kind::RafJpg, false),
-                ("x".into(), Kind::Jpg, true)
-            ]
-        );
-        assert_eq!(photos[0].jpg(), Some(Path::new("/shoot/x.JPG")));
-        assert_eq!(photos[0].sidecar(), Some(Path::new("/shoot/x.xmp")));
-        assert_eq!(photos[1].jpg(), Some(Path::new("/shoot/x.jpg")));
-        assert_eq!(photos[1].sidecar(), None);
-    }
-
-    #[test]
-    fn jpg_and_jpeg_with_the_same_base_name_are_duplicates_too() {
-        // Given out of byte order, to show the sort decides which one pairs.
-        let photos = pair(paths(&["x.jpg", "x.jpeg"]));
-        assert_eq!(
-            summary(&photos),
-            [
-                ("x".into(), Kind::Jpg, false),
-                ("x".into(), Kind::Jpg, true)
-            ]
-        );
-        assert_eq!(photos[0].jpg(), Some(Path::new("/shoot/x.jpeg")));
-        assert_eq!(photos[1].jpg(), Some(Path::new("/shoot/x.jpg")));
-    }
-
-    #[test]
     fn a_jpg_or_jpeg_pairs_before_a_copy_with_a_rarer_ending() {
         let photos = pair(paths(&[
             "x.raf", "x.JFIF", "x.jpe", "x.jpg", "x.jpeg", "x.xmp",
@@ -366,24 +335,9 @@ mod tests {
     }
 
     #[test]
-    fn a_second_raf_with_the_same_base_name_is_a_duplicate() {
-        let photos = pair(paths(&["x.raf", "x.RAF", "x.jpg", "x.xmp"]));
-        assert_eq!(
-            summary(&photos),
-            [
-                ("x".into(), Kind::RafJpg, false),
-                ("x".into(), Kind::Raf, true)
-            ]
-        );
-        assert_eq!(photos[0].raf(), Some(Path::new("/shoot/x.RAF")));
-        assert_eq!(photos[0].sidecar(), Some(Path::new("/shoot/x.xmp")));
-        assert_eq!(photos[1].raf(), Some(Path::new("/shoot/x.raf")));
-        assert_eq!(photos[1].sidecar(), None);
-    }
-
-    #[test]
-    fn duplicate_rafs_and_jpgs_do_not_pair_with_each_other() {
-        let photos = pair(paths(&["x.raf", "x.jpg", "x.RAF", "x.JPG"]));
+    fn a_second_raf_or_jpg_with_the_same_base_name_is_a_duplicate() {
+        // Byte order puts "x.JPG" before "x.jpg", so the upper-case ones pair.
+        let photos = pair(paths(&["x.raf", "x.jpg", "x.RAF", "x.JPG", "x.xmp"]));
         assert_eq!(
             summary(&photos),
             [
@@ -392,8 +346,9 @@ mod tests {
                 ("x".into(), Kind::Jpg, true),
             ]
         );
-        assert_eq!(photos[0].raf(), Some(Path::new("/shoot/x.RAF")));
-        assert_eq!(photos[0].jpg(), Some(Path::new("/shoot/x.JPG")));
+        assert!(photos[0].files().eq(&paths(&["x.JPG", "x.RAF", "x.xmp"])));
+        assert!(photos[1].files().eq(&paths(&["x.raf"])));
+        assert!(photos[2].files().eq(&paths(&["x.jpg"])));
     }
 
     #[test]
@@ -437,13 +392,6 @@ mod tests {
     }
 
     #[test]
-    fn a_sidecar_must_match_the_base_name_in_case() {
-        let photos = pair(paths(&["DSCF0001.RAF", "dscf0001.xmp"]));
-        assert_eq!(summary(&photos), [("DSCF0001".into(), Kind::Raf, false)]);
-        assert_eq!(photos[0].sidecar(), None);
-    }
-
-    #[test]
     fn a_sidecar_in_another_folder_does_not_belong() {
         let photos = pair([
             PathBuf::from("/b/x.jpg"),
@@ -463,31 +411,15 @@ mod tests {
     fn names_that_are_not_utf8_still_pair() {
         use std::os::unix::ffi::OsStrExt;
         let name = |ext: &[u8]| {
-            PathBuf::from("/shoot")
-                .join(OsStr::from_bytes(&[b"pic_\xff.".as_slice(), ext].concat()))
+            PathBuf::from("/shoot").join(OsStr::from_bytes(
+                &[b"pic.1_\xff.".as_slice(), ext].concat(),
+            ))
         };
         let photos = pair([name(b"raf"), name(b"jpg")]);
         assert_eq!(photos.len(), 1);
         assert_eq!(photos[0].kind(), Kind::RafJpg);
-        assert_eq!(photos[0].base().as_bytes(), b"pic_\xff");
-    }
-
-    #[test]
-    fn files_in_different_folders_never_pair() {
-        let photos = pair([PathBuf::from("/a/x.raf"), PathBuf::from("/b/x.jpg")]);
-        assert_eq!(
-            summary(&photos),
-            [
-                ("x".into(), Kind::Raf, false),
-                ("x".into(), Kind::Jpg, false)
-            ]
-        );
-    }
-
-    #[test]
-    fn only_the_last_extension_is_dropped_from_the_base_name() {
-        let photos = pair(paths(&["a.b.raf", "a.b.jpg"]));
-        assert_eq!(summary(&photos), [("a.b".into(), Kind::RafJpg, false)]);
+        // Only the last extension is dropped.
+        assert_eq!(photos[0].base().as_bytes(), b"pic.1_\xff");
     }
 
     #[test]

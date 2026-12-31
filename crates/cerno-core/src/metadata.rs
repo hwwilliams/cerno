@@ -65,35 +65,19 @@ pub struct Credits {
 
 /// `text` made safe to write, as `MetadataChoices::credits` says. Its error names `what`.
 fn credit(what: &str, text: &str) -> io::Result<String> {
-    let mut out = String::new();
-    let mut gap = false;
-    for c in text.chars() {
-        // The line and paragraph separators break lines too, and XML can't hold the last two.
-        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{FFFE}' | '\u{FFFF}') {
-            gap = true;
-            continue;
-        }
-        if std::mem::take(&mut gap) {
-            out.push(' ');
-        }
-        out.push(c);
-    }
+    // The line and paragraph separators break lines too, and XML can't hold the last two.
+    let parts = text
+        .split(|c: char| {
+            c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{FFFE}' | '\u{FFFF}')
+        })
+        .filter(|part| !part.is_empty());
+    let out = parts.collect::<Vec<_>>().join(" ");
     let out = out.trim();
     if out.chars().count() > MOST_CREDIT_CHARS {
         let why = format!("the {what} is longer than {MOST_CREDIT_CHARS} characters");
         return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
     }
     Ok(out.to_owned())
-}
-
-/// A block of the photo's metadata that an export left out, since Cerno couldn't read it well
-/// enough to remove what was chosen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LeftOut {
-    /// The whole EXIF block. The file has only what Cerno writes itself.
-    Exif,
-    /// The maker notes, which aren't Fujifilm's or won't read whole.
-    MakerNotes,
 }
 
 /// The exported picture, as its EXIF describes it.
@@ -106,8 +90,9 @@ pub(crate) struct Shape {
     pub moved: bool,
 }
 
-/// The EXIF block for an exported file, from its TIFF header on, and what it left out. `camera` is
-/// the photo's own EXIF block, when it has one.
+/// The EXIF block for an exported file, from its TIFF header on, and whether it left out any
+/// metadata that Cerno couldn't read well enough to remove what was chosen. `camera` is the
+/// photo's own EXIF block, when it has one.
 ///
 /// Only the tags that `group` names are copied, without those in `remove`. Cerno writes the size,
 /// orientation 1 and the sRGB colour space itself. It writes the artist and copyright too, when
@@ -117,13 +102,13 @@ fn exif_for(
     shape: Shape,
     remove: &BTreeSet<Metadata>,
     credits: &Credits,
-) -> (Vec<u8>, Vec<LeftOut>) {
-    let mut left_out = Vec::new();
+) -> (Vec<u8>, bool) {
+    let mut left_out = false;
     let copied = match camera.map(|block| Reader::new().read_raw(block)) {
         None => Vec::new(),
         Some(Ok(exif)) => copied_fields(&exif, shape, remove, credits, &mut left_out),
         Some(Err(_)) => {
-            left_out.push(LeftOut::Exif);
+            left_out = true;
             Vec::new()
         }
     };
@@ -133,18 +118,18 @@ fn exif_for(
     }
     // A camera field that won't write, or more than the block can hold.
     let block = write(own.iter()).expect("Cerno's own fields fit, with the credits' limit");
-    (block, vec![LeftOut::Exif])
+    (block, true)
 }
 
-/// The blocks to put after an exported JPEG's start marker, and what they left out: the EXIF that
-/// `exif_for` gives, then the XMP that `xmp_for` gives when there is one. Each goes in an APP1
+/// The blocks to put after an exported JPEG's start marker, and whether they left any out: the EXIF
+/// that `exif_for` gives, then the XMP that `xmp_for` gives when there is one. Each goes in an APP1
 /// segment.
 pub(crate) fn header(
     camera: Option<Vec<u8>>,
     shape: Shape,
     remove: &BTreeSet<Metadata>,
     credits: &Credits,
-) -> (Vec<u8>, Vec<LeftOut>) {
+) -> (Vec<u8>, bool) {
     let (exif, left_out) = exif_for(camera, shape, remove, credits);
     let mut header = app1(b"Exif\0\0", &exif);
     if let Some(xmp) = xmp_for(credits) {
@@ -285,13 +270,13 @@ fn group(tag: Tag) -> Option<Group> {
 
 /// The camera's fields to copy into the export, as `group` sorts them. A field whose type Cerno
 /// doesn't know is dropped, since it won't write. The maker notes are built again without what's
-/// removed. Notes that won't read are left out and named in `left_out`.
+/// removed. Notes that won't read are left out, and `left_out` is then true.
 fn copied_fields(
     exif: &Exif,
     shape: Shape,
     remove: &BTreeSet<Metadata>,
     credits: &Credits,
-    left_out: &mut Vec<LeftOut>,
+    left_out: &mut bool,
 ) -> Vec<Field> {
     let side = |tag| exif.get_field(tag, In::PRIMARY)?.value.get_uint(0);
     let camera_size = side(Tag::PixelXDimension).zip(side(Tag::PixelYDimension));
@@ -339,7 +324,7 @@ fn copied_fields(
                 ifd_num: field.ifd_num,
                 value: Value::Undefined(note, 0),
             }),
-            None => left_out.push(LeftOut::MakerNotes),
+            None => *left_out = true,
         }
     }
     fields
@@ -492,7 +477,7 @@ mod tests {
         camera: Option<&[u8]>,
         shape: Shape,
         choices: &MetadataChoices,
-    ) -> io::Result<(Vec<u8>, Vec<LeftOut>)> {
+    ) -> io::Result<(Vec<u8>, bool)> {
         let credits = choices.credits()?;
         Ok(exif_for(
             camera.map(<[u8]>::to_vec),
@@ -504,7 +489,7 @@ mod tests {
 
     fn exported(camera: &[u8], shape: Shape, choices: &MetadataChoices) -> (Vec<u8>, Exif) {
         let (block, left_out) = exif_with(Some(camera), shape, choices).unwrap();
-        assert_eq!(left_out, []);
+        assert!(!left_out);
         let exif = Reader::new().read_raw(block.clone()).unwrap();
         (block, exif)
     }
@@ -719,7 +704,7 @@ mod tests {
         ] {
             let (block, left_out) =
                 exif_with(Some(&damaged), SHRUNK, &MetadataChoices::default()).unwrap();
-            assert_eq!(left_out, [LeftOut::Exif]);
+            assert!(left_out);
             only_own(&block);
             assert!(!holds(&block, BODY_SERIAL.as_bytes()));
         }
@@ -732,19 +717,19 @@ mod tests {
         fields[notes_at].value = Value::Undefined(b"NIKON\0\x02\x10\0\0SERIAL-IN-HERE".to_vec(), 0);
         let camera = block_of(&fields);
         let (block, left_out) = exif_with(Some(&camera), SHRUNK, &removing(&[])).unwrap();
-        assert_eq!(left_out, [LeftOut::MakerNotes]);
+        assert!(left_out);
         let exif = Reader::new().read_raw(block.clone()).unwrap();
         assert!(notes(&exif).is_none() && !holds(&block, b"SERIAL-IN-HERE"));
         assert!(has(&exif, Tag::Model));
         // Nothing is said of notes the user removed anyway.
         let removed = removing(&[Metadata::MakerNotes]);
-        assert_eq!(exif_with(Some(&camera), SHRUNK, &removed).unwrap().1, []);
+        assert!(!exif_with(Some(&camera), SHRUNK, &removed).unwrap().1);
     }
 
     #[test]
     fn a_photo_without_exif_gets_only_cernos_own() {
         let (block, left_out) = exif_with(None, SHRUNK, &MetadataChoices::default()).unwrap();
-        assert_eq!(left_out, []);
+        assert!(!left_out);
         only_own(&block);
     }
 
@@ -758,7 +743,7 @@ mod tests {
             &MetadataChoices::default(),
         )
         .unwrap();
-        assert_eq!(left_out, [LeftOut::Exif]);
+        assert!(left_out);
         only_own(&block);
     }
 
@@ -807,31 +792,6 @@ mod tests {
         found.into_iter().next()
     }
 
-    /// The text of each element named `name` in `xmp`, unescaped.
-    fn texts(xmp: &str, name: &str) -> Vec<String> {
-        use quick_xml::events::Event;
-        let mut reader = quick_xml::Reader::from_str(xmp);
-        let (mut text, mut found) = (None::<String>, Vec::new());
-        loop {
-            let before = reader.buffer_position() as usize;
-            let event = reader.read_event().unwrap();
-            let after = reader.buffer_position() as usize;
-            match event {
-                Event::Start(e) if e.name().as_ref() == name => {
-                    text = Some(String::new());
-                }
-                Event::Text(_) | Event::GeneralRef(_) => {
-                    if let Some(text) = &mut text {
-                        text.push_str(&quick_xml::escape::unescape(&xmp[before..after]).unwrap());
-                    }
-                }
-                Event::End(_) => found.extend(text.take()),
-                Event::Eof => return found,
-                _ => {}
-            }
-        }
-    }
-
     fn header_with(choices: &MetadataChoices) -> Vec<u8> {
         let credits = choices.credits().unwrap();
         header(Some(camera_block()), SHRUNK, &choices.remove, &credits).0
@@ -852,19 +812,20 @@ mod tests {
             .unwrap();
         assert_eq!(text(&exif, Tag::Artist).unwrap(), set.artist);
         let xmp = xmp_of(&header).unwrap();
-        assert_eq!(
-            texts(&xmp, "rdf:li"),
-            [set.artist.as_str(), set.copyright.as_str()]
-        );
-        assert!(xmp.contains("<dc:creator>") && xmp.contains("<dc:rights>"));
+        let artist = "<dc:creator><rdf:Seq><rdf:li>Ana &lt;&quot;AL&quot;&gt; &amp; Lima</rdf:li></rdf:Seq></dc:creator>";
+        let copyright = "<dc:rights><rdf:Alt><rdf:li xml:lang=\"x-default\">© 2026 Ana Lima&apos;s</rdf:li></rdf:Alt></dc:rights>";
+        assert!(xmp.contains(&[artist, copyright].concat()), "{xmp}");
+        assert_eq!(xmp.matches("<rdf:li").count(), 2, "{xmp}");
         // Each is left out of the XMP when it isn't set.
         let copyright_only = MetadataChoices {
             artist: String::new(),
             ..set.clone()
         };
         let xmp = xmp_of(&header_with(&copyright_only)).unwrap();
-        assert!(!xmp.contains("dc:creator"));
-        assert_eq!(texts(&xmp, "rdf:li"), [set.copyright.as_str()]);
+        assert!(
+            !xmp.contains("dc:creator") && xmp.contains(copyright),
+            "{xmp}"
+        );
     }
 
     #[test]

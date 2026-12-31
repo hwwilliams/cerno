@@ -12,7 +12,7 @@ use crate::border::{BorderFrame, BorderWords, WordChoices};
 use crate::crop::{Crop, Cut, SavedCrop};
 use crate::develop::develop_raw;
 use crate::file::{Id, exists, folder_of, place_new, replace};
-use crate::metadata::{LeftOut, MetadataChoices, Shape, header};
+use crate::metadata::{MetadataChoices, Shape, header};
 use crate::mounts::missing_disk;
 use crate::pairing::{Photo, file_type};
 use crate::picture::{
@@ -463,9 +463,9 @@ pub struct Exported {
     /// The JPEG quality it was saved at, lower than asked when it had to fit a size limit.
     pub quality: u8,
     pub source: Source,
-    /// The blocks of the photo's metadata the file doesn't have, since Cerno couldn't read them
-    /// well enough to remove what was chosen.
-    pub left_out: Vec<LeftOut>,
+    /// Whether the file lacks some of the photo's metadata, since Cerno couldn't read it well
+    /// enough to remove what was chosen.
+    pub left_out: bool,
     /// Whether the photo was exported whole, since its crop is tilted (D-184).
     pub tilted: bool,
     /// Whether the photo was exported whole, since its crop can't be read.
@@ -1521,7 +1521,7 @@ mod tests {
                 bytes: file.len() as u64,
                 quality: 85,
                 source: Source::Jpeg,
-                left_out: Vec::new(),
+                left_out: false,
                 tilted: false,
                 unreadable_crop: false,
                 missing_turn: false,
@@ -1711,7 +1711,7 @@ mod tests {
         let to = out.path().join("a.jpg");
         let export = sized(Some(300), false);
         let saved = export_to(&p, &export, &to, IfTaken::Keep);
-        assert_eq!(saved.unwrap().left_out, []);
+        assert!(!saved.unwrap().left_out);
         let exif = exif_of(&to);
         let number = |tag| exif.get_field(tag, exif::In::PRIMARY)?.value.get_uint(0);
         assert_eq!(text(&exif, Tag::Model).unwrap(), "X100VI");
@@ -1767,7 +1767,7 @@ mod tests {
         let out = tempfile::tempdir().unwrap();
         let to = out.path().join("a.jpg");
         let saved = export_to(&p, &sized(None, false), &to, IfTaken::Keep);
-        assert_eq!(saved.unwrap().left_out, [LeftOut::Exif]);
+        assert!(saved.unwrap().left_out);
         assert!(!holds(&fs::read(&to).unwrap(), b"SERIAL-IN-HERE"));
         assert!(text(&exif_of(&to), Tag::Model).is_none());
     }
@@ -2089,7 +2089,7 @@ mod tests {
         for (n, (p, from_raf, long, source)) in kinds.into_iter().enumerate() {
             let to = out.path().join(format!("{n}.jpg"));
             let saved = export_to(&p, &sized(long, from_raf), &to, IfTaken::Keep).unwrap();
-            assert_eq!((saved.source, saved.left_out), (source, vec![]), "{n}");
+            assert_eq!((saved.source, saved.left_out), (source, false), "{n}");
             let tags = exiftool_tags(&to);
             assert!(!tags.iter().any(|(_, t)| t.contains("GPS")), "{n}");
             assert!(!tags.iter().any(|(_, t)| t.contains("Serial")), "{n}");
