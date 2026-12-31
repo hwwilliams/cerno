@@ -75,7 +75,7 @@ impl App {
                 self.path(ui);
             });
             let state = tools::State {
-                layout: self.layout,
+                layout: self.shown_layout(),
                 has_folder: self.scan.is_some(),
                 editing: self.editing(),
                 comparing: self.compare.is_some(),
@@ -87,7 +87,7 @@ impl App {
             ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
         let act = match clicked {
-            Some(Tool::Layout(layout)) if layout == self.layout => return,
+            Some(Tool::Layout(layout)) if layout == self.shown_layout() => return,
             Some(Tool::Layout(_)) => Act::Layout,
             Some(Tool::FullView) => {
                 self.opened_at = ui.input(|i| i.time);
@@ -299,7 +299,7 @@ impl App {
         // It keeps its space when the filter shows no photo, so the filters stay where they are.
         let has_photos = !self.show.photos().is_empty();
         // Crop mode shows the picture in place of the grid.
-        let has_preview = self.layout == Layout::Grid && !self.is_editing();
+        let has_preview = self.shown_layout() == Layout::Grid && !self.is_editing();
         let preview = (has_preview && has_photos).then(|| {
             let height = (space.width() * 2.0 / 3.0)
                 .min(space.height() / 2.0)
@@ -503,7 +503,7 @@ impl App {
         if self.edit_view(ui) {
             return;
         }
-        if self.layout == Layout::Grid {
+        if self.shown_layout() == Layout::Grid {
             self.grid(ui);
             return;
         }
