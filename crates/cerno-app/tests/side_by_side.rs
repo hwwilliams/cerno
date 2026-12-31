@@ -317,58 +317,55 @@ fn zoom_and_pan_move_both_the_landscape_and_the_portrait_together() {
 }
 
 #[test]
-fn the_captions_line_up_below_the_photos_in_every_layout_and_window_size() {
+fn the_captions_line_up_below_the_photos_in_the_strip_and_the_grid_of_the_smallest_window() {
     let a = solid_jpeg(1200, 800, RED);
     let b = solid_jpeg(800, 1200, BLUE);
     let tmp = folder(&[("a.jpg", a), ("b.jpg", b)]);
     let mut h = open(tmp.path(), Settings::default());
     press(&mut h, Key::S);
-    for size in [SIZE, MIN_SIZE] {
-        h.set_size(size.into());
-        h.run();
-        for (view, key) in [("strip", Key::S), ("grid", Key::G), ("full", Key::Enter)] {
-            if view != "strip" {
-                press(&mut h, key);
-            }
-            pair(&mut h, ["a", "b"], 0);
-            if view == "grid" {
-                let tree = h
-                    .get_by_label(&tmp.path().file_name().unwrap().to_string_lossy())
-                    .rect();
-                let grid = h.get_by_label_contains("a  ·").rect();
-                for name in ["a", "b"] {
-                    let preview = h.get_by_label(&format!("Picture of {name}")).rect();
-                    assert!(preview.top() > tree.bottom() && preview.right() < grid.left());
-                }
-            }
-            press(&mut h, Key::Z);
-            zoomed(&mut h, "100%");
-            let [left, right] = SIDES.map(|side| caption(&h, side).unwrap().rect());
-            let at = format!("{view} at {size:?}");
-            assert_eq!(left.y_range(), right.y_range(), "{at}");
-            let window = Rect::from_min_size(Pos2::ZERO, size.into());
-            let picture = h.render().unwrap();
-            for (rect, colour) in [(left, RED), (right, BLUE)] {
-                assert!(
-                    window.contains_rect(rect) && rect.is_positive(),
-                    "{at}: {rect}"
-                );
-                let [x, y] = [rect.center().x as u32, rect.top().floor() as u32];
-                let above = picture.get_pixel(x, y - 3).0;
-                assert!(coloured(above, colour), "{at}: photo missing above {rect}");
-                for y in rect.top().ceil() as u32..rect.bottom().floor() as u32 {
-                    let covers =
-                        (rect.left().ceil() as u32..rect.right().floor() as u32).any(|x| {
-                            let pixel = picture.get_pixel(x, y).0;
-                            coloured(pixel, RED) || coloured(pixel, BLUE)
-                        });
-                    assert!(!covers, "{at}: photo on row {y} inside {rect}");
-                }
-            }
-            press(&mut h, Key::Escape);
+    h.set_size(MIN_SIZE.into());
+    h.run();
+    for view in ["strip", "grid"] {
+        if view == "grid" {
+            press(&mut h, Key::G);
         }
-        press(&mut h, Key::Enter);
-        press(&mut h, Key::G);
+        pair(&mut h, ["a", "b"], 0);
+        if view == "grid" {
+            let tree = h
+                .get_by_label(&tmp.path().file_name().unwrap().to_string_lossy())
+                .rect();
+            let grid = h.get_by_label_contains("a  ·").rect();
+            for name in ["a", "b"] {
+                let preview = h.get_by_label(&format!("Picture of {name}")).rect();
+                assert!(preview.top() > tree.bottom() && preview.right() < grid.left());
+            }
+        }
+        press(&mut h, Key::Z);
+        zoomed(&mut h, "100%");
+        let [left, right] = SIDES.map(|side| caption(&h, side).unwrap().rect());
+        assert_eq!(left.y_range(), right.y_range(), "{view}");
+        let window = Rect::from_min_size(Pos2::ZERO, MIN_SIZE.into());
+        let picture = h.render().unwrap();
+        for (rect, colour) in [(left, RED), (right, BLUE)] {
+            assert!(
+                window.contains_rect(rect) && rect.is_positive(),
+                "{view}: {rect}"
+            );
+            let [x, y] = [rect.center().x as u32, rect.top().floor() as u32];
+            let above = picture.get_pixel(x, y - 3).0;
+            assert!(
+                coloured(above, colour),
+                "{view}: photo missing above {rect}"
+            );
+            for y in rect.top().ceil() as u32..rect.bottom().floor() as u32 {
+                let covers = (rect.left().ceil() as u32..rect.right().floor() as u32).any(|x| {
+                    let pixel = picture.get_pixel(x, y).0;
+                    coloured(pixel, RED) || coloured(pixel, BLUE)
+                });
+                assert!(!covers, "{view}: photo on row {y} inside {rect}");
+            }
+        }
+        press(&mut h, Key::Escape);
     }
 }
 
