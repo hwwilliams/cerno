@@ -524,7 +524,7 @@ fn picked(asked: &mpsc::Receiver<(Action, PathBuf)>) -> (Action, PathBuf) {
 
 /// Storage held in memory, standing in for eframe's file.
 #[derive(Clone, Default)]
-struct Memory(std::collections::HashMap<String, String>);
+pub(crate) struct Memory(std::collections::HashMap<String, String>);
 
 impl eframe::Storage for Memory {
     fn get_string(&self, key: &str) -> Option<String> {
