@@ -354,6 +354,12 @@ fn no_choice_and_no_problem_moves_the_buttons_or_the_dialogs_edges() {
         let all = "All photos in view (3)";
         pick(&mut harness, "This photo (a)", all);
         same(&harness, all);
+        if size[1] == 900.0 {
+            // Custom and a photo's name have both added a line, and the choices still show in full.
+            let last = harness.get_by_value("Add a number: _2, _3…").rect();
+            let summary = harness.get_by_label_contains("3 photos to ./export").rect();
+            assert!(last.bottom() < summary.top(), "{last:?}, {summary:?}");
+        }
         harness.get_by_label("The RAF, converted").scroll_to_me();
         harness.run();
         harness.get_by_label("The RAF, converted").click();
