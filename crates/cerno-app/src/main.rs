@@ -93,7 +93,8 @@ fn main() -> eframe::Result {
     // Read before the log starts, since they give its level. The log then says how the read went.
     let file = settings::default_path();
     let loaded = file.as_deref().map(Settings::load);
-    // None when there's no file for them or it can't be used. Cerno then runs with the defaults (D-114).
+    // None when Cerno has no place for a settings file, or can't use the one there. It then runs with
+    // the defaults (D-114) and leaves out the check for updates at start (D-134).
     let saved = loaded.as_ref().and_then(|loaded| loaded.as_ref().ok());
     let settings = saved.cloned().unwrap_or_default();
     // What starts each log file and each crash report (D-162). The window adds to it once it opens.
