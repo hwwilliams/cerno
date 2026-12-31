@@ -45,6 +45,7 @@ pub mod photo_menu;
 mod photo_notes;
 pub mod picture;
 pub mod plan;
+pub mod quit;
 pub mod run;
 pub mod selection;
 pub mod settings_dialog;

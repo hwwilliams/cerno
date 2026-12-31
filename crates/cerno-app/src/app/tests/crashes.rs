@@ -2,16 +2,20 @@
 
 use super::*;
 
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Command, ExitStatus};
+use std::sync::OnceLock;
+
 /// Set in a child copy of the test binary, to the temp folder it works in.
 const CRASH_CHILD: &str = "CERNO_APP_CRASH_TEST";
 
 /// Runs the test `name` in this module alone, in a child copy of the test binary, with `folder`
-/// as its temp folder, so its panic hook reaches no other test. Gives whether it passed and
+/// as its temp folder, so its panic hook reaches no other test. Gives how it ended and
 /// what it wrote to standard error. It starts in the root folder, and fails after three times the shared limit.
-fn crash_child(name: &str, folder: &Path) -> (bool, String) {
+fn crash_child(name: &str, folder: &Path) -> (ExitStatus, String) {
     let (out, err) = (folder.join(".stdout"), folder.join(".stderr"));
     let test = format!("app::tests::crashes::{name}");
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             test.as_str(),
             "--exact",
@@ -45,7 +49,7 @@ fn crash_child(name: &str, folder: &Path) -> (bool, String) {
     };
     let stdout = fs::read_to_string(&out).unwrap();
     assert!(stdout.contains("running 1 test"), "{stdout}");
-    (status.success(), fs::read_to_string(&err).unwrap())
+    (status, fs::read_to_string(&err).unwrap())
 }
 
 /// In the child: writes reports to `folder`/crashes with a marker there, and gives the window
@@ -105,8 +109,8 @@ fn a_panic_in_a_thumbnail_warns_at_the_next_start_and_shows_its_report() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let (passed, stderr) = crash_child(name, tmp.path());
-    assert!(passed, "{stderr}");
+    let (status, stderr) = crash_child(name, tmp.path());
+    assert!(status.success(), "{stderr}");
     let (text, ending) = crash_left(&tmp.path().join("crashes"));
     assert!(text.contains("\nError: set off on purpose in a thumbnail by a test\n"));
     assert!(text.contains("\nThread: thumbnails "), "{text}");
@@ -173,8 +177,8 @@ fn a_panic_in_the_window_counts_as_closing_on_an_error() {
         unreachable!("the frame panics");
     }
     let tmp = tempfile::tempdir().unwrap();
-    let (passed, stderr) = crash_child(name, tmp.path());
-    assert!(!passed);
+    let (status, stderr) = crash_child(name, tmp.path());
+    assert!(!status.success());
     assert!(
         stderr.contains("set off on purpose in the window"),
         "{stderr}"
@@ -182,6 +186,47 @@ fn a_panic_in_the_window_counts_as_closing_on_an_error() {
     let (text, ending) = crash_left(&tmp.path().join("crashes"));
     assert!(text.contains("\nError: set off on purpose in the window by a test\n"));
     assert!(matches!(ending, Ending::ClosedOnError(_)), "{ending:?}");
+}
+
+/// With 200 photos, the signal arrives while most of the marks still wait to be written.
+#[test]
+fn a_signal_to_quit_lets_the_marks_be_written_first() {
+    let name = "a_signal_to_quit_lets_the_marks_be_written_first";
+    let photos = |folder: &Path| {
+        let names: Vec<String> = (0..200).map(|n| n.to_string()).collect();
+        crate::marks::tests::rows(
+            folder,
+            &names.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    };
+    if let Some(folder) = std::env::var_os(CRASH_CHILD).map(PathBuf::from) {
+        let marker = Marker::begin(&folder.join("crashes")).unwrap();
+        let mut app = App::new(&egui::Context::default(), None, None);
+        let unwritten = Arc::new(OnceLock::from(app.unwritten()));
+        crate::quit::finish_on_signals(Some(Arc::new(marker)), unwritten);
+        for row in photos(&folder) {
+            app.marks.set(&row, Some(Mark::Delete));
+        }
+        let id = std::process::id().to_string();
+        assert!(Command::new("kill").arg(id).status().unwrap().success());
+        // The signal ends the process.
+        loop {
+            std::thread::park();
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (status, stderr) = crash_child(name, tmp.path());
+    // 15 is SIGTERM.
+    assert_eq!(status.signal(), Some(15), "{stderr}");
+    assert_eq!(
+        cerno_core::crash::last_ending(&tmp.path().join("crashes")),
+        None
+    );
+    let unmarked = photos(tmp.path())
+        .iter()
+        .filter(|row| cerno_core::read_mark(&row.photo).unwrap() != Some(Mark::Delete))
+        .count();
+    assert_eq!(unmarked, 0);
 }
 
 #[test]
