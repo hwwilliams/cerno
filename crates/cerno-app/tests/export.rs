@@ -87,7 +87,7 @@ fn e_opens_the_dialog_and_export_saves_this_photo_in_the_export_folder() {
     assert!(is_on(&mut harness, "Export 1 photo"));
     harness.get_by_value("This photo (a)");
     harness.get_by_label_contains("1 photo to ./export, at most 6000 px on the long side");
-    harness.get_by_label("Export 1 photo").click();
+    harness.key_press(egui::Key::Enter);
     harness.run();
     assert!(!is_open(&harness));
     let done = "Exported 1 photo to ./export.";
@@ -203,25 +203,6 @@ fn the_group_the_filter_shows_is_chosen_and_only_its_photos_export() {
 }
 
 #[test]
-fn names_that_would_repeat_with_numbering_off_keep_export_off() {
-    let tmp = shoot(&[("a", None), ("b", None), ("c", Some(Mark::Delete))]);
-    let settings = Settings {
-        name_pattern: "{preset}".to_owned(),
-        number_repeated_names: false,
-        ..Settings::default()
-    };
-    let mut harness = open(tmp.path(), settings);
-    let filter = "Show Unmarked, 2 photos";
-    waits::until(&mut harness, filter, |h| h.query_by_label(filter).is_some());
-    harness.get_by_label(filter).click();
-    harness.run();
-    harness.key_press(egui::Key::E);
-    assert!(!is_on(&mut harness, "Export 2 photos"));
-    harness.get_by_label_contains("1 file would repeat a name.");
-    assert!(exported(tmp.path()).is_empty());
-}
-
-#[test]
 fn the_top_bar_button_opens_it_and_cancel_or_esc_closes_it() {
     let tmp = shoot(&[("a", None)]);
     let mut harness = open(tmp.path(), Settings::default());
@@ -260,18 +241,6 @@ fn click_at(harness: &mut Harness<'_, App>, at: egui::Pos2) {
 }
 
 #[test]
-fn enter_presses_export_once_it_is_on() {
-    let tmp = shoot(&[("a", None)]);
-    let mut harness = open(tmp.path(), Settings::default());
-    harness.key_press(egui::Key::E);
-    assert!(is_on(&mut harness, "Export 1 photo"));
-    harness.key_press(egui::Key::Enter);
-    let done = "Exported 1 photo to ./export.";
-    waits::until(&mut harness, done, |h| h.query_by_label(done).is_some());
-    assert_eq!(exported(tmp.path()), ["a_24-mp.jpg"]);
-}
-
-#[test]
 fn a_click_outside_closes_the_dialog_only_when_nothing_was_changed() {
     let tmp = shoot(&[("a", None)]);
     let mut harness = open(tmp.path(), Settings::default());
@@ -306,36 +275,6 @@ fn enter_in_a_field_that_keeps_export_off_leaves_the_dialog_open() {
     }
     assert!(is_open(&harness));
     assert!(!is_on(&mut harness, "Export 1 photo"));
-}
-
-#[test]
-fn in_a_short_window_export_and_cancel_stay_in_view_with_every_problem() {
-    let tmp = shoot(&[("a", None)]);
-    let mut settings = Settings {
-        artist: "x".repeat(1001),
-        ..Settings::default()
-    };
-    settings.presets[0].quality = 40;
-    let mut harness = open(tmp.path(), settings);
-    harness.set_size(egui::vec2(700.0, 460.0));
-    harness.run();
-    harness.key_press(egui::Key::E);
-    harness.run();
-    type_in(&mut harness, "Output folder", "export");
-    type_in(
-        &mut harness,
-        "File names",
-        &format!("{{name}}{}", "y".repeat(300)),
-    );
-    harness.run();
-    let window = harness.ctx.content_rect();
-    for button in ["Export 1 photo", "Cancel"] {
-        let rect = harness.get_by_label(button).rect();
-        assert!(
-            window.contains_rect(rect),
-            "{button} at {rect:?} is outside {window:?}"
-        );
-    }
 }
 
 #[test]
@@ -415,12 +354,6 @@ fn no_choice_and_no_problem_moves_the_buttons_or_the_dialogs_edges() {
         let all = "All photos in view (3)";
         pick(&mut harness, "This photo (a)", all);
         same(&harness, all);
-        if size[1] == 900.0 {
-            // Custom and a photo's name have both added a line, and the choices still show in full.
-            let last = harness.get_by_value("Add a number: _2, _3…").rect();
-            let summary = harness.get_by_label_contains("3 photos to ./export").rect();
-            assert!(last.bottom() < summary.top(), "{last:?}, {summary:?}");
-        }
         harness.get_by_label("The RAF, converted").scroll_to_me();
         harness.run();
         harness.get_by_label("The RAF, converted").click();

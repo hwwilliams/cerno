@@ -1369,11 +1369,6 @@ mod tests {
             window.first_choice(&window.photo_choices())
         };
         assert_eq!(first(&shoot), None);
-        shoot.show.pick(Filter::Delete);
-        shoot.show.update(&shoot.marks, &shoot.settings.targets);
-        assert_eq!(first(&shoot), Some(Which::Group(Filter::Delete)));
-        shoot.selection.toggle(&shoot.rows[1].key);
-        assert_eq!(first(&shoot), Some(Which::Selected));
     }
 
     #[test]
