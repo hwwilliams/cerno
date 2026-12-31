@@ -336,12 +336,8 @@ impl App {
             Act::Open(Dialog::Apply) => self.apply.open(),
             Act::Open(Dialog::Export) => self.export.open(),
             Act::Move(step) => {
-                let columns = if self.shown_layout() == Layout::Grid && !self.full_view {
-                    self.columns
-                } else {
-                    1
-                };
-                self.current.go(&self.rows, step, columns, self.other());
+                // Only the grid's keys step by a row (`Move::for_key`).
+                (self.current).go(&self.rows, step, self.columns, self.other());
             }
         }
     }
