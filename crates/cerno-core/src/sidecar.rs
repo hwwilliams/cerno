@@ -677,6 +677,8 @@ pub(crate) mod tests {
         write_mark(&a, Some(&moved("./picks"))).unwrap();
         assert_eq!(names(tmp.path()), ["a.jpg", "a.xmp"]);
         assert_eq!(read_mark(&a).unwrap(), Some(moved("./picks")));
+        let text = fs::read_to_string(tmp.path().join("a.xmp")).unwrap();
+        assert!(!text.contains("xmp:Rating"), "{text}");
     }
 
     fn fields(mark: Option<Mark>, orientation: Option<u16>, crop: Option<Crop>) -> Fields {
