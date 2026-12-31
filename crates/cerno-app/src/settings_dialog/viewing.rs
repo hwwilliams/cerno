@@ -95,6 +95,7 @@ impl Open {
 #[cfg(test)]
 mod tests {
     use cerno_core::Settings;
+    use egui_kittest::kittest::Queryable;
 
     use super::super::Section;
     use super::super::tests::{
@@ -108,6 +109,20 @@ mod tests {
         checkboxes_are_kept(Section::Viewing, &Detail::ALL, name, |settings| {
             settings.overlay
         });
+    }
+
+    #[test]
+    fn the_outline_of_a_choice_isnt_cut_off_at_the_left() {
+        let (_tmp, _file, mut harness) = open_at(Section::Viewing, "");
+        let choice = unit_name(ShutterUnit::Sec);
+        harness.get_by_label(&choice).scroll_to_me();
+        harness.run();
+        let row = harness.get_by_label(&choice).rect();
+        let image = harness.render().unwrap();
+        // The circle's outline is outside the row.
+        let (left, middle) = (row.left().round() as u32, row.center().y as u32);
+        let [outline, behind] = [1, 4].map(|by| image.get_pixel(left - by, middle).0[0]);
+        assert!(outline > behind + 16, "{outline} on {behind}");
     }
 
     #[test]

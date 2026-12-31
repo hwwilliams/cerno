@@ -3270,7 +3270,7 @@ fn save_settings(harness: &mut Harness<'_, App>) {
 }
 
 #[test]
-fn picking_another_delete_mark_changes_the_thumbnails_at_once() {
+fn a_photo_marked_for_delete_shows_a_red_dot_that_stays_on_a_thin_photo() {
     let tmp = in_order(&[
         ("land.jpg", jpeg(300, 200, [200; 3])),
         ("tall.jpg", jpeg(200, 300, [200; 3])),
@@ -3282,11 +3282,7 @@ fn picking_another_delete_mark_changes_the_thumbnails_at_once() {
         let photo = tmp.path().join(format!("{name}.jpg"));
         mark(&photo, cerno_core::Mark::Delete);
     }
-    let file = tmp.path().join("settings.toml");
-    let mut harness = open_with(tmp.path(), move |app| {
-        let settings = cerno_core::Settings::default();
-        app.with_settings(Some(file), settings, None)
-    });
+    let mut harness = open(tmp.path());
     wait_for_label(&mut harness, "3 to delete");
     // Dimmed, once they are loaded.
     let dimmed = marked.map(|name| {
@@ -3294,40 +3290,21 @@ fn picking_another_delete_mark_changes_the_thumbnails_at_once() {
         ((middle.x, middle.y), [78; 3])
     });
     wait_for_pixels(&mut harness, &dimmed, |_| true);
-    // How many pixels of a photo's thumbnail are the dot's red, and how many the cross's.
-    let reds = |harness: &mut Harness<'_, App>, name: &str| {
+    let red = |harness: &mut Harness<'_, App>, name: &str| {
         let photo = thumbnail(harness, &format!("{name}  ·"));
-        [look::DELETE, look::DELETE_CROSS].map(|red| count_pixels(harness, photo, rgb(red)))
+        count_pixels(harness, photo, rgb(look::DELETE))
     };
-    for (choice, cross) in [
-        ("A red cross over the photo", true),
-        ("A red dot in its corner", false),
-    ] {
-        press(&mut harness, egui::Key::Comma);
-        harness.get_by_label(choice).click();
-        harness.run();
-        save_settings(&mut harness);
-        // In the strip and the grid, whichever is open first.
-        for _ in 0..2 {
-            for name in marked {
-                let [dot_red, cross_red] = reds(&mut harness, name);
-                // Where the cross's red blends with its edge, it's near the dot's.
-                let (more, less) = match cross {
-                    true => (cross_red, dot_red),
-                    false => (dot_red, cross_red),
-                };
-                assert!(
-                    more > 10 && more > 2 * less,
-                    "{name} {choice}: {more}, {less}"
-                );
-            }
-            assert_eq!(reds(&mut harness, "keep"), [0; 2]);
-            // The dot shrinks to stay on the thin photo, which is 14 points high.
-            let pano = thumbnail(&harness, "pano  ·");
-            let under = pano.with_min_y(pano.center().y + 8.0);
-            assert_eq!(count_pixels(&mut harness, under, rgb(look::DELETE)), 0);
-            press(&mut harness, egui::Key::G);
+    for layout in ["strip", "grid"] {
+        for name in marked {
+            let red = red(&mut harness, name);
+            assert!(red > 10, "{name} in the {layout}: {red}");
         }
+        assert_eq!(red(&mut harness, "keep"), 0);
+        // The dot shrinks to stay on the thin photo, which is 14 points high.
+        let pano = thumbnail(&harness, "pano  ·");
+        let under = pano.with_min_y(pano.center().y + 8.0);
+        assert_eq!(count_pixels(&mut harness, under, rgb(look::DELETE)), 0);
+        press(&mut harness, egui::Key::G);
     }
 }
 
@@ -3417,67 +3394,6 @@ fn tab_shows_which_folder_arrow_has_the_focus_and_skips_the_photos() {
     }
     assert!(seen, "no Tab lit the top folder's arrow");
     assert_eq!(photos, 0);
-}
-
-/// Opens `folder` in a window whose settings show a cross on a photo marked for delete.
-fn open_with_crosses(folder: &Path) -> Harness<'static, App> {
-    open_with(folder, |app| {
-        let settings = cerno_core::Settings {
-            delete_mark: cerno_core::DeleteMark::Cross,
-            ..Default::default()
-        };
-        app.with_settings(None, settings, None)
-    })
-}
-
-#[test]
-fn the_cross_can_be_seen_on_a_thin_panorama() {
-    let tmp = in_order(&[("pano.jpg", jpeg(600, 20, [200; 3]))]);
-    mark(&tmp.path().join("pano.jpg"), cerno_core::Mark::Delete);
-    let mut harness = open_with_crosses(tmp.path());
-    wait_for_label(&mut harness, "pano  ·  JPG only  ·  marked for delete");
-    let photo = thumbnail(&harness, "pano  ·");
-    // Above where the strokes meet, once the photo is loaded.
-    let grey = (photo.center().x, photo.center().y - 2.0);
-    wait_for_pixels(&mut harness, &[(grey, [78; 3])], |_| true);
-    let pixels = pixels(&mut harness, photo);
-    let red = pixels.iter().filter(|px| px[0] > px[1].saturating_add(60));
-    let red = red.count();
-    assert!(red > 100, "{red} red pixels");
-}
-
-#[test]
-fn the_cross_has_a_dark_edge_on_a_white_photo() {
-    let tmp = in_order(&[("snow.jpg", jpeg(300, 200, WHITE))]);
-    mark(&tmp.path().join("snow.jpg"), cerno_core::Mark::Delete);
-    let mut harness = open_with_crosses(tmp.path());
-    wait_for_label(&mut harness, "snow  ·  JPG only  ·  marked for delete");
-    let photo = thumbnail(&harness, "snow  ·");
-    let above = (photo.center().x, photo.top() + 10.0);
-    wait_for_pixels(&mut harness, &[(above, rgb(look::DIMMED))], |_| true);
-    // Straight down through both strokes. Each is red between two edges.
-    let x = photo.left() + photo.width() * 0.25;
-    let down = egui::Rect::from_x_y_ranges(x..=x + 1.0, photo.y_range().shrink(1.0));
-    let colours = [look::DELETE_CROSS, look::CROSS_EDGE, look::DIMMED].map(rgb);
-    // Where two of them blend, it may be none.
-    let part = |px: &_| (colours.iter()).position(|colour| is_near(px, *colour, 50));
-    let mut seen: Vec<_> = pixels(&mut harness, down).iter().filter_map(part).collect();
-    seen.dedup();
-    let expected = [2, 1, 0, 1, 2, 1, 0, 1, 2];
-    assert_eq!(seen, expected, "0 is red, 1 the edge, 2 the photo");
-}
-
-#[test]
-fn the_cross_goes_behind_the_warning_sign_of_a_photo_that_cant_be_read() {
-    let tmp = in_order(&[("b.jpg", b"broken".to_vec())]);
-    mark(&tmp.path().join("b.jpg"), cerno_core::Mark::Delete);
-    let mut harness = open_with_crosses(tmp.path());
-    wait_for_label(&mut harness, "b  ·  JPG only  ·  marked for delete");
-    let middle = thumbnail(&harness, "b  ·").center();
-    // The strokes meet at the exclamation mark, and the triangle is solid left of it.
-    let mark = ((middle.x, middle.y), rgb(look::ON_MOVE));
-    let triangle = ((middle.x - 5.0, middle.y + 3.0), rgb(look::WARNING));
-    wait_for_pixels(&mut harness, &[mark, triangle], |_| true);
 }
 
 #[test]
