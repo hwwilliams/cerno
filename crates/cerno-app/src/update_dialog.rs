@@ -415,7 +415,7 @@ mod tests {
     fn the_dialog_names_the_version_and_links_to_its_page() {
         let mut harness = shown(install(), State::Idle);
         harness.get_by_label("Cerno 99.0.0 is out");
-        harness.get_by_label(&format!("You have Cerno {}.", Version::current()));
+        harness.get_by_label(concat!("You have Cerno ", env!("CARGO_PKG_VERSION"), "."));
         click(&mut harness, RELEASE_PAGE);
         assert_eq!(harness.state().opened, ["https://example.com/v99.0.0"]);
         // This release lists no change.
