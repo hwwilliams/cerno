@@ -20,10 +20,10 @@ const SIGNATURE_MOST: u64 = 1 << 14;
 /// The longest the signature's download may take.
 const SIGNATURE_TOTAL: Duration = Duration::from_secs(60);
 
-/// Downloads `download`'s file to `to`, a new file, and checks it against its signature and
-/// `public_key`. `stop` stops the download when set. `progress` hears how many bytes have
-/// arrived so far. On any failure the file the download made is gone, so the running copy is all
-/// there is. The new file takes the place of one already at `to`.
+/// Downloads `download`'s file to `to` and checks it against its signature and `public_key`. A file
+/// already at `to` is deleted first. `stop` stops the download when set. `progress` hears how many
+/// bytes have arrived so far. After any failure there's no file at `to`, so the running copy is all
+/// there is.
 pub fn fetch(
     client: &Client,
     download: Download<'_>,
@@ -32,6 +32,8 @@ pub fn fetch(
     stop: &AtomicBool,
     progress: impl FnMut(u64),
 ) -> Result<(), Error> {
+    // Cerno's own, such as one a panic left.
+    let _ = fs::remove_file(to);
     let asset = download.file;
     if asset.size > LARGEST {
         return Err(Error::Download(format!(
@@ -43,8 +45,6 @@ pub fn fetch(
     stopped(stop)?;
     let signature = fetch_signature(client, download.signature)?;
     let checker = Checker::new(&signature, &asset.name, public_key)?;
-    // Cerno's own, such as one a panic left.
-    let _ = fs::remove_file(to);
     let file = File::create_new(to).map_err(Error::Write)?;
     let result = save(client, asset, file, &checker, stop, progress);
     if result.is_err() {
@@ -304,8 +304,9 @@ mod tests {
     }
 
     #[test]
-    fn stop_before_the_start_asks_for_nothing() {
+    fn stop_before_the_start_asks_for_nothing_and_leaves_no_old_file() {
         let setup = Setup::new(b"Cerno");
+        fs::write(setup.to(), b"one that a panic left").unwrap();
         let result = setup.fetch_with(&AtomicBool::new(true), |_| {});
         assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
         assert!(setup.server.paths().is_empty());
