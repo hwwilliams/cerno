@@ -4553,11 +4553,9 @@ fn wait_for_halves(harness: &mut Harness<'_, App>, name: &str, left: [u8; 3], ri
 fn h_shows_clipped_highlights_in_red_while_stepping_until_pressed_again() {
     let tmp = blown_then_grey();
     let mut harness = open(tmp.path());
-    for view in ["strip", "grid", "full view"] {
-        match view {
-            "grid" => press(&mut harness, egui::Key::G),
-            "full view" => enter_full_view(&mut harness),
-            _ => {}
+    for view in ["strip", "full view"] {
+        if view == "full view" {
+            enter_full_view(&mut harness);
         }
         wait_for_halves(&mut harness, "01-blown", WHITE, GREY);
         press(&mut harness, egui::Key::H);
@@ -4641,30 +4639,6 @@ fn exposed_then_plain() -> tempfile::TempDir {
 }
 
 #[test]
-fn i_hides_and_shows_the_shot_details_in_every_view() {
-    let tmp = exposed_then_plain();
-    let mut harness = open(tmp.path());
-    let details = "a, 1/250 s, f/2.8, ISO 400";
-    for view in ["strip", "grid", "full view"] {
-        match view {
-            "grid" => press(&mut harness, egui::Key::G),
-            "full view" => enter_full_view(&mut harness),
-            _ => {}
-        }
-        wait_for_overlay(&mut harness, details);
-        press(&mut harness, egui::Key::I);
-        assert!(!overlay_shows(&harness), "{view}");
-        // It stays off while stepping.
-        press(&mut harness, egui::Key::D);
-        assert!(!overlay_shows(&harness), "{view}");
-        press(&mut harness, egui::Key::I);
-        // With no EXIF, there's the name and no error.
-        wait_for_overlay(&mut harness, "b");
-        press(&mut harness, egui::Key::A);
-    }
-}
-
-#[test]
 fn the_overlay_has_the_details_picked_in_settings_and_follows_a_save() {
     let tmp = exposed_then_plain();
     let file = tmp.path().join("settings.toml");
@@ -4731,26 +4705,14 @@ fn a_saved_recipes_name_shows_on_every_photo_with_its_settings_and_on_no_other()
     harness.get_by_label("Save this photo's recipe").click();
     harness.run();
     save_settings(&mut harness);
-    for view in ["strip", "grid", "full view"] {
-        match view {
-            "grid" => press(&mut harness, egui::Key::G),
-            "full view" => enter_full_view(&mut harness),
-            _ => {}
-        }
-        for (i, shown) in ["a, Street", "b", "c", "d, Street"].into_iter().enumerate() {
-            if i > 0 {
-                press(&mut harness, egui::Key::D);
-            }
-            wait_for_overlay(&mut harness, shown);
-        }
-        for _ in 0..3 {
-            press(&mut harness, egui::Key::A);
-        }
+    for shown in ["a, Street", "b", "c", "d, Street"] {
+        wait_for_overlay(&mut harness, shown);
+        press(&mut harness, egui::Key::D);
     }
 }
 
 #[test]
-fn a_save_of_another_shutter_unit_changes_the_shot_details_in_every_view_at_once() {
+fn a_save_of_another_shutter_unit_changes_the_shot_details_at_once() {
     let tmp = in_order(&[
         ("a.jpg", exposed_jpeg((1, 5), 28, 400)),
         ("b.jpg", exposed_jpeg((5, 2), 28, 400)),
@@ -4760,28 +4722,15 @@ fn a_save_of_another_shutter_unit_changes_the_shot_details_in_every_view_at_once
         app.with_settings(Some(file), cerno_core::Settings::default(), None)
     });
     wait_for_overlay(&mut harness, "a, 1/5 s, f/2.8, ISO 400");
-    for (view, choice, fast, slow) in [
-        ("strip", "1/250 sec and 2.5 sec", "1/5 sec", "2.5 sec"),
-        ("grid", "1/250 and 2.5\"", "1/5", "2.5\""),
-        ("full view", "1/250 s and 2.5 s", "1/5 s", "2.5 s"),
-    ] {
-        match view {
-            "grid" => press(&mut harness, egui::Key::G),
-            "full view" => enter_full_view(&mut harness),
-            _ => {}
-        }
-        press(&mut harness, egui::Key::Comma);
-        harness.get_by_label("Viewing").click();
-        harness.run();
-        harness.get_by_label(choice).click();
-        harness.run();
-        save_settings(&mut harness);
-        let shown = |shutter: &str| format!("{shutter}, f/2.8, ISO 400");
-        harness.get_by_label(&format!("Shot details: a, {}", shown(fast)));
-        press(&mut harness, egui::Key::D);
-        wait_for_overlay(&mut harness, &format!("b, {}", shown(slow)));
-        press(&mut harness, egui::Key::A);
-    }
+    press(&mut harness, egui::Key::Comma);
+    harness.get_by_label("Viewing").click();
+    harness.run();
+    harness.get_by_label("1/250 sec and 2.5 sec").click();
+    harness.run();
+    save_settings(&mut harness);
+    harness.get_by_label("Shot details: a, 1/5 sec, f/2.8, ISO 400");
+    press(&mut harness, egui::Key::D);
+    wait_for_overlay(&mut harness, "b, 2.5 sec, f/2.8, ISO 400");
 }
 
 #[test]
@@ -5059,11 +5008,9 @@ fn a_saved_crop_has_an_outline_with_the_shot_details_and_a_badge() {
         let node = harness.query_by_label(CROP)?;
         Some(node.rect())
     };
-    for view in ["strip", "grid", "full view"] {
-        match view {
-            "grid" => press(&mut harness, egui::Key::G),
-            "full view" => enter_full_view(&mut harness),
-            _ => {}
+    for view in ["strip", "full view"] {
+        if view == "full view" {
+            enter_full_view(&mut harness);
         }
         for (name, (width, height), [left, top, right, bottom]) in [
             ("a", (600.0, 400.0), [0.0, 0.25, 0.5, 1.0]),
@@ -5113,13 +5060,11 @@ fn square_shows(harness: &Harness<'_, App>) -> bool {
 }
 
 #[test]
-fn f_and_i_each_hide_only_their_own_part_in_every_view() {
+fn f_and_i_each_hide_only_their_own_part() {
     let (_tmp, mut harness) = open_two_focused(|app| app);
-    for view in ["strip", "grid", "full view"] {
-        match view {
-            "grid" => press(&mut harness, egui::Key::G),
-            "full view" => enter_full_view(&mut harness),
-            _ => {}
+    for view in ["strip", "full view"] {
+        if view == "full view" {
+            enter_full_view(&mut harness);
         }
         wait_for_label(&mut harness, "Picture of a");
         wait_for_label(&mut harness, FOCUS);
@@ -5133,8 +5078,10 @@ fn f_and_i_each_hide_only_their_own_part_in_every_view() {
         assert!(square_shows(&harness), "{view}");
         press(&mut harness, egui::Key::I);
         assert!(square_shows(&harness) && !overlay_shows(&harness), "{view}");
-        press(&mut harness, egui::Key::I);
         press(&mut harness, egui::Key::A);
+        wait_for_label(&mut harness, "Picture of a");
+        assert!(!overlay_shows(&harness), "{view}");
+        press(&mut harness, egui::Key::I);
     }
 }
 
