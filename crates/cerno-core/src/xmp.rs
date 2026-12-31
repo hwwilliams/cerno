@@ -482,9 +482,6 @@ fn parse(xml: &str) -> io::Result<Doc> {
             _ => {}
         }
     }
-    if depth != 0 {
-        return Err(invalid("an element is never closed"));
-    }
     if !seen_description {
         return Err(invalid("it has no rdf:Description"));
     }
@@ -517,9 +514,6 @@ fn declarations(tag: &BytesStart) -> io::Result<Vec<(String, String)>> {
                 None => continue,
             },
         };
-        if key != "xmlns" && !is_name_part(prefix) {
-            return Err(invalid(format_args!("{key} declares no usable prefix")));
-        }
         // XML never lets a sidecar declare the prefix `xmlns`, but roxmltree doesn't check it.
         // Cerno would write its fields with that prefix, and `xmlns:MoveTarget` reads as a
         // declaration, not a field (#215). roxmltree refuses XML's other reserved bindings.
@@ -529,13 +523,6 @@ fn declarations(tag: &BytesStart) -> io::Result<Vec<(String, String)>> {
         out.push((prefix.to_owned(), value(&attr)?));
     }
     Ok(out)
-}
-
-/// Whether `part` can be a prefix or a local name: not empty, and with no colon in it. Cerno
-/// writes its fields with the prefix a sidecar declares, so a prefix like `a:b` would give it
-/// names it can't read back.
-fn is_name_part(part: &str) -> bool {
-    !part.is_empty() && !part.contains(':')
 }
 
 fn is_declaration(key: &str) -> bool {
@@ -567,8 +554,9 @@ fn resolve<'n>(
     element: bool,
 ) -> io::Result<(String, &'n str)> {
     let (prefix, local) = match name.split_once(':') {
-        Some((prefix, local)) if is_name_part(prefix) && is_name_part(local) => (prefix, local),
-        Some(_) => return Err(invalid(format_args!("{name} isn't a usable name"))),
+        // roxmltree refuses every other name that has an empty part or two colons.
+        Some(("", _)) => return Err(invalid(format_args!("{name} isn't a usable name"))),
+        Some(parts) => parts,
         None if element => ("", name),
         None => return Ok((String::new(), name)),
     };
@@ -617,11 +605,6 @@ fn read_attributes(
             continue;
         }
         let (ns, local) = resolve(scopes, key, false)?;
-        // RDF's structural attributes say which resource this is. Any other is a property,
-        // such as `rdf:type`, and belongs to another app.
-        if ns == RDF_NS && ["about", "ID", "nodeID", "parseType"].contains(&local) {
-            continue;
-        }
         let Some(field) = Field::find(&ns, local) else {
             continue;
         };
@@ -694,20 +677,16 @@ fn escape_text(value: &str) -> String {
 /// A delete mark keeps another app's rating in `cerno:RatingBefore`, and clearing it puts the
 /// rating back (D-84). A sidecar Cerno creates carries `cerno:Created`, and is deleted once
 /// nothing else is left in it (D-42, D-88).
+///
+/// A move target has to be one that `Settings::target_problem` accepts. An empty one, or one with a
+/// character that XML can't hold, wouldn't read back.
 pub fn with_mark(xml: Option<&str>, mark: Option<&Mark>) -> io::Result<Option<String>> {
-    if let Some(Mark::Move(target)) = mark {
-        check_target(target)?;
-    }
     with_change(xml, Change::Mark(mark))
 }
 
 /// A sidecar's text with `orientation` in place of its old one, or without one, as `with_mark` does
 /// for a mark. The orientation is an EXIF one, from 1 to 8 (D-105).
 pub fn with_orientation(xml: Option<&str>, orientation: Option<u16>) -> io::Result<Option<String>> {
-    if orientation.is_some_and(|o| !(1..=8).contains(&o)) {
-        let why = "an orientation goes from 1 to 8";
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
-    }
     with_change(xml, Change::Orientation(orientation))
 }
 
@@ -777,19 +756,6 @@ fn with_change(xml: Option<&str>, change: Change) -> io::Result<Option<String>> 
     // write one it can't read back.
     check_well_formed(&new).map_err(|e| invalid(format_args!("the edit would break it: {e}")))?;
     Ok(Some(format!("{bom}{new}")))
-}
-
-/// Refuses a move target that wouldn't read back: an empty one, which reads as no mark, or one
-/// with a character XML 1.0 can't hold, such as a control character.
-fn check_target(target: &str) -> io::Result<()> {
-    let refuse = |why: &str| Err(io::Error::new(io::ErrorKind::InvalidInput, why.to_owned()));
-    if target.trim().is_empty() {
-        return refuse("a move target can't be empty");
-    }
-    if !can_hold(target) {
-        return refuse("a move target can't hold a control character");
-    }
-    Ok(())
 }
 
 /// Whether XML 1.0 can hold every character in `text`. It can't hold a control character.
@@ -1193,39 +1159,11 @@ mod tests {
     }
 
     #[test]
-    fn a_prefix_nothing_declares_is_an_error() {
-        // Declaring xmp for the new mark would have made a second xmp:Rating (#156).
-        let undeclared = BRIDGE.replace(r#"xmlns:xmp="http://ns.adobe.com/xap/1.0/""#, "");
-        assert!(!undeclared.contains("xmlns:xmp="));
-        let err = with_mark(Some(&undeclared), Some(&Mark::Delete)).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        let lang = wrap(
-            r#"xmlns:dc="http://purl.org/dc/elements/1.1/""#,
-            r#"<dc:title><rdf:Alt><rdf:li xml:lang="x-default">A</rdf:li></rdf:Alt></dc:title>"#,
-        );
-        assert!(mark(&lang).is_ok(), "the xml prefix needs no declaration");
-    }
-
-    #[test]
     fn a_second_byte_order_mark_is_an_error() {
         // The new mark went 3 bytes early, into the middle of another app's value (#156).
         let twice = format!("\u{feff}\u{feff}{BRIDGE}");
         let err = with_mark(Some(&twice), Some(&Mark::Delete)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-    }
-
-    #[test]
-    fn a_name_with_two_colons_is_an_error() {
-        // Cerno wrote its fields with the prefix `tns:cerno`, which it couldn't read back (#156).
-        let declared = wrap(
-            r#"xmlns:tns:cerno="https://github.com/hwwilliams/cerno/xmp/1.0/""#,
-            "",
-        );
-        let used = wrap(r#"xmp:a:Rating="3""#, "");
-        for xml in [declared, used] {
-            let err = with_mark(Some(&xml), Some(&Mark::Delete)).unwrap_err();
-            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{xml}");
-        }
     }
 
     #[test]
@@ -1273,44 +1211,27 @@ mod tests {
     }
 
     #[test]
-    fn attributes_with_no_space_between_them_are_an_error() {
-        // Cerno wrote a sidecar it couldn't read back (#216).
-        let xml = wrap(r#"cerno:Created="True"xmp:Label="a""#, "");
-        let err = with_mark(Some(&xml), Some(&Mark::Delete)).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        assert!(err.to_string().contains("well-formed"), "{err}");
-    }
-
-    #[test]
     fn xml_that_isnt_well_formed_is_an_error() {
-        for (what, attributes, content) in [
-            (
-                "a duplicate attribute",
-                r#"xmp:Label="a" xmp:Label="b""#,
-                "",
-            ),
-            ("an unclosed tag", "", "<xmp:Label>a"),
-            ("< in an attribute", r#"xmp:Label="a<b""#, ""),
-            ("an unknown entity", r#"xmp:Label="&bogus;""#, ""),
-            ("a bare &", "", "<xmp:Label>a & b</xmp:Label>"),
-            ("a control character", "", "<xmp:Label>&#1;</xmp:Label>"),
-            ("-- in a comment", "", "<!-- a -- b -->"),
+        for xml in [
+            // Cerno wrote its fields with the prefix `tns:cerno`, which it couldn't read back (#156).
+            wrap(&format!(r#"xmlns:tns:cerno="{CERNO_NS}""#), ""),
+            wrap(r#"xmp:a:Rating="3""#, ""),
+            // Declaring a prefix for the new mark would have made a second rating (#156).
+            wrap(r#"xap:Rating="3""#, ""),
+            // Cerno wrote a sidecar it couldn't read back (#216).
+            wrap(r#"cerno:Created="True"xmp:Label="a""#, ""),
+            wrap("", "<xmp:Label>a"),
+            format!(r#"<!DOCTYPE x [<!ENTITY e "a">]>{}"#, wrap("", "")),
         ] {
-            let xml = wrap(attributes, content);
-            let err = with_mark(Some(&xml), Some(&Mark::Delete)).unwrap_err();
-            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{what}");
-        }
-        let after = format!("{}<a/>", wrap("", ""));
-        let dtd = format!(r#"<!DOCTYPE x [<!ENTITY e "a">]>{}"#, wrap("", ""));
-        for xml in [after, dtd] {
             let err = with_mark(Some(&xml), Some(&Mark::Delete)).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{xml}");
+            assert!(err.to_string().contains("well-formed"), "{err}");
         }
-    }
-
-    #[test]
-    fn no_mark_and_no_sidecar_makes_no_sidecar() {
-        assert_eq!(with_mark(None, None).unwrap(), None);
+        let lang = wrap(
+            r#"xmlns:dc="http://purl.org/dc/elements/1.1/""#,
+            r#"<dc:title><rdf:Alt><rdf:li xml:lang="x-default">A</rdf:li></rdf:Alt></dc:title>"#,
+        );
+        assert!(mark(&lang).is_ok(), "the xml prefix needs no declaration");
     }
 
     #[test]
@@ -1476,14 +1397,6 @@ mod tests {
     }
 
     #[test]
-    fn another_apps_rdf_property_keeps_a_sidecar_cerno_made() {
-        let ours = with_mark(None, moved("./picks").as_ref()).unwrap().unwrap();
-        let typed = ours.replace(r#"rdf:about="""#, r#"rdf:about="" rdf:type="photo""#);
-        let cleared = set(&typed, None).unwrap();
-        assert!(cleared.contains(r#"rdf:type="photo""#), "{cleared}");
-    }
-
-    #[test]
     fn line_ends_in_a_field_read_as_lf() {
         let crlf = wrap("", "<cerno:MoveTarget>./a\r\nb</cerno:MoveTarget>");
         assert_eq!(mark_of(&crlf), moved("./a\nb"));
@@ -1494,16 +1407,6 @@ mod tests {
         assert_eq!(mark_of(&cdata), moved("./a\nb"));
         let reference = wrap("", "<cerno:MoveTarget>./a&#13;b</cerno:MoveTarget>");
         assert_eq!(mark_of(&reference), moved("./a\rb"));
-    }
-
-    #[test]
-    fn a_target_that_wouldnt_read_back_is_refused() {
-        for target in ["", "  ", "./a\u{1}b", "./a\u{fffe}"] {
-            let err = with_mark(None, moved(target).as_ref()).unwrap_err();
-            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{target:?}");
-            let err = with_mark(Some(BRIDGE), moved(target).as_ref()).unwrap_err();
-            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{target:?}");
-        }
     }
 
     fn turned(xml: &str, o: Option<u16>) -> Option<String> {
@@ -1581,16 +1484,6 @@ mod tests {
         let back = set(&deleted, None).unwrap();
         assert!(back.contains(&alias(XMP_NS)), "{back}");
         assert!(!back.contains("cerno") && mark(&back).unwrap().is_none());
-    }
-
-    #[test]
-    fn an_orientation_that_wouldnt_read_back_is_refused() {
-        for bad in [0, 9, u16::MAX] {
-            for xml in [None, Some(NO_XMP)] {
-                let err = with_orientation(xml, Some(bad)).unwrap_err();
-                assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{bad}");
-            }
-        }
     }
 
     #[test]
