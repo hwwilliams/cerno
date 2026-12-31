@@ -1895,14 +1895,10 @@ mod tests {
         }
     }
 
-    /// `/dev/shm` is in memory, so a temp folder is on another disk than it.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_photo_moves_to_another_disk() {
-        let Ok(disk) = tempfile::tempdir_in("/dev/shm") else {
-            println!("skipped: there is no /dev/shm here");
-            return;
-        };
+        let disk = crate::file::tests::folder_on_another_disk();
         let to = disk.path().join("picks").to_str().unwrap().to_owned();
         let (tmp, a) = marked(&to);
         let dev = |path: &Path| fs::metadata(path).unwrap().dev();

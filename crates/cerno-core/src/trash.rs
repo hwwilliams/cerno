@@ -406,6 +406,8 @@ fn escaped(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    use crate::file::tests::folder_on_another_disk;
     use crate::log_file::tests::shape;
     use crate::sidecar::tests::{folder, names};
 
@@ -543,10 +545,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_file_is_copied_where_it_cant_be_renamed() {
-        let Ok(tmp) = tempfile::tempdir_in("/dev/shm") else {
-            println!("skipped: there is no /dev/shm here");
-            return;
-        };
+        let tmp = folder_on_another_disk();
         let file = tmp.path().join("a.raf");
         fs::write(&file, "raf").unwrap();
         let (bin, trash) = trash();
@@ -570,10 +569,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_copy_that_another_app_changes_keeps_its_note() {
-        let Ok(tmp) = tempfile::tempdir_in("/dev/shm") else {
-            println!("skipped: there is no /dev/shm here");
-            return;
-        };
+        let tmp = folder_on_another_disk();
         let file = tmp.path().join("a.raf");
         fs::write(&file, "raf").unwrap();
         let (bin, trash) = trash();
@@ -630,10 +626,7 @@ mod tests {
     #[test]
     fn a_copied_file_that_cant_be_deleted_leaves_nothing_in_the_trash() {
         use std::os::unix::fs::PermissionsExt;
-        let Ok(tmp) = tempfile::tempdir_in("/dev/shm") else {
-            println!("skipped: there is no /dev/shm here");
-            return;
-        };
+        let tmp = folder_on_another_disk();
         let file = tmp.path().join("a.raf");
         fs::write(&file, "raf").unwrap();
         let mode = |mode| {
