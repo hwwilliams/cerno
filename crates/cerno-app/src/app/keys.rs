@@ -234,19 +234,8 @@ impl App {
                 || held
                 || is_side
                 || mark.is_some()
-                || matches!(
-                    key,
-                    egui::Key::G
-                        | egui::Key::S
-                        | egui::Key::Enter
-                        | egui::Key::H
-                        | egui::Key::I
-                        | egui::Key::F
-                        | egui::Key::C
-                        | egui::Key::B
-                        | egui::Key::OpenBracket
-                        | egui::Key::CloseBracket
-                );
+                // G in full view and Enter held down do nothing, though they're still the view's.
+                || matches!(key, egui::Key::G | egui::Key::Enter);
             if let Some(act) = act {
                 self.act(act, ctx);
                 acted = true;
