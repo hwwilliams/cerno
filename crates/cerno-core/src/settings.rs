@@ -67,8 +67,6 @@ pub struct Settings {
     pub targets: [MoveTarget; TARGETS],
     /// Whether marking a photo goes on to the next one (D-18).
     pub go_to_next: bool,
-    /// How a thumbnail shows that its photo is marked for delete (D-111).
-    pub delete_mark: DeleteMark,
     /// How dark the outside of a crop shows in crop mode, in percent (D-40). From 0 to 100.
     pub crop_darkness: u8,
     /// Whether the square on the focus point shows when Cerno starts (D-98).
@@ -117,7 +115,6 @@ impl Default for Settings {
         Settings {
             targets: Default::default(),
             go_to_next: true,
-            delete_mark: DeleteMark::Dot,
             crop_darkness: 60,
             show_focus_point: true,
             sharpen_raws: true,
@@ -224,7 +221,6 @@ impl Settings {
         let Settings {
             targets,
             go_to_next,
-            delete_mark,
             crop_darkness,
             show_focus_point,
             sharpen_raws,
@@ -251,7 +247,6 @@ impl Settings {
             copy_change(folder, &before.folder, &mut now.folder);
         }
         copy_change(go_to_next, &before.go_to_next, &mut now.go_to_next);
-        copy_change(delete_mark, &before.delete_mark, &mut now.delete_mark);
         copy_change(crop_darkness, &before.crop_darkness, &mut now.crop_darkness);
         copy_change(
             show_focus_point,
@@ -371,7 +366,6 @@ impl Settings {
         }
         let (marking, marking_inline) = section(doc.as_table_mut(), false, "marking");
         set(marking, "go_to_next", self.go_to_next);
-        set(marking, "delete_mark", self.delete_mark.key());
         for (i, target) in self.targets.iter().enumerate() {
             let key = (i + 1).to_string();
             let listed = marking
@@ -549,14 +543,6 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
     if let Some(marking) = get(doc.as_table(), "marking", "a table", Item::as_table_like)? {
         if let Some(on) = switch(marking, "marking.go_to_next")? {
             settings.go_to_next = on;
-        }
-        if let Some(shown) = get(
-            marking,
-            "marking.delete_mark",
-            "\"dot\" or \"cross\"",
-            |item| DeleteMark::from_key(item.as_str()?),
-        )? {
-            settings.delete_mark = shown;
         }
         if let Some(targets) = get(marking, "marking.targets", "a table", Item::as_table_like)? {
             for (key, _) in targets.iter() {
@@ -1287,31 +1273,6 @@ pub enum PatternProblem {
     Unknown(String),
 }
 
-/// How a thumbnail shows that its photo is marked for delete (D-111).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeleteMark {
-    /// A red dot in its corner.
-    Dot,
-    /// A red cross over the photo.
-    Cross,
-}
-
-impl DeleteMark {
-    pub const ALL: [DeleteMark; 2] = [DeleteMark::Dot, DeleteMark::Cross];
-
-    /// Its name in the settings file.
-    fn key(self) -> &'static str {
-        match self {
-            DeleteMark::Dot => "dot",
-            DeleteMark::Cross => "cross",
-        }
-    }
-
-    fn from_key(key: &str) -> Option<DeleteMark> {
-        DeleteMark::ALL.into_iter().find(|mark| mark.key() == key)
-    }
-}
-
 /// The unit that shutter speeds are written with (D-178).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShutterUnit {
@@ -1521,7 +1482,6 @@ mod tests {
     fn all_changed() -> Settings {
         let mut settings = Settings {
             go_to_next: false,
-            delete_mark: DeleteMark::Cross,
             crop_darkness: 0,
             show_focus_point: false,
             sharpen_raws: false,
@@ -1618,7 +1578,6 @@ white_balance_blue = -4
             fs::read_to_string(&path).unwrap(),
             r#"[marking]
 go_to_next = true
-delete_mark = "dot"
 
 [marking.targets]
 1 = { name = "Picks", folder = "./picks" }
@@ -1711,7 +1670,6 @@ check_for_updates = true
             r#"# My settings
 [marking]
 go_to_next = true # faster
-delete_mark = "cross" # like FastStone
 
 [marking.targets]
 # for the album
@@ -1736,7 +1694,6 @@ limit_mb = 2_000
         let mut settings = Settings::load(&path).unwrap();
         assert_eq!(settings.overlay, BTreeSet::from([Detail::Exposure]));
         settings.go_to_next = false;
-        settings.delete_mark = DeleteMark::Dot;
         settings.targets[0].folder = "./best".into();
         settings.targets[1] = MoveTarget::default();
         settings.targets[2].folder = "/prints".into();
@@ -1752,7 +1709,6 @@ limit_mb = 2_000
             r#"# My settings
 [marking]
 go_to_next = false # faster
-delete_mark = "dot" # like FastStone
 
 [marking.targets]
 # for the album
@@ -1817,7 +1773,6 @@ limit_mb = 2000
             b"marking = 1",
             b"[marking]\ngo_to_next = 1",
             b"[marking.targets]\n01 = { name = \"a\" }",
-            b"[marking]\ndelete_mark = true",
             b"[marking.targets]\n0 = { name = \"a\" }",
             b"[marking.targets]\n10 = { name = \"a\" }",
             b"[marking.targets]\n1 = \"./picks\"",
@@ -2352,10 +2307,6 @@ presets = [ # mine
             (
                 "[marking.targets]\n7 = { folder = 5 }",
                 "marking.targets.7.folder should be text",
-            ),
-            (
-                "[marking]\ndelete_mark = \"circle\"",
-                "marking.delete_mark should be \"dot\" or \"cross\"",
             ),
             (
                 "[viewing]\ncrop_darkness = 300",

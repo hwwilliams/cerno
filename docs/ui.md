@@ -151,7 +151,7 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 
 A line under each thumbnail holds the last four characters of the file name (D-111). It also holds a badge for a view-only file (D-180), such as "PNG", and for a photo with only a RAF or only a JPEG, and one each for a crop and a border. A photo marked for a move shows the target's key there, such as "2". Hovering over the thumbnail shows the target's name too. When no target in Settings has the mark's folder, the line shows that folder instead (D-121). A folder too long for the line shows only its end, such as "…/picks".
 
-A photo marked for delete shows dimmed, with a red dot in its corner that holds a ✕. The dot has a thin white ring. Settings can show a red cross over the whole photo instead (D-111). The cross has a thin dark edge, so it shows on a white photo too.
+A photo marked for delete shows dimmed, with a red dot in its corner that holds a ✕ (D-111). The dot has a thin white ring.
 
 The status bar has a key for each mark: X Delete, one for each move target, and 0 No mark (D-112). The key for the current photo's mark is lit. When there are more than five targets, or the window is narrow, the keys have no names. The lit mark's name then shows after the last key, and every key stays in its place whichever is lit.
 
@@ -519,7 +519,7 @@ Settings opens on the section used last. A list on the left switches between sev
 
 | Section | What it holds |
 |---|---|
-| Marking | Move targets 1–9, each with a name and a folder (D-41). The folder is typed, or picked with a Browse button. Empty targets after the last one in use stay hidden until "Add a target". Whether to go to the next photo after a mark, which is the default (D-18). How a photo marked for delete shows: a red dot in its corner, which is the default, or a red cross over the photo (D-111). |
+| Marking | Move targets 1–9, each with a name and a folder (D-41). The folder is typed, or picked with a Browse button. Empty targets after the last one in use stay hidden until "Add a target". Whether to go to the next photo after a mark, which is the default (D-18). |
 | Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, lens, recipe name, film simulation, and capture date and time. The file name, shutter, aperture and ISO show by default (D-117). How shutter speeds are written: "1/250 s" and "2.5 s", which is the default, "1/250 sec" and "2.5 sec", or `1/250` and `2.5"` (D-178). Whether the focus point shows when Cerno starts, on by default (D-98). Whether to sharpen developed raws, on by default (D-108). Whether to show edited copies as part of a burst, off by default (D-131). Whether Cerno opens the last folder when it starts, off by default (D-77). |
 | Export | Size presets, each with a name, a long side in pixels, a JPEG quality and an optional maximum file size (D-48, D-49). The default output folder and file-name pattern, which the export dialog starts from. Whether to add a number to the end when file names repeat, on by default (D-46). |
 | Metadata | What to remove from exported files: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes (D-12). An artist name and a copyright line to add (D-52). Export refuses either one when it's longer than 1,000 characters (D-139). |
