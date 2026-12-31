@@ -225,6 +225,8 @@ fn walk_from(
 mod tests {
     use super::*;
     use crate::Kind;
+    #[cfg(unix)]
+    use crate::sidecar::tests::is_root;
     use std::fs;
 
     fn touch(dir: &Path, names: &[&str]) {
@@ -469,15 +471,6 @@ mod tests {
         assert_eq!(names(root.children()[0].children()), ["x"]);
         root.remove(&a);
         assert_eq!(names(root.children()), ["b"]);
-    }
-
-    /// Whether the tests run as root, which can open any folder. A new file belongs to the
-    /// user who made it, so its owner gives the user on both Linux and macOS.
-    #[cfg(unix)]
-    fn is_root() -> bool {
-        use std::os::unix::fs::MetadataExt;
-        let file = tempfile::tempfile().unwrap();
-        file.metadata().unwrap().uid() == 0
     }
 
     fn names(folders: &[Folder]) -> Vec<String> {

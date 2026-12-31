@@ -590,7 +590,7 @@ mod tests {
     use crate::picture::picture;
     use crate::preview::Preview;
     use crate::preview::tests::{
-        camera_jpeg, holds, jpeg, jpeg_with, photo, raf_claiming, raf_with, solid_jpeg,
+        all, camera_jpeg, holds, jpeg, jpeg_with, photo, raf_claiming, raf_with, solid_jpeg,
     };
     use crate::recipe::tests::notes;
     use crate::settings::ShutterUnit;
@@ -635,15 +635,6 @@ mod tests {
             let error = full_size(&p, from_raf, true).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         }
-    }
-
-    /// Whether every pixel is near `rgb`.
-    fn all(picture: &Rgb, rgb: [u8; 3]) -> bool {
-        picture.pixels.len() == (picture.width * picture.height * 3) as usize
-            && picture
-                .pixels
-                .chunks(3)
-                .all(|px| (0..3).all(|i| px[i].abs_diff(rgb[i]) < 20))
     }
 
     #[test]
