@@ -552,7 +552,7 @@ The [kill tests](test-plan.md#kill-tests) stop Cerno partway through these steps
 | Closed | The process ends | The lock is free |
 
 - The mailbox holds one request. A newer folder takes the place of an older one, and a request to come to the front never takes a folder's place.
-- A window that closes with a folder not yet opened starts Cerno again on it (`closing_the_window_keeps_a_folder_that_waits_to_open`, `closing_the_window_keeps_a_folder_it_hasnt_taken`, `a_folder_that_arrives_as_the_window_closes_is_kept`). The Cerno it starts never hands that folder to another one, so a folder asked for meanwhile stays.
+- A window that closes with a folder not yet opened starts Cerno again on it (`closing_the_window_keeps_a_folder_that_waits_to_open`, `closing_the_window_keeps_a_folder_it_hasnt_taken`, `a_folder_that_arrives_as_the_window_closes_is_kept`). When another Cerno has opened by then, the folder opens in that one.
 - The second start is answered when its folder reaches the mailbox. The folder doesn't open if the first window never opens or stops responding.
 - A closed mailbox takes nothing, so a start after that never hands its folder to a Cerno that won't open it.
 
