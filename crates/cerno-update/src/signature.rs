@@ -37,30 +37,11 @@ impl Checker {
         Ok(checker)
     }
 
-    /// A check that takes the file's bytes in order, through `update`, and says at `finish`
+    /// A check that takes the file's bytes in order, through `update`, and says at `finalize`
     /// whether they match.
-    pub fn start(&self) -> Result<Stream<'_>, Error> {
+    pub fn start(&self) -> Result<StreamVerifier<'_>, Error> {
         let verifier = self.key.verify_stream(&self.signature);
-        Ok(Stream(
-            verifier.map_err(|e| Error::Signature(e.to_string()))?,
-        ))
-    }
-}
-
-/// A check under way.
-pub struct Stream<'a>(StreamVerifier<'a>);
-
-impl Stream<'_> {
-    /// Takes the next bytes of the file.
-    pub fn update(&mut self, bytes: &[u8]) {
-        self.0.update(bytes);
-    }
-
-    /// Whether the bytes taken match the signature.
-    pub fn finish(mut self) -> Result<(), Error> {
-        self.0
-            .finalize()
-            .map_err(|e| Error::Signature(e.to_string()))
+        verifier.map_err(|e| Error::Signature(e.to_string()))
     }
 }
 
@@ -112,7 +93,9 @@ pub(crate) mod tests {
         let (a, b) = bytes.split_at(bytes.len() / 3);
         stream.update(a);
         stream.update(b);
-        stream.finish()
+        stream
+            .finalize()
+            .map_err(|e| Error::Signature(e.to_string()))
     }
 
     #[track_caller]
