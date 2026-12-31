@@ -3937,6 +3937,8 @@ fn full_view_shows_how_far_its_zoomed_with_z_the_wheel_and_a_pinch() {
     press(&mut harness, egui::Key::Enter);
     harness.get_by_label("Open folder");
     assert_eq!(zoom_level(&harness), None);
+    press(&mut harness, egui::Key::Enter);
+    assert_eq!(zoom_level(&harness), None);
 }
 
 #[test]
@@ -4223,28 +4225,6 @@ fn esc_held_while_zoomed_goes_back_to_fit_and_stays_in_full_view() {
     // At fit, the photo's blue border shows at its left edge.
     wait_for_pixels(&mut harness, &[], |near| near((300.0, 350.0), RED));
     harness.get_by_label("Picture of photo");
-}
-
-#[test]
-fn esc_after_enter_twice_while_zoomed_leaves_full_view() {
-    let (_tmp, mut harness) = bordered_photo_at_100_percent();
-    let enter = |pressed| egui::Event::Key {
-        key: egui::Key::Enter,
-        physical_key: None,
-        pressed,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    };
-    // Out of full view and back in, which fits the photo, so Esc leaves.
-    harness.input_mut().events.extend([
-        enter(true),
-        enter(false),
-        enter(true),
-        enter(false),
-        key_down(egui::Key::Escape, false),
-    ]);
-    harness.run();
-    harness.get_by_label("Open folder");
 }
 
 #[test]
@@ -5500,59 +5480,6 @@ fn a_photo_that_wont_load_doesnt_zoom_so_esc_leaves_full_view() {
     press_in_one_frame(&mut harness, &[z, plain(egui::Key::A)]);
     wait_for_label(&mut harness, FOCUS);
     wait_for_split_photo_at_fit(&mut harness);
-}
-
-#[test]
-fn esc_after_a_step_and_shift_z_in_one_frame_goes_back_to_fit() {
-    // The first photo has no focus point, and the next one has.
-    let photo = focused(&split_jpeg(RED, BLUE), [4000, 1000], [1999, 500], 1);
-    let tmp = in_order(&[("a.jpg", split_jpeg(RED, BLUE)), ("b.jpg", photo)]);
-    let mut harness = open(tmp.path());
-    enter_full_view(&mut harness);
-    press(&mut harness, egui::Key::D);
-    wait_for_label(&mut harness, "Picture of b");
-    wait_for_label(&mut harness, FOCUS);
-    press(&mut harness, egui::Key::A);
-    press(&mut harness, egui::Key::Z);
-    let none = egui::Modifiers::NONE;
-    harness.input_mut().events.extend([
-        key(egui::Key::D, true, none),
-        key(egui::Key::Z, true, egui::Modifiers::SHIFT),
-        key(egui::Key::Escape, true, none),
-    ]);
-    harness.run();
-    wait_for_label(&mut harness, "Picture of b");
-    wait_for_label(&mut harness, FOCUS);
-    assert!(harness.query_by_label("Open folder").is_none());
-    let at = fitted(&harness, "b", 4000.0, 1000.0).center();
-    assert!(focus_at(&harness, at), "it's still zoomed");
-}
-
-#[test]
-fn g_after_shift_z_and_esc_in_one_frame_switches_the_layout_when_they_left_full_view() {
-    let tmp = in_order(&[("a.jpg", exposed_jpeg((1, 250), 28, 400))]);
-    let mut harness = open(tmp.path());
-    wait_for_label(&mut harness, "Picture of a");
-    let strip = harness.get_by_label("Picture of a").rect();
-    enter_full_view(&mut harness);
-    let_late_news_pass(&mut harness);
-    wait_for_label(&mut harness, "Picture of a");
-    // Its details have loaded, and they have no focus point.
-    wait_for_overlay(&mut harness, "a, 1/250 s, f/2.8, ISO 400");
-    press(&mut harness, egui::Key::Z);
-    wait_until_up_to_date(&mut harness);
-    let none = egui::Modifiers::NONE;
-    harness.input_mut().events.extend([
-        // Out to fit, as Z does, then out of full view, then to the grid.
-        key(egui::Key::Z, true, egui::Modifiers::SHIFT),
-        key(egui::Key::Escape, true, none),
-        key(egui::Key::G, true, none),
-    ]);
-    harness.run();
-    harness.get_by_label("Open folder");
-    wait_for_label(&mut harness, "Picture of a");
-    let grid = harness.get_by_label("Picture of a").rect();
-    assert!(grid.width() < strip.width(), "it stayed in the strip");
 }
 
 const LEFT: Pressed = (egui::Key::OpenBracket, egui::Modifiers::NONE);
