@@ -1153,7 +1153,7 @@ pub(crate) fn folder_problem(folder: &str) -> Option<TargetProblem> {
 
 /// What's wrong with the way `folder` is written as the export folder. `./` alone is each photo's own
 /// folder.
-pub(crate) fn export_folder_shape(folder: &str) -> Option<FolderProblem> {
+pub fn export_folder_shape(folder: &str) -> Option<FolderProblem> {
     folder_shape(folder, true)
 }
 
