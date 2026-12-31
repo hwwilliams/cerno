@@ -1817,7 +1817,20 @@ limit_mb = 2000
             b"marking = 1",
             b"[marking]\ngo_to_next = 1",
             b"[marking.targets]\n01 = { name = \"a\" }",
+            b"[marking]\ndelete_mark = true",
+            b"[marking.targets]\n0 = { name = \"a\" }",
+            b"[marking.targets]\n10 = { name = \"a\" }",
+            b"[marking.targets]\n1 = \"./picks\"",
             b"[viewing]\ncrop_darkness = 101",
+            b"[viewing]\ncrop_darkness = -1",
+            b"[viewing]\ncrop_darkness = \"60\"",
+            b"[viewing]\noverlay = \"lens\"",
+            b"export = 1",
+            b"[export]\npresets = 1",
+            b"[export]\npresets = { name = \"Web\" }",
+            b"[[export.presets]]\nlong_side = -1",
+            b"[[export.presets]]\nlong_side = 5000000000",
+            b"[metadata]\nremove = [\"gps\"]",
             b"[viewing]\nshow_focus_point = 1",
             b"[viewing]\ncopies_in_bursts = 1",
             b"[viewing]\nopen_last_folder = 1",
@@ -2605,8 +2618,11 @@ limit_mb = 500
         assert_eq!(name(&CLASSIC.replace("-1.5", "-1")), None);
         assert_eq!(name(&format!("{CLASSIC}clarity = 0\n")), None);
         // Toned, and not, as a recipe saved before Cerno read the toning.
-        let toned = |warm| format!("film_simulation = \"Acros\"\ntoning_warm = {warm}\n");
-        assert_eq!((name(&toned(0)), name(&toned(3))), (Some("Untoned"), None));
+        let toned = |warm, green| {
+            format!("film_simulation = \"Acros\"\ntoning_warm = {warm}\ntoning_green = {green}\n")
+        };
+        assert_eq!(name(&toned(0, 0)), Some("Untoned"));
+        assert_eq!((name(&toned(3, 0)), name(&toned(0, -3))), (None, None));
         assert_eq!(Settings::default().recipe_with(&settings(CLASSIC)), None);
     }
 

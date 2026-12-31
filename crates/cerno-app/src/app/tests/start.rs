@@ -403,10 +403,12 @@ fn a_top_folder_that_isnt_utf8_forgets_the_older_one() {
 fn saves_the_settings_section_even_with_no_folder_open() {
     let ctx = egui::Context::default();
     let mut storage = Memory::default();
-    let mut app =
-        App::new(&ctx, None, None).with_settings(None, Settings::default(), Some(&storage));
+    let start = |storage: &Memory| {
+        App::new(&ctx, None, None).with_settings(None, Settings::default(), Some(storage))
+    };
+    let mut app = start(&storage);
     assert_eq!(app.settings.section, Section::default());
+    app.settings.section = Section::Cache;
     eframe::App::save(&mut app, &mut storage);
-    let saved = storage.get_string(LAST_SECTION).unwrap();
-    assert_eq!(Section::from_name(&saved), app.settings.section);
+    assert_eq!(start(&storage).settings.section, Section::Cache);
 }
