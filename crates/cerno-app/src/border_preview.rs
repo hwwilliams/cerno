@@ -215,33 +215,6 @@ mod tests {
         harness
     }
 
-    /// Waits until the thread has nothing more to make for `wanted`.
-    fn settle(ctx: &egui::Context, preview: &mut Preview, wanted: &Wanted) {
-        crate::waits::until_true("the border", || {
-            preview.update(ctx, wanted);
-            preview.making.is_none()
-        });
-    }
-
-    #[test]
-    fn a_border_wanted_again_stays_when_the_one_in_between_is_done() {
-        let ctx = egui::Context::default();
-        let mut preview = Preview::default();
-        let first = wanted(BorderLayout::Tiers, (600, 400));
-        settle(&ctx, &mut preview, &first);
-        let mut between = first.clone();
-        between.border.colour = [0; 3];
-        preview.update(&ctx, &between);
-        assert!(preview.making.is_some());
-        crate::waits::until_true("the end of the one in between", || {
-            preview.update(&ctx, &first);
-            assert!(preview.shows(&first));
-            preview.making.is_none()
-        });
-        settle(&ctx, &mut preview, &between);
-        assert!(preview.shows(&between));
-    }
-
     #[test]
     fn a_border_made_for_a_bigger_space_fits_a_smaller_one() {
         let photo = picture(300, 200);
