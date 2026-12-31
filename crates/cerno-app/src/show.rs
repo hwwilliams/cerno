@@ -464,21 +464,20 @@ mod tests {
         let b = folder.rows[1].clone();
         let jpg = folder.rows[0].key.clone();
         let [jpeg, raf] = ["jpeg", "raf"].map(|extension| jpg.with_extension(extension));
-        let row = |files: &[&PathBuf], duplicate| Row {
+        let row = |files: &[&PathBuf], photo| Row {
             key: files[0].clone(),
             name: files[0].file_name().unwrap().to_string_lossy().into_owned(),
-            photo: cerno_core::pair(files.iter().copied().cloned()).remove(0),
-            duplicate,
+            photo: cerno_core::pair(files.iter().copied().cloned()).remove(photo),
             ..b.clone()
         };
         // Another JPEG takes the RAF of a photo in view, which stays with its RAF.
-        let pair = row(&[&jpg, &raf], false);
+        let pair = row(&[&jpg, &raf], 0);
         folder.rows = vec![pair.clone(), b.clone()];
         folder.read_all();
         folder.show.set_photos(folder.rows.clone());
         assert_eq!(folder.pick(Filter::Unmarked), "a.jpgb");
         folder.marks.set(&pair, Some(Mark::Delete));
-        let now = [row(&[&jpg], true), row(&[&jpeg, &raf], false), b.clone()];
+        let now = [row(&[&jpg, &jpeg], 1), row(&[&jpeg, &raf], 0), b.clone()];
         folder.marks.set(&now[1], Some(Mark::Delete));
         folder.show.set_photos(now.to_vec());
         assert_eq!(folder.update().unwrap(), "a.jpegb");

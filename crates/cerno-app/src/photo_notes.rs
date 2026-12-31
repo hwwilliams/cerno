@@ -47,7 +47,7 @@ impl Widths {
         // A subfolder's photos are next to each other.
         subfolders.dedup_by_key(|subfolder| subfolder.as_os_str());
         let subfolders = subfolders.into_iter().map(list::subfolder_note);
-        let duplicate = if photos.iter().any(|row| row.duplicate) {
+        let duplicate = if photos.iter().any(|row| row.photo.is_duplicate()) {
             let warning = look::Warning::one_line(ui, list::DUPLICATE, f32::INFINITY);
             warning.size().x.ceil()
         } else {
@@ -128,7 +128,7 @@ pub fn show(
     let in_subfolder = (row.subfolder.as_deref())
         .map(|subfolder| Note::Text(list::subfolder_note(subfolder), weak));
     let mut notes = vec![(in_subfolder, widths.subfolder_slot(ui.available_width()))];
-    if row.duplicate {
+    if row.photo.is_duplicate() {
         // It's in no burst and can't be marked (D-86), so it has the rest of the line.
         notes.push((Some(Note::Duplicate), f32::INFINITY));
     } else {

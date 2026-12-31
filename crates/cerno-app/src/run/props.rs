@@ -414,7 +414,7 @@ fn apply_keeps_every_file(case: &Case) -> Result<(), TestCaseError> {
     for row in &applied.rows {
         let fate = fate_of(row, &applied, &root.join("home"))?;
         let mark = applied.marks.get(&row.key);
-        let in_plan = applied.planned.contains(&row.key) && !row.duplicate;
+        let in_plan = applied.planned.contains(&row.key) && !row.photo.is_duplicate();
         let went = matches!(
             (&fate, mark),
             (Fate::Trashed, Some(Mark::Delete)) | (Fate::Moved(_), Some(Mark::Move(_)))
