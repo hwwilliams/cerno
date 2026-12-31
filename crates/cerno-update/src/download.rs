@@ -106,7 +106,8 @@ fn save(
         )));
     }
     file.sync_all().map_err(Error::Write)?;
-    check.finish()
+    let checked = check.finalize();
+    checked.map_err(|e| Error::Signature(e.to_string()))
 }
 
 /// The error for `e`, a failed read of the file's body. A dropped connection fails the download,
