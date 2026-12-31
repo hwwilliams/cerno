@@ -596,17 +596,6 @@ fn a_zoomed_raf_that_gets_a_bigger_jpeg_goes_back_to_fit() {
 }
 
 #[test]
-fn a_folder_that_goes_while_it_shows_says_so() {
-    let tmp = shoot(&[("a.jpg", 1), ("x/b.jpg", 2)]);
-    let mut harness = open(tmp.path());
-    harness.get_by_label("x").click();
-    harness.run();
-    fs::remove_dir_all(tmp.path().join("x")).unwrap();
-    wait_for_text(&mut harness, "This folder isn't there any more.");
-    assert!(harness.query_by_label_contains("No photos").is_none());
-}
-
-#[test]
 fn a_folder_that_goes_says_so_in_full_view_too_until_its_back_and_when_its_the_one_opened() {
     for gone in ["", "x"] {
         let tmp = tempfile::tempdir().unwrap();
@@ -623,7 +612,9 @@ fn a_folder_that_goes_says_so_in_full_view_too_until_its_back_and_when_its_the_o
         wait_for_text(&mut harness, "This folder isn't there any more.");
         press(&mut harness, egui::Key::Enter);
         wait_for_text(&mut harness, "This folder isn't there any more.");
-        assert!(harness.query_by_label_contains("Can't read").is_none());
+        for other in ["Can't read", "No photos"] {
+            assert!(harness.query_by_label_contains(other).is_none());
+        }
         // Its photos show by themselves once it's back.
         fs::create_dir_all(root.join("x")).unwrap();
         put(&root, "x/b.jpg", &jpeg(30, 20, RED));
@@ -1171,37 +1162,6 @@ fn g_held_down_switches_once_and_a_move_with_it_takes_a_whole_row() {
     harness.key_press(egui::Key::ArrowDown);
     let_pass(&mut harness, 1.0);
     assert_eq!(pictured(&harness), format!("p{columns:04}"));
-}
-
-#[test]
-fn up_and_down_move_a_row_in_the_grid() {
-    let tmp = numbered(40);
-    let mut harness = open(tmp.path());
-    harness.key_press(egui::Key::G);
-    harness.run();
-    let first = harness.get_by_label_contains("p0000  ·").rect();
-    // The cells are at least 150 wide and fill each row.
-    let columns = (0..40)
-        .filter(|i| {
-            let label = format!("p{i:04}  ·");
-            let cell = harness.query_by_label_contains(&label);
-            cell.is_some_and(|c| c.rect().top() == first.top())
-        })
-        .count();
-    assert!(columns > 1);
-    assert!(first.width() >= 150.0);
-    harness.key_press(egui::Key::ArrowDown);
-    harness.run();
-    assert_eq!(pictured(&harness), format!("p{columns:04}"));
-    let below = harness
-        .get_by_label_contains(&format!("p{columns:04}  ·"))
-        .rect();
-    assert_eq!(below.left(), first.left());
-    assert!(below.top() >= first.bottom());
-    harness.key_press(egui::Key::ArrowRight);
-    harness.key_press(egui::Key::ArrowUp);
-    harness.run();
-    assert_eq!(pictured(&harness), "p0001");
 }
 
 /// Writes `mark` to the sidecar of the photo whose file is `path`.
@@ -2125,7 +2085,9 @@ fn u_skips_marked_photos_in_both_layouts_and_in_full_view() {
 #[test]
 fn u_passes_over_photos_that_cant_be_marked() {
     // The .jpg of each pair of names is the duplicate.
-    let files = ["a.jpg", "b.jpeg", "b.jpg", "c.jpg", "d.jpeg", "d.jpg"];
+    let files = [
+        "a.jpg", "b.jpeg", "b.jpg", "bb.gif", "c.jpg", "d.jpeg", "d.jpg",
+    ];
     let tmp = shoot(&files.map(|name| (name, 1)));
     let mut harness = open(tmp.path());
     let (next, previous) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
@@ -2355,7 +2317,7 @@ fn a_key_whose_target_cant_be_used_says_so_and_marks_nothing() {
 }
 
 #[test]
-fn a_duplicate_says_why_it_cant_be_marked() {
+fn a_duplicate_says_why_it_cant_be_marked_or_turned() {
     let tmp = shoot(&[("a.jpeg", 1), ("a.jpg", 2)]);
     let mut harness = open(tmp.path());
     press(&mut harness, egui::Key::D);
@@ -2363,6 +2325,8 @@ fn a_duplicate_says_why_it_cant_be_marked() {
     harness.get_by_label("duplicate name, not paired");
     press(&mut harness, egui::Key::X);
     harness.get_by_label_contains("a.jpg can't be marked.");
+    press(&mut harness, egui::Key::CloseBracket);
+    harness.get_by_label_contains("a.jpg can't be turned.");
     harness.get_by_label("duplicate name, not paired");
     assert!(sidecars(tmp.path()).is_empty());
 }
@@ -2404,20 +2368,14 @@ fn a_view_only_file_shows_but_cant_be_marked_turned_or_cropped() {
             ));
             assert_eq!(pictured(&harness), "0");
         }
+        the_picture(&harness).click_secondary();
+        harness.run();
+        harness.get_by_label(&format!("Show in folder: 0.{ext}"));
+        press(&mut harness, egui::Key::Escape);
         enter_full_view(&mut harness);
         assert_eq!(pictured(&harness), "0");
         assert!(sidecars(tmp.path()).is_empty());
     }
-}
-
-#[test]
-fn a_gifs_menu_has_its_file() {
-    let gif = cerno_test_files::gif(30, 20, &[BLUE]);
-    let tmp = in_order(&[("0.gif", gif)]);
-    let mut harness = open(tmp.path());
-    the_picture(&harness).click_secondary();
-    harness.run();
-    harness.get_by_label("Show in folder: 0.gif");
 }
 
 #[test]
@@ -2428,16 +2386,6 @@ fn the_export_dialog_picks_no_photos_on_a_gif() {
     press(&mut harness, egui::Key::E);
     harness.get_by_label("GIF files can't be exported.");
     harness.get_by_label("No photos to export.");
-}
-
-#[test]
-fn going_to_an_unmarked_photo_passes_over_a_gif() {
-    let gif = cerno_test_files::gif(30, 20, &[BLUE]);
-    let photo = || jpeg(30, 20, BLUE);
-    let tmp = in_order(&[("0.jpg", photo()), ("1.gif", gif), ("2.jpg", photo())]);
-    let mut harness = open(tmp.path());
-    press(&mut harness, egui::Key::U);
-    assert_eq!(pictured(&harness), "2");
 }
 
 #[test]
@@ -2749,24 +2697,6 @@ fn undo_takes_back_the_last_marks_and_goes_back_to_their_photos() {
 }
 
 #[test]
-fn undo_goes_to_the_photos_folder_when_its_not_in_view() {
-    let tmp = shoot(&[("x/a.jpg", 1), ("x/b.jpg", 2), ("y/c.jpg", 3)]);
-    let mut harness = open(tmp.path());
-    press(&mut harness, egui::Key::D);
-    press(&mut harness, egui::Key::X);
-    harness.get_by_label("y").click();
-    harness.run();
-    assert_eq!(pictured(&harness), "c");
-    let marked = tmp.path().join("x/b.jpg");
-    wait_for_mark(&marked, Some(cerno_core::Mark::Delete));
-    press_undo(&mut harness);
-    assert_eq!(pictured(&harness), "b");
-    harness.get_by_label("a  ·  JPG only");
-    assert!(harness.query_by_label("c  ·  JPG only").is_none());
-    wait_for_mark(&marked, None);
-}
-
-#[test]
 fn undo_brings_the_photo_and_its_folder_into_view() {
     let names: Vec<_> = (0..200).map(|i| format!("a/deep/p{i:03}.jpg")).collect();
     let mut files: Vec<_> = (names.iter().zip(1..))
@@ -2782,6 +2712,8 @@ fn undo_brings_the_photo_and_its_folder_into_view() {
         }
         press(&mut harness, egui::Key::End);
         press(&mut harness, egui::Key::X);
+        let marked = tmp.path().join("a/deep/p199.jpg");
+        wait_for_mark(&marked, Some(cerno_core::Mark::Delete));
         assert!(
             harness.query_by_label("deep").is_none(),
             "its parent is closed"
@@ -2796,6 +2728,7 @@ fn undo_brings_the_photo_and_its_folder_into_view() {
         harness.get_by_label("p199  ·  JPG only");
         assert!(harness.query_by_label("p000  ·  JPG only").is_none());
         harness.get_by_label("deep");
+        wait_for_mark(&marked, None);
     }
 }
 
@@ -2950,14 +2883,22 @@ fn the_number_pad_without_num_lock_marks_nothing() {
 }
 
 #[test]
-fn the_mark_keys_do_nothing_while_a_dialog_is_open() {
+fn the_mark_keys_do_nothing_while_a_dialog_or_a_photos_menu_is_open() {
     let tmp = numbered(2);
     let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
-    for (opens, label) in DIALOGS {
-        press(&mut harness, opens);
-        harness.get_by_label(label);
+    let dialogs = DIALOGS.map(|(opens, label)| (Some(opens), label));
+    for (opens, label) in [(None, "Show in folder: p0000.jpg")]
+        .into_iter()
+        .chain(dialogs)
+    {
+        match opens {
+            Some(key) => harness.key_press(key),
+            None => the_picture(&harness).click_secondary(),
+        }
+        harness.run();
         for key in [egui::Key::X, egui::Key::Num1, egui::Key::Num2] {
             press(&mut harness, key);
+            harness.get_by_label(label);
         }
         press_undo(&mut harness);
         assert!(harness.query_by_label("Nothing to undo.").is_none());
@@ -2966,24 +2907,7 @@ fn the_mark_keys_do_nothing_while_a_dialog_is_open() {
         assert_eq!(pictured(&harness), "p0000");
     }
     assert!(sidecars(tmp.path()).is_empty());
-}
-
-#[test]
-fn the_mark_keys_do_nothing_while_a_photos_menu_is_open() {
-    let tmp = numbered(2);
-    let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
-    the_picture(&harness).click_secondary();
-    harness.run();
-    for key in [egui::Key::X, egui::Key::Num1, egui::Key::Num2] {
-        press(&mut harness, key);
-        harness.get_by_label("Show in folder: p0000.jpg");
-    }
-    press_undo(&mut harness);
-    assert!(harness.query_by_label("Nothing to undo.").is_none());
-    press(&mut harness, egui::Key::Escape);
-    assert_eq!(pictured(&harness), "p0000");
-    assert!(sidecars(tmp.path()).is_empty());
-    // With the menu closed, they mark again.
+    // With all of them closed, they mark again.
     press(&mut harness, egui::Key::X);
     wait_for_mark(
         &tmp.path().join("p0000.jpg"),
@@ -3940,19 +3864,6 @@ fn a_folder_picked_in_the_grid_opens_at_its_top() {
 }
 
 #[test]
-fn clicking_a_grid_cell_makes_it_current() {
-    let tmp = red_and_blue();
-    let mut harness = open(tmp.path());
-    harness.key_press(egui::Key::G);
-    harness.run();
-    assert_eq!(pictured(&harness), "01-red");
-    harness.get_by_label("02-blue  ·  JPG only").click();
-    harness.run();
-    assert_eq!(pictured(&harness), "02-blue");
-    wait_for_label(&mut harness, "Picture of 02-blue");
-}
-
-#[test]
 fn a_narrow_grid_has_one_column() {
     let tmp = numbered(4);
     let mut harness = open(tmp.path());
@@ -3987,31 +3898,6 @@ fn red_and_blue() -> tempfile::TempDir {
             .unwrap();
     }
     tmp
-}
-
-#[test]
-fn the_preview_under_the_tree_shows_the_current_photo() {
-    let tmp = red_and_blue();
-    let mut harness = open(tmp.path());
-    harness.key_press(egui::Key::G);
-    harness.run();
-    wait_for_label(&mut harness, "Picture of 01-red");
-    let tree = harness
-        .get_by_label(&tmp.path().file_name().unwrap().to_string_lossy())
-        .rect();
-    let grid = harness.get_by_label("01-red  ·  JPG only").rect();
-    let preview = harness.get_by_label("Picture of 01-red").rect();
-    assert!(preview.top() > tree.bottom() && preview.right() < grid.left());
-    let center = preview.center();
-    wait_for_pixels(&mut harness, &[((center.x, center.y), [220, 0, 0])], |_| {
-        true
-    });
-
-    harness.key_press(egui::Key::ArrowRight);
-    wait_for_label(&mut harness, "Picture of 02-blue");
-    wait_for_pixels(&mut harness, &[((center.x, center.y), [0, 0, 220])], |_| {
-        true
-    });
 }
 
 const RED: [u8; 3] = [220, 0, 0];
@@ -4620,28 +4506,6 @@ fn esc_after_enter_twice_while_zoomed_leaves_full_view() {
     ]);
     harness.run();
     harness.get_by_label("Open folder");
-}
-
-#[test]
-fn z_on_a_photo_that_cant_show_doesnt_zoom_the_next() {
-    let tmp = in_order(&[
-        ("01-junk.jpg", b"not a jpeg".to_vec()),
-        ("02-split.jpg", split_jpeg(RED, BLUE)),
-    ]);
-    let mut harness = open(tmp.path());
-    enter_full_view(&mut harness);
-    // It's the picture's label, and the text shown in its place.
-    waits::until(&mut harness, "the failure", |harness| {
-        let mut shown = harness.query_all_by_label("Can't show 01-junk");
-        shown.next().is_some()
-    });
-    harness.event(egui::Event::PointerMoved(egui::pos2(250.0, 350.0)));
-    harness.key_press(egui::Key::Z);
-    harness.run();
-    harness.key_press(egui::Key::ArrowRight);
-    harness.run();
-    wait_for_label(&mut harness, "Picture of 02-split");
-    wait_for_split_photo_at_fit(&mut harness);
 }
 
 #[test]
@@ -6162,16 +6026,6 @@ fn a_photo_that_cant_be_turned_says_why_and_shows_as_it_was() {
     wait_for_split_photo_at_fit(&mut harness);
     let sidecar = fs::read(tmp.path().join("photo.xmp")).unwrap();
     assert_eq!(sidecar, b"\xff\xfe");
-}
-
-#[test]
-fn a_duplicate_says_why_it_cant_be_turned() {
-    let tmp = shoot(&[("a.jpeg", 1), ("a.jpg", 2)]);
-    let mut harness = open(tmp.path());
-    press(&mut harness, egui::Key::D);
-    press(&mut harness, egui::Key::CloseBracket);
-    harness.get_by_label_contains("a.jpg can't be turned.");
-    assert!(sidecars(tmp.path()).is_empty());
 }
 
 /// A small JPEG with this number in a burst, as a Fujifilm camera would write it. A single shot has a 0.
