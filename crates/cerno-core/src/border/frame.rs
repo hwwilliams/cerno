@@ -214,7 +214,7 @@ fn long_side(scale: f64) -> u32 {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::super::layout::tests::mockup_words;
+    use super::super::layout::tests::sample_words;
     use super::super::{BorderLayout, BorderShape, BorderText};
     use super::*;
 
@@ -222,7 +222,7 @@ pub(crate) mod tests {
         Border::new([255; 3], width, shape, layout, BorderText::default()).unwrap()
     }
 
-    /// The photos that the mockup was measured with: a landscape, a portrait, and a crop.
+    /// The photos that the design was measured with: a landscape, a portrait, and a crop.
     const LANDSCAPE: (u32, u32) = (6000, 4000);
     const PORTRAIT: (u32, u32) = (4000, 6000);
     const CROP: (u32, u32) = (3750, 4000);
@@ -239,9 +239,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn each_layout_is_as_the_mockup_has_it() {
+    fn each_layout_is_as_designed() {
         use BorderLayout::*;
-        // Measured in the mockup, in Chrome. Its text is up to 3% wider or narrower, so a place that
+        // Measured in the design, drawn by Chrome. Its text is up to 3% wider or narrower, so a place that
         // depends on the text's width is less exact.
         for (layout, photo, size, places) in [
             (
@@ -345,7 +345,7 @@ pub(crate) mod tests {
             ),
         ] {
             let border = border(0.04, BorderShape::Even, layout);
-            let frame = BorderFrame::new(&border, &mockup_words(), photo);
+            let frame = BorderFrame::new(&border, &sample_words(), photo);
             let near = |a: [f64; 2], b: [f64; 2], [x, y]: [f64; 2]| {
                 (a[0] - b[0]).abs() < x && (a[1] - b[1]).abs() < y
             };
@@ -365,7 +365,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_shape_is_filled_evenly_and_the_text_stays_below_the_photo() {
-        let words = mockup_words();
+        let words = sample_words();
         let layout = BorderLayout::Tiers;
         let even = BorderFrame::new(&border(0.04, BorderShape::Even, layout), &words, LANDSCAPE);
         for (shape, ratio) in [
@@ -401,7 +401,7 @@ pub(crate) mod tests {
         assert_eq!(frame(0.0, &none).size, [1000.0, 500.0]);
         assert_eq!(frame(0.12, &none).size, [1240.0, 740.0]);
         assert_eq!(frame(0.12, &none).photo, [120.0, 120.0, 1000.0, 500.0]);
-        let words = mockup_words();
+        let words = sample_words();
         // The bar is 62.15 high, and has 26 above it and below it.
         let grown = frame(0.0, &words).size;
         assert_eq!(grown[0], 1000.0);
@@ -428,7 +428,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_long_side_asked_for_has_the_border_in_it() {
-        let words = mockup_words();
+        let words = sample_words();
         for width in [0.0, 0.04, 0.12] {
             for shape in BorderShape::ALL {
                 for photo in [LANDSCAPE, PORTRAIT, CROP, (6000, 90), (3, 6000)] {
@@ -504,7 +504,7 @@ pub(crate) mod tests {
         for layout in BorderLayout::ALL {
             let frame = BorderFrame::new(
                 &border(0.04, BorderShape::Square, layout),
-                &mockup_words(),
+                &sample_words(),
                 CROP,
             );
             let mut parts = Vec::new();
@@ -532,7 +532,7 @@ pub(crate) mod tests {
         for layout in BorderLayout::ALL {
             for photo in [LANDSCAPE, PORTRAIT, CROP, (30, 20), (6000, 90)] {
                 let border = border(0.04, BorderShape::Even, layout);
-                let frame = BorderFrame::new(&border, &mockup_words(), photo);
+                let frame = BorderFrame::new(&border, &sample_words(), photo);
                 for within in [[900, 500], [300, 700], [1, 1]] {
                     let placed = frame.placed_within(within);
                     let (width, height) = placed.size;
@@ -546,7 +546,7 @@ pub(crate) mod tests {
             // Also when the short side is the one that's full, and with no border at all.
             for (photo, width) in [((6000, 4000), 0.04), ((3750, 4000), 0.0), (CROP, 0.0)] {
                 let border = border(width, BorderShape::Even, layout);
-                for words in [mockup_words(), BorderWords::default()] {
+                for words in [sample_words(), BorderWords::default()] {
                     let frame = BorderFrame::new(&border, &words, photo);
                     for within in [[900, 501], [674, 741], [501, 900], [333, 1001]] {
                         let here = frame.placed_within(within);
@@ -560,7 +560,7 @@ pub(crate) mod tests {
             }
             // An export that isn't bigger than the photo is the same, pixel for pixel.
             let border = border(0.04, BorderShape::Square, layout);
-            let frame = BorderFrame::new(&border, &mockup_words(), LANDSCAPE);
+            let frame = BorderFrame::new(&border, &sample_words(), LANDSCAPE);
             let here = frame.placed_within([600, 900]);
             let export = frame.placed(Some(600));
             assert_eq!(here.size, export.size);
@@ -601,7 +601,7 @@ pub(crate) mod tests {
         assert_eq!((drawn.width, drawn.height), placed.size);
         assert_eq!(drawn.width, 1440);
         // The smallest there is, with text.
-        let frame = BorderFrame::new(&border, &mockup_words(), (1, 1));
+        let frame = BorderFrame::new(&border, &sample_words(), (1, 1));
         let drawn = frame.draw(&red(1, 1), &frame.placed(Some(1)));
         assert_eq!((drawn.width, drawn.height), (1, 1));
     }

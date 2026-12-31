@@ -427,8 +427,8 @@ impl Caption {
 pub(super) mod tests {
     use super::*;
 
-    /// The mockup's text, with the words as Cerno writes them.
-    pub fn mockup_words() -> BorderWords {
+    /// The design's text, with the words as Cerno writes them.
+    pub fn sample_words() -> BorderWords {
         let settings = [
             ("DR", "Auto"),
             ("Highlight", "−1"),
@@ -459,7 +459,7 @@ pub(super) mod tests {
 
     /// Words with names of several lines, and settings as wide as the camera has them.
     fn long_words() -> BorderWords {
-        let mut words = mockup_words();
+        let mut words = sample_words();
         words.camera = Some("A camera with a very long name ".repeat(4).trim().into());
         words.recipe_name = Some("é".repeat(90));
         words.film = Some("Black & white, with a red filter".into());
@@ -536,7 +536,7 @@ pub(super) mod tests {
         };
         let settings = some(|words, long| words.settings = long.settings);
         let words = [
-            mockup_words(),
+            sample_words(),
             long_words(),
             some(|words, long| words.camera = long.camera),
             some(|words, long| words.recipe_name = long.recipe_name),
@@ -563,11 +563,11 @@ pub(super) mod tests {
 
     #[test]
     fn only_the_bottom_bar_stays_as_high_when_a_name_is_long() {
-        let mut words = mockup_words();
+        let mut words = sample_words();
         words.recipe_name = Some("A recipe with a long name ".repeat(6));
         for layout in BorderLayout::ALL {
             let height = |words| caption(words, layout, 615.0).unwrap().height;
-            let (short, long) = (height(&mockup_words()), height(&words));
+            let (short, long) = (height(&sample_words()), height(&words));
             if layout == BorderLayout::BottomBar {
                 assert_eq!(short, long);
             } else {
@@ -594,7 +594,7 @@ pub(super) mod tests {
             settings: Vec::new(),
             recipe_name: None,
             film: None,
-            ..mockup_words()
+            ..sample_words()
         };
         assert_eq!(lines(&words, 615.0)[1].len(), 4);
         // A name that needs more than the most a column asks for, and still has room.
@@ -608,7 +608,7 @@ pub(super) mod tests {
             .height;
         assert_eq!(height, line_height(FULL_SIZE) + line_height(SMALL_SIZE));
         // With the recipe beside it, two pieces to a line, however wide the name makes the column.
-        words = mockup_words();
+        words = sample_words();
         words.camera = Some("FUJIFILM X100VI with a long name".into());
         let lines = lines(&words, 615.0);
         assert_eq!((lines[1].len(), lines[2].len()), (2, 2), "{lines:?}");
@@ -641,7 +641,7 @@ pub(super) mod tests {
                 .map(|run| (run.text.clone(), run.left.to_bits(), run.baseline.to_bits()));
             places.collect()
         };
-        let mut words = mockup_words();
+        let mut words = sample_words();
         let mut all = places(&words);
         words.settings[5].1 = None;
         all.retain(|(text, ..)| text != "Clarity");
