@@ -135,8 +135,9 @@ impl App {
         let wait = (self.built_at).map_or(Duration::ZERO, |built| {
             self.rebuild_after.saturating_sub(built.elapsed())
         });
-        let done = scan.scanned().is_done();
-        if !rebuild_now(self.picked_folder, done && !was_done, wait) {
+        let just_done = !was_done && scan.scanned().is_done();
+        // A picked folder shows at once, and so does a scan that has just finished.
+        if !self.picked_folder && !just_done && !wait.is_zero() {
             self.ctx.request_repaint_after(wait);
             return;
         }
@@ -378,10 +379,4 @@ impl App {
     pub(super) fn current_row(&self) -> Option<&Row> {
         self.rows.get(self.current.index()?)
     }
-}
-
-/// Whether to rebuild the rows now, with `wait` to go until it's their turn. A picked folder shows at
-/// once, and so does a scan that has just finished.
-pub(super) fn rebuild_now(picked_folder: bool, just_done: bool, wait: Duration) -> bool {
-    picked_folder || just_done || wait.is_zero()
 }
