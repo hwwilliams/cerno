@@ -246,6 +246,7 @@ fn export_order(case: &Case, root: &Path) -> Result<(Vec<Row>, Order), Vec<Strin
     let selection = Selection::default();
     let window = Window {
         current: rows.first(),
+        shown: &rows,
         show: &show,
         selection: &selection,
         marks: &marks,
@@ -261,7 +262,7 @@ fn export_order(case: &Case, root: &Path) -> Result<(Vec<Row>, Order), Vec<Strin
         output => output.to_owned(),
     };
     let picked = Picked {
-        which: Some(Which::All),
+        which: Some(Which::Shown),
         folder: output,
         pattern: case.pattern.clone(),
         if_exists: case.if_exists,

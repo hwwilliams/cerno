@@ -185,7 +185,7 @@ fn the_sizes_follow_the_first_photos_files_while_the_dialog_is_open() {
 }
 
 #[test]
-fn the_group_the_filter_shows_is_chosen_and_only_its_photos_export() {
+fn with_a_filter_on_the_photos_it_shows_are_chosen_and_exported() {
     let delete = Some(Mark::Delete);
     let tmp = shoot(&[("a", None), ("b", delete.clone()), ("c", delete)]);
     let mut harness = open(tmp.path(), Settings::default());
@@ -195,7 +195,7 @@ fn the_group_the_filter_shows_is_chosen_and_only_its_photos_export() {
     harness.run();
     harness.key_press(egui::Key::E);
     assert!(is_on(&mut harness, "Export 2 photos"));
-    harness.get_by_value("Photos marked for delete (2)");
+    harness.get_by_value("Photos shown (2)");
     harness.get_by_label("Export 2 photos").click();
     let done = "Exported 2 photos to ./export.";
     waits::until(&mut harness, done, |h| h.query_by_label(done).is_some());
@@ -351,7 +351,7 @@ fn no_choice_and_no_problem_moves_the_buttons_or_the_dialogs_edges() {
         type_in(&mut harness, "Quality", "80");
         same(&harness, "the right quality");
 
-        let all = "All photos in view (3)";
+        let all = "Photos shown (3)";
         pick(&mut harness, "This photo (a)", all);
         same(&harness, all);
         if size[1] == 900.0 {
@@ -398,16 +398,17 @@ fn fewer_photos_with_wider_digits_move_no_button() {
     photos[10].1 = Some(Mark::Delete);
     let tmp = shoot(&photos);
     let mut harness = open(tmp.path(), Settings::default());
-    let marked = "Show Unmarked, 10 photos";
-    waits::until(&mut harness, marked, |h| h.query_by_label(marked).is_some());
+    let unmarked = "Show Unmarked, 10 photos";
+    waits::until(&mut harness, unmarked, |h| {
+        h.query_by_label(unmarked).is_some()
+    });
+    harness.get_by_label(unmarked).click();
+    harness.run();
     harness.key_press(egui::Key::E);
-    assert!(is_on(&mut harness, "Export 1 photo"));
+    assert!(is_on(&mut harness, "Export 10 photos"));
     let first = places(&harness);
-    let all = "All photos in view (11)";
-    pick(&mut harness, "This photo (photo10)", all);
-    assert_eq!(places(&harness), first);
-    pick(&mut harness, all, "Unmarked photos (10)");
-    harness.get_by_label("Export 10 photos");
+    pick(&mut harness, "Photos shown (10)", "This photo (photo10)");
+    harness.get_by_label("Export 1 photo");
     assert_eq!(places(&harness), first);
 }
 
@@ -421,11 +422,7 @@ fn a_window_with_room_shows_every_choice_with_a_custom_size_and_many_photos() {
     harness.run();
     harness.get_by_label_contains("Custom: ").click();
     harness.run();
-    pick(
-        &mut harness,
-        "This photo (DSCF0001)",
-        "All photos in view (2)",
-    );
+    pick(&mut harness, "This photo (DSCF0001)", "Photos shown (2)");
     // The summary fills its two lines, so it leaves the choices no more room than they need.
     let summary = harness.get_by_label_contains("First file: DSCF0001_custom.jpg.");
     assert!(summary.rect().height() > 30.0);

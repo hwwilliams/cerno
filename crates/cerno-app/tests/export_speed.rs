@@ -83,7 +83,7 @@ fn stepping_and_marking_keep_up_while_3000_photos_export() {
     click(&mut harness, "the photo choices", || {
         By::new().predicate(|n| n.value().is_some_and(|v| v.starts_with("This photo")))
     });
-    let all = format!("All photos in view ({PHOTOS})");
+    let all = format!("Photos shown ({PHOTOS})");
     click(&mut harness, &all, || By::new().label(&all));
     let export = format!("Export {PHOTOS} photos");
     click(&mut harness, &export, || By::new().label(&export));

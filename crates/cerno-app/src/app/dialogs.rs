@@ -259,6 +259,7 @@ impl App {
         let scanned = scan.scanned();
         let window = export_dialog::Window {
             current: self.current.index().and_then(|i| self.rows.get(i)),
+            shown: &self.rows,
             show: &self.show,
             selection: &self.selection,
             marks: &self.marks,
