@@ -986,6 +986,16 @@ mod tests {
         want(&mut picture, &a, &pa, 400);
         finish(&mut picture, bigger, Some([700, 525]));
         assert_eq!(size(&picture, &a), Some([400, 300]));
+        // The same with a smaller one, which comes after the space grew back.
+        let mut picture = idle();
+        want(&mut picture, &a, &pa, 1000);
+        let fit = take(&picture);
+        finish(&mut picture, fit, Some([1000, 750]));
+        want(&mut picture, &a, &pa, 400);
+        let smaller = take(&picture);
+        want(&mut picture, &a, &pa, 1000);
+        finish(&mut picture, smaller, Some([400, 300]));
+        assert_eq!(size(&picture, &a), Some([1000, 750]));
         // The same with a raw, where the preview is enough again, though it's a little small.
         let mut picture = idle();
         want(&mut picture, &a, &pa, 300);
@@ -1230,19 +1240,22 @@ mod tests {
     }
 
     #[test]
-    fn a_bigger_picture_that_fails_leaves_the_smaller() {
+    fn a_picture_of_another_size_that_fails_leaves_the_one_shown() {
         let (a, pa) = fake("a");
-        let mut picture = idle();
-        want(&mut picture, &a, &pa, 100);
-        let asked = take(&picture);
-        finish(&mut picture, asked, Some([100, 50]));
-        want(&mut picture, &a, &pa, 500);
-        let bigger = take(&picture);
-        finish(&mut picture, bigger, None);
-        assert_eq!(size(&picture, &a), Some([100, 50]));
-        // Nor is it tried again at that size, or bigger.
-        want(&mut picture, &a, &pa, 1000);
-        assert!(!waiting(&picture));
+        for (long, bad, then) in [(100, 500, 1000), (1000, 400, 400)] {
+            let mut picture = idle();
+            want(&mut picture, &a, &pa, long);
+            let asked = take(&picture);
+            let shown = [long as usize, long as usize / 2];
+            finish(&mut picture, asked, Some(shown));
+            want(&mut picture, &a, &pa, bad);
+            let other = take(&picture);
+            finish(&mut picture, other, None);
+            assert_eq!(size(&picture, &a), Some(shown));
+            // Nor is it tried again at that size, or bigger.
+            want(&mut picture, &a, &pa, then);
+            assert!(!waiting(&picture));
+        }
     }
 
     #[test]
