@@ -293,7 +293,8 @@ The layout, full view, side by side, crop mode and border mode are separate fiel
 | Side by side in the browser view | G | Grid |
 | Any of these | C, on a photo that can be cropped | Crop mode |
 | Any of these | B, on a photo that can have a border | Border mode |
-| Crop or border mode | Save, Cancel or Remove | The view from before |
+| Crop or border mode | Save, once the photo's picture shows | The view from before |
+| Crop or border mode | Cancel or Remove | The view from before |
 | Crop or border mode | Another photo becomes current, or the photo has no picture | The view from before, with the changes dropped |
 | Crop mode | Another app tilts the crop | The view from before, with a warning |
 
