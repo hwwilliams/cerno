@@ -85,11 +85,6 @@ fn main() -> eframe::Result {
     let (requests, waker) = (one_window.mailbox(), one_window.waker());
     #[cfg(target_os = "macos")]
     let (requests, waker) = mac_open();
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let (requests, waker) = (
-        cerno_core::instance::Mailbox::default(),
-        Arc::<std::sync::OnceLock<egui::Context>>::default(),
-    );
     // Read before the log starts, since they give its level. The log then says how the read went.
     let file = settings::default_path();
     let loaded = file.as_deref().map(Settings::load);

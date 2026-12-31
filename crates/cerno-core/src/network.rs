@@ -23,11 +23,6 @@ pub(crate) fn is_network(folder: &Path) -> bool {
     rustix::fs::statfs(folder).is_ok_and(|drive| drive.f_flags & LOCAL == 0)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub(crate) fn is_network(_: &Path) -> bool {
-    false
-}
-
 /// The file systems that show another computer's files, as Linux names them.
 #[cfg(target_os = "linux")]
 const NETWORK: [&str; 15] = [
@@ -55,7 +50,7 @@ fn listed_as_network(mounts: &[u8], folder: &Path) -> bool {
     let drives = mounts.split(|&b| b == b'\n').filter_map(|line| {
         // The mount point is the fifth word. The file system is the first after a lone dash.
         let mut words = line.split(|&b| b == b' ');
-        let point = unescaped(words.nth(4)?);
+        let point = crate::mounts::unescaped(words.nth(4)?);
         let system = words.skip_while(|word| *word != b"-").nth(1)?;
         folder.starts_with(&point).then_some((point, system))
     });
@@ -63,24 +58,6 @@ fn listed_as_network(mounts: &[u8], folder: &Path) -> bool {
     drives
         .max_by_key(|(point, _)| point.components().count())
         .is_some_and(|(_, system)| NETWORK.iter().any(|name| name.as_bytes() == system))
-}
-
-/// A path from that list, which writes a space, a tab, a line break and a backslash as a backslash
-/// and three octal digits.
-#[cfg(target_os = "linux")]
-fn unescaped(word: &[u8]) -> std::path::PathBuf {
-    use std::os::unix::ffi::OsStringExt;
-    let mut path = Vec::with_capacity(word.len());
-    let mut rest = word;
-    while let [first, after @ ..] = rest {
-        let digits = after.get(..3).filter(|_| *first == b'\\');
-        let byte = digits
-            .and_then(|digits| std::str::from_utf8(digits).ok())
-            .and_then(|digits| u8::from_str_radix(digits, 8).ok());
-        path.push(byte.unwrap_or(*first));
-        rest = if byte.is_some() { &after[3..] } else { after };
-    }
-    std::ffi::OsString::from_vec(path).into()
 }
 
 #[cfg(test)]
