@@ -52,7 +52,6 @@ impl App {
         self.picture.clear();
         self.marks.clear();
         self.details.clear();
-        self.bursts = Bursts::default();
     }
 
     /// Takes in what the scan has sent, and rebuilds the list when something changed. Rebuilds wait
@@ -293,6 +292,7 @@ impl App {
         // Gone at once, so a key pressed in this frame doesn't pick one of the last folder's photos.
         self.rows.clear();
         self.selection.clear();
+        self.bursts = Bursts::default();
         self.show.start_over();
         let last = self.last_photos.get(&folder).map(Path::to_path_buf);
         self.current.start_at(last);
