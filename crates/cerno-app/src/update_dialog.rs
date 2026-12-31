@@ -332,33 +332,17 @@ mod tests {
     struct Shown {
         dialog: UpdateDialog,
         offer: Offer,
-        state: Owned,
+        state: State<'static>,
         asked: Vec<Asked>,
         opened: Vec<String>,
     }
 
-    /// A `State` that the test can hold.
-    enum Owned {
-        Idle,
-        Running(u64, u64, bool),
-        Replacing,
-        Failed(String),
-        Done,
-    }
-
-    impl Owned {
-        fn state(&self) -> State<'_> {
-            match self {
-                Owned::Idle => State::Idle,
-                Owned::Running(arrived, size, stopping) => State::Running {
-                    arrived: *arrived,
-                    size: *size,
-                    stopping: *stopping,
-                },
-                Owned::Replacing => State::Replacing,
-                Owned::Failed(why) => State::Failed(why),
-                Owned::Done => State::Done,
-            }
+    /// A download of which `arrived` of its `size` bytes have arrived.
+    fn running(arrived: u64, size: u64, stopping: bool) -> State<'static> {
+        State::Running {
+            arrived,
+            size,
+            stopping,
         }
     }
 
@@ -383,11 +367,11 @@ mod tests {
         Offer::Install(installer)
     }
 
-    fn shown(offer: Offer, state: Owned) -> Harness<'static, Shown> {
+    fn shown(offer: Offer, state: State<'static>) -> Harness<'static, Shown> {
         shown_for(release("99.0.0", "").into(), offer, state)
     }
 
-    fn shown_for(newer: Newer, offer: Offer, state: Owned) -> Harness<'static, Shown> {
+    fn shown_for(newer: Newer, offer: Offer, state: State<'static>) -> Harness<'static, Shown> {
         let mut dialog = UpdateDialog::default();
         dialog.open(newer);
         let mut looks = false;
@@ -400,7 +384,7 @@ mod tests {
                         return;
                     }
                     let ctx = ui.ctx().clone();
-                    let asked = shown.dialog.show(&ctx, &shown.offer, shown.state.state());
+                    let asked = shown.dialog.show(&ctx, &shown.offer, shown.state);
                     shown.asked.extend(asked);
                     ctx.output(|output| {
                         for command in &output.commands {
@@ -429,7 +413,7 @@ mod tests {
 
     #[test]
     fn the_dialog_names_the_version_and_links_to_its_page() {
-        let mut harness = shown(install(), Owned::Idle);
+        let mut harness = shown(install(), State::Idle);
         harness.get_by_label("Cerno 99.0.0 is out");
         harness.get_by_label(&format!("You have Cerno {}.", Version::current()));
         click(&mut harness, RELEASE_PAGE);
@@ -451,7 +435,7 @@ mod tests {
             ],
             whole: true,
         };
-        let harness = shown_for(newer, install(), Owned::Idle);
+        let harness = shown_for(newer, install(), State::Idle);
         let tops = [
             "99.0.0",
             "Added",
@@ -471,7 +455,7 @@ mod tests {
     fn a_list_that_may_miss_changes_says_so_and_links_to_the_changelog() {
         for changes in ["- A change.", ""] {
             let newer = release("99.0.0", changes).into();
-            let mut harness = shown_for(newer, install(), Owned::Idle);
+            let mut harness = shown_for(newer, install(), State::Idle);
             harness.get_by_label(NOT_WHOLE);
             click(&mut harness, CHANGELOG_LINK);
             assert_eq!(harness.state().opened, [CHANGELOG_PAGE]);
@@ -482,7 +466,7 @@ mod tests {
     fn the_list_starts_at_its_top_each_time_the_dialog_opens() {
         let long = format!("- First.\n{}", "- Another.\n".repeat(150));
         let newer = Newer::from(release("99.0.0", &long));
-        let mut harness = shown_for(newer.clone(), install(), Owned::Idle);
+        let mut harness = shown_for(newer.clone(), install(), State::Idle);
         let top = |harness: &Harness<'_, Shown>| harness.get_by_label("First.").rect().top();
         let first = top(&harness);
         harness.key_press(egui::Key::End);
@@ -503,7 +487,7 @@ mod tests {
             whole: true,
         };
         for size in [[700.0, 500.0], [300.0, 260.0]] {
-            let mut harness = shown_for(newer.clone(), install(), Owned::Idle);
+            let mut harness = shown_for(newer.clone(), install(), State::Idle);
             harness.set_size(size.into());
             harness.run_ok();
             let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
@@ -532,7 +516,7 @@ mod tests {
 
     #[test]
     fn install_asks_the_window_to_install_and_not_now_closes() {
-        let mut harness = shown(install(), Owned::Idle);
+        let mut harness = shown(install(), State::Idle);
         click(&mut harness, INSTALL);
         assert_eq!(harness.state().asked, [Asked::Install]);
         assert!(harness.state().dialog.is_open());
@@ -542,7 +526,7 @@ mod tests {
 
     #[test]
     fn a_running_download_shows_its_progress_and_only_stop_ends_it() {
-        let state = Owned::Running(25_000_000, 100_000_000, false);
+        let state = running(25_000_000, 100_000_000, false);
         let mut harness = shown(install(), state);
         harness.get_by_label("Downloading 25.0 MB of 100.0 MB");
         assert!(harness.query_by_label(INSTALL).is_none());
@@ -551,7 +535,7 @@ mod tests {
         assert!(harness.state().dialog.is_open());
         click(&mut harness, STOP);
         assert_eq!(harness.state().asked, [Asked::Stop]);
-        harness.state_mut().state = Owned::Running(25_000_000, 100_000_000, true);
+        harness.state_mut().state = running(25_000_000, 100_000_000, true);
         harness.run_ok();
         assert!(
             harness
@@ -563,9 +547,9 @@ mod tests {
 
     #[test]
     fn the_download_starts_with_words_and_ends_with_the_install() {
-        let mut harness = shown(install(), Owned::Running(0, 100_000_000, false));
+        let mut harness = shown(install(), running(0, 100_000_000, false));
         harness.get_by_label("Starting the download…");
-        harness.state_mut().state = Owned::Replacing;
+        harness.state_mut().state = State::Replacing;
         harness.run_ok();
         harness.get_by_label(INSTALLING);
         assert!(harness.query_by_label(STOP).is_none());
@@ -576,7 +560,7 @@ mod tests {
 
     #[test]
     fn a_focus_moved_off_stop_stays() {
-        let mut harness = shown(install(), Owned::Running(10, 100, false));
+        let mut harness = shown(install(), running(10, 100, false));
         harness.get_by_label(RELEASE_PAGE).focus();
         harness.run_ok();
         assert!(
@@ -591,7 +575,7 @@ mod tests {
     fn a_click_in_the_dialog_leaves_the_keyboard_on_not_now() {
         for offer in [install, || Offer::ReleasePage] {
             for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
-                let mut harness = shown(offer(), Owned::Idle);
+                let mut harness = shown(offer(), State::Idle);
                 harness.get_by_label(NOT_NOW).focus();
                 harness.run_ok();
                 (harness.get_by_label("Cerno 99.0.0 is out")).click_button(button);
@@ -607,11 +591,11 @@ mod tests {
 
     #[test]
     fn install_has_the_keyboard_after_a_failure_when_not_now_had_it_before() {
-        let mut harness = shown(install(), Owned::Idle);
+        let mut harness = shown(install(), State::Idle);
         harness.get_by_label(NOT_NOW).focus();
         harness.run_ok();
         // Nothing has the keyboard while the file goes in place.
-        for state in [Owned::Replacing, Owned::Failed("the disk is full".into())] {
+        for state in [State::Replacing, State::Failed("the disk is full")] {
             harness.state_mut().state = state;
             harness.run_ok();
         }
@@ -622,8 +606,8 @@ mod tests {
     fn a_long_failure_scrolls_with_the_keys() {
         for changes in ["", "- A change."] {
             let newer = Newer::from(release("99.0.0", changes));
-            let why = "it timed out ".repeat(40);
-            let mut harness = shown_for(newer, install(), Owned::Failed(why));
+            let why = "it timed out ".repeat(40).leak();
+            let mut harness = shown_for(newer, install(), State::Failed(why));
             let bottom = |harness: &Harness<'_, Shown>| {
                 let failure = harness.get_by_label_contains("stays as it is.");
                 failure.rect().bottom()
@@ -638,7 +622,7 @@ mod tests {
 
     #[test]
     fn a_failed_install_says_why_and_that_this_copy_stays() {
-        let state = Owned::Failed("the download's signature doesn't match: bad".into());
+        let state = State::Failed("the download's signature doesn't match: bad");
         let harness = shown(install(), state);
         let text = format!(
             "The download's signature doesn't match: bad. Cerno {} stays as it is.",
@@ -653,11 +637,11 @@ mod tests {
         let short = "- A change.\n- Another.";
         let long = "- Another.\n".repeat(150);
         let long_why = "can't reach GitHub: ".to_owned() + &"it timed out ".repeat(40);
-        let failed = |why: &str| Owned::Failed(why.to_owned());
+        let long_why: &str = long_why.leak();
         for size in [[1000.0, 800.0], [720.0, 480.0]] {
             for changes in ["", "- A change.", short, &long] {
                 let newer = Newer::from(release("99.0.0", changes));
-                let mut harness = shown_for(newer, install(), Owned::Idle);
+                let mut harness = shown_for(newer, install(), State::Idle);
                 harness.set_size(size.into());
                 harness.run_ok();
                 let places = |harness: &Harness<'_, Shown>, button: Option<&str>| {
@@ -669,16 +653,16 @@ mod tests {
                 };
                 let (dialog, button) = places(&harness, Some(INSTALL));
                 for (state, label) in [
-                    (Owned::Running(0, 100, false), Some(STOP)),
-                    (Owned::Running(10, 100, true), Some(STOPPING)),
-                    (Owned::Replacing, None),
-                    (failed("the disk is full"), Some(INSTALL)),
+                    (running(0, 100, false), Some(STOP)),
+                    (running(10, 100, true), Some(STOPPING)),
+                    (State::Replacing, None),
+                    (State::Failed("the disk is full"), Some(INSTALL)),
                     (
-                        failed("the download's signature doesn't match: bad"),
+                        State::Failed("the download's signature doesn't match: bad"),
                         Some(NOT_NOW),
                     ),
-                    (failed(&long_why), Some(INSTALL)),
-                    (Owned::Idle, Some(NOT_NOW)),
+                    (State::Failed(long_why), Some(INSTALL)),
+                    (State::Idle, Some(NOT_NOW)),
                 ] {
                     harness.state_mut().state = state;
                     harness.run_ok();
@@ -697,13 +681,13 @@ mod tests {
             let harness = shown_for(newer(), install(), state);
             dialog::rect(&harness.ctx, "update")
         };
-        let failed = Owned::Failed("it timed out ".repeat(20));
-        assert_eq!(height(failed), height(Owned::Idle));
+        let failed = State::Failed("it timed out ".repeat(20).leak());
+        assert_eq!(height(failed), height(State::Idle));
     }
 
     #[test]
     fn a_double_click_presses_only_the_button_that_was_there_first() {
-        let mut harness = shown(install(), Owned::Idle);
+        let mut harness = shown(install(), State::Idle);
         // Two frames of a test are half a second apart.
         (harness.ctx).options_mut(|options| options.input_options.max_double_click_delay = 2.0);
         // Stop comes in the same corner.
@@ -716,13 +700,13 @@ mod tests {
         };
         click(&mut harness);
         assert_eq!(harness.state().asked, [Asked::Install]);
-        harness.state_mut().state = Owned::Running(0, 100, false);
+        harness.state_mut().state = running(0, 100, false);
         harness.step();
         assert!(harness.get_by_label(STOP).rect().contains(at));
         click(&mut harness);
         assert_eq!(harness.state().asked, [Asked::Install]);
         // Nor does one on Stop start another.
-        harness.state_mut().state = Owned::Idle;
+        harness.state_mut().state = State::Idle;
         harness.step();
         click(&mut harness);
         assert_eq!(harness.state().asked, [Asked::Install]);
@@ -730,7 +714,7 @@ mod tests {
 
     #[test]
     fn a_copy_that_cant_replace_itself_opens_the_release_page() {
-        let mut harness = shown(Offer::ReleasePage, Owned::Idle);
+        let mut harness = shown(Offer::ReleasePage, State::Idle);
         assert!(harness.query_by_label(INSTALL).is_none());
         click(&mut harness, OPEN_PAGE);
         assert_eq!(harness.state().opened, ["https://example.com/v99.0.0"]);
@@ -739,7 +723,7 @@ mod tests {
 
     #[test]
     fn a_mac_copy_outside_applications_is_asked_to_move_there() {
-        let harness = shown(Offer::MoveToApplications, Owned::Idle);
+        let harness = shown(Offer::MoveToApplications, State::Idle);
         assert!(harness.query_by_label(INSTALL).is_none());
         harness.get_by_label_contains("Move Cerno to Applications");
         harness.get_by_label(NOT_NOW);
@@ -747,8 +731,8 @@ mod tests {
 
     #[test]
     fn the_dialog_closes_once_the_install_is_done() {
-        let mut harness = shown(install(), Owned::Idle);
-        harness.state_mut().state = Owned::Done;
+        let mut harness = shown(install(), State::Idle);
+        harness.state_mut().state = State::Done;
         harness.run_ok();
         assert!(!harness.state().dialog.is_open());
     }
