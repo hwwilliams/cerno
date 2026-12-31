@@ -1231,6 +1231,12 @@ pub(crate) mod tests {
         disk
     }
 
+    /// A temp folder in `/dev/shm`, which is in memory, so the other temp folders are on another disk.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn folder_on_another_disk() -> tempfile::TempDir {
+        tempfile::tempdir_in("/dev/shm").expect("the test needs /dev/shm for a second disk")
+    }
+
     pub(crate) fn set_mode(path: &Path, mode: u32) {
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     }
