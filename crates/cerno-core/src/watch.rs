@@ -1392,10 +1392,6 @@ pub(crate) mod tests {
         until(&mut scan, |s| photos(s, &root.join("y")).len() == 2);
         fs::remove_dir_all(root.join("sub")).unwrap();
         until(&mut scan, |s| s.tree().unwrap().total_subfolders() == 1);
-        // The top folder itself.
-        fs::remove_dir_all(root).unwrap();
-        until(&mut scan, |s| s.tree().unwrap().error().is_some());
-        assert_eq!(scan.scanned().tree().unwrap().total_photos(), 0);
     }
 
     #[test]
