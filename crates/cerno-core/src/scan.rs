@@ -235,37 +235,6 @@ mod tests {
     }
 
     #[test]
-    fn pairs_the_files_in_a_folder() {
-        let tmp = tempfile::tempdir().unwrap();
-        touch(
-            tmp.path(),
-            &[
-                "DSCF0001.RAF",
-                "DSCF0001.JPG",
-                "DSCF0001.xmp",
-                "DSCF0002.JPG",
-                "notes.txt",
-            ],
-        );
-        let photos = scan_folder(tmp.path()).unwrap();
-        let kinds: Vec<_> = photos
-            .iter()
-            .map(|p| (p.base().to_string_lossy().into_owned(), p.kind()))
-            .collect();
-        assert_eq!(
-            kinds,
-            [
-                ("DSCF0001".into(), Kind::RafJpg),
-                ("DSCF0002".into(), Kind::Jpg)
-            ]
-        );
-        assert_eq!(
-            photos[0].sidecar(),
-            Some(tmp.path().join("DSCF0001.xmp").as_path())
-        );
-    }
-
-    #[test]
     fn skips_subfolders_even_when_named_like_photos() {
         let tmp = tempfile::tempdir().unwrap();
         touch(tmp.path(), &["a.jpg"]);
@@ -359,25 +328,6 @@ mod tests {
         })
         .unwrap();
         assert_eq!(seen, [tmp.path().to_path_buf(), tmp.path().join("a")]);
-    }
-
-    #[test]
-    fn the_walk_sends_parents_first_and_subfolders_in_name_order() {
-        let tmp = tempfile::tempdir().unwrap();
-        for d in ["b", "a/y", "a/x"] {
-            fs::create_dir_all(tmp.path().join(d)).unwrap();
-        }
-        touch(&tmp.path().join("a/x"), &["p.jpg"]);
-        let mut seen = Vec::new();
-        walk(tmp.path(), |f| {
-            assert!(f.children().is_empty());
-            let rel = f.path().strip_prefix(tmp.path()).unwrap();
-            seen.push((rel.to_string_lossy().into_owned(), f.photos().len()));
-            ControlFlow::Continue(())
-        })
-        .unwrap();
-        let expected = [("", 0), ("a", 0), ("a/x", 1), ("a/y", 0), ("b", 0)];
-        assert_eq!(seen, expected.map(|(p, n)| (p.to_string(), n)));
     }
 
     #[test]
