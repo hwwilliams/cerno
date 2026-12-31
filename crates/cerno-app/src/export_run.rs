@@ -555,7 +555,7 @@ impl Outcome {
 }
 
 #[cfg(test)]
-mod props;
+pub(crate) mod props;
 
 #[cfg(test)]
 mod tests {
