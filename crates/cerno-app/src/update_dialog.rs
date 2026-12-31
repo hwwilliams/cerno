@@ -10,7 +10,7 @@ use crate::changes::{List, Part};
 use crate::dialog;
 use crate::installing::{Offer, State};
 use crate::look;
-use crate::update::{CHANGELOG_LINK, CHANGELOG_PAGE};
+use crate::update::CHANGELOG_PAGE;
 
 /// The width of what's in the dialog, in a window with room for it.
 const WIDTH: f32 = 460.0;
@@ -42,6 +42,7 @@ const RELEASE_PAGE: &str = "Release page on GitHub";
 
 /// What the dialog says when Cerno may not have every change, beside a link to the changelog.
 const NOT_WHOLE: &str = "Some changes may be missing here.";
+const CHANGELOG_LINK: &str = "See the changelog on GitHub";
 
 /// What the dialog asks the window to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
