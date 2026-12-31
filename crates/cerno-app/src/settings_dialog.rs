@@ -88,8 +88,6 @@ pub struct SettingsDialog {
     pub in_use: Settings,
     /// The settings file. None when there's no home folder to hold it.
     pub file: Option<PathBuf>,
-    /// The folder the cache is in when none is picked. None when there's no home folder.
-    pub(crate) default_folder: Option<PathBuf>,
     /// Asks for a folder, starting at the one given. A field, so that a test can answer.
     pub(crate) pick_folder: PickFolder,
     /// The section shown, or shown last.
@@ -240,7 +238,6 @@ impl SettingsDialog {
         SettingsDialog {
             in_use: Settings::default(),
             file: None,
-            default_folder: cerno_core::cache::default_folder(),
             pick_folder: Box::new(|from| {
                 let dialog = rfd::FileDialog::new();
                 match from {
@@ -330,29 +327,20 @@ impl SettingsDialog {
         }
     }
 
-    /// Waits for the cache to finish emptying or moving, for when the window closes and no frame
-    /// comes to hear of it. Gives whether it starts empty now, as `show` does.
+    /// Waits for the cache to finish emptying, for when the window closes and no frame comes to hear
+    /// of it. Gives whether it was emptied, as `show` does.
     pub fn finish(&mut self) -> bool {
-        let Some(held) = &mut self.held else {
-            return false;
-        };
-        let emptied = held.finish();
-        let saving = self.open.as_mut().and_then(|open| open.saving.as_mut());
-        // Asked only after a save, since the cache may be busy.
-        let moved = saving.and_then(Task::wait).is_some() && held.cache.folder() != held.folder;
-        emptied || moved
+        self.held.as_mut().is_some_and(Held::finish)
     }
 
     /// Draws the dialog when it's open. Call it last in the frame, so it's over everything else.
-    /// Gives whether the cache starts empty now, so that every thumbnail is to be loaded again.
+    /// Gives whether the cache was emptied, so that every thumbnail is to be loaded again.
     #[must_use]
     pub fn show(&mut self, ctx: &egui::Context) -> bool {
-        let mut emptied = self.held.as_mut().is_some_and(|held| held.poll(ctx));
+        let emptied = self.held.as_mut().is_some_and(|held| held.poll(ctx));
         let Some(open) = &mut self.open else {
             return emptied;
         };
-        let folder = open.folder(self.default_folder.as_deref());
-        let moved_to = folder.map(Path::to_path_buf);
         // The file can have another value than the one in use, when it changed since Cerno started.
         let focus_before = [&self.in_use, &open.saved].map(|settings| settings.show_focus_point);
         let saved = open.take_in_save();
@@ -365,12 +353,6 @@ impl SettingsDialog {
             self.saved = true;
             // What's behind the dialog is drawn already, with the old settings.
             ctx.request_discard("settings were saved");
-            if let (Some(held), Some(folder)) = (&mut self.held, moved_to)
-                && held.folder != folder
-            {
-                held.folder = folder;
-                emptied = true;
-            }
             if open.problem.is_none() {
                 self.close();
                 return emptied;
@@ -388,7 +370,6 @@ impl SettingsDialog {
         let section = &mut self.section;
         let around = Around {
             can_save: self.file.is_some(),
-            default_folder: self.default_folder.as_deref(),
             held: self.held.as_ref(),
             photo: self.photo.as_ref(),
             update_line: self.update_line.as_ref(),
@@ -396,11 +377,6 @@ impl SettingsDialog {
         let modal = dialog::show(ctx, "settings", |ui| {
             open.contents(ui, size, section, &around)
         });
-        let Around {
-            default_folder,
-            held,
-            ..
-        } = around;
         if !open.is_changed() {
             open.ask = false;
         }
@@ -422,9 +398,7 @@ impl SettingsDialog {
                 if let (Some(file), Some(settings)) = (self.file.clone(), open.settings()) {
                     let save = Save {
                         file,
-                        moving: open.is_moving(default_folder, held),
-                        folder: open.folder(default_folder).map(Path::to_path_buf),
-                        cache: held.map(|held| held.cache.clone()),
+                        cache: self.held.as_ref().map(|held| held.cache.clone()),
                         shown: open.saved.clone(),
                         settings,
                     };
@@ -436,7 +410,6 @@ impl SettingsDialog {
             Some(Button::Cancel) => self.close(),
             Some(Button::BrowseTarget(i)) => self.browse_target(i),
             Some(Button::BrowseExport) => self.browse_export(),
-            Some(Button::BrowseCache) => self.browse_cache(),
             Some(Button::EmptyCache) => {
                 if let Some(held) = &mut self.held {
                     held.start(ctx, true);
@@ -455,7 +428,6 @@ impl SettingsDialog {
 struct Around<'a> {
     /// Whether there's a settings file to save to.
     can_save: bool,
-    default_folder: Option<&'a Path>,
     held: Option<&'a Held>,
     photo: Option<&'a CurrentPhoto>,
     update_line: Option<&'a Line>,
@@ -468,7 +440,6 @@ enum Button {
     Cancel,
     BrowseTarget(usize),
     BrowseExport,
-    BrowseCache,
     EmptyCache,
     ShowLogs,
     CopySystemInfo,
@@ -617,8 +588,7 @@ impl Open {
                             Section::Metadata => self.metadata_section(ui, can_save),
                             Section::Recipes => self.recipes_section(ui, can_save, around.photo),
                             Section::Cache => {
-                                let folder = around.default_folder;
-                                clicked = self.cache_section(ui, can_save, folder, around.held);
+                                clicked = self.cache_section(ui, can_save, around.held);
                             }
                             Section::About => {
                                 clicked = self.about_section(ui, can_save, around.update_line);
@@ -710,10 +680,6 @@ struct Save {
     file: PathBuf,
     /// None when Cerno runs without a cache.
     cache: Option<Arc<Cache>>,
-    /// The folder the cache goes in. None when there's no home folder to hold the default one.
-    folder: Option<PathBuf>,
-    /// That isn't the folder the cache is in now.
-    moving: bool,
     /// The settings as they were when the dialog showed them.
     shown: Settings,
     /// The settings as the dialog has them now.
@@ -722,60 +688,21 @@ struct Save {
 
 impl Save {
     /// Saves what was changed in the dialog, and puts it to use. A value changed in the file while
-    /// the dialog was open stays. This can take a while: a smaller size limit drops thumbnails,
-    /// and the new folder may be on a slow disk.
+    /// the dialog was open stays. This can take a while, since a smaller size limit drops thumbnails.
     fn run(&self) -> Saved {
         let (shown, settings) = (&self.shown, &self.settings);
-        let cache = self.cache.as_deref();
-        let update = || settings.save_changes(&self.file, shown);
-
-        let mut left = None;
-        let saved = if let Some(cache) = cache.filter(|_| self.moving) {
-            let Some(folder) = &self.folder else {
-                return Saved::Failed("There is no home folder to hold the cache.".to_owned());
-            };
-            // Saved partway through the move: a folder that can't be used is never saved, and the
-            // old cache stays when the settings can't be.
-            let mut saved = None;
-            let moved = cache.move_to_when(folder, || saved.insert(update()).is_ok());
-            match (moved, saved) {
-                (Ok(old), Some(saved)) => {
-                    left = old;
-                    saved
-                }
-                (Err(e), _) => {
-                    let folder = folder.display();
-                    return Saved::Failed(format!("Can't keep the cache in {folder}: {e}"));
-                }
-                (Ok(_), None) => unreachable!("a move that works always asks"),
-            }
-        } else {
-            update()
-        };
-        let now = match saved {
+        let now = match settings.save_changes(&self.file, shown) {
             Ok(now) => now,
             Err(e) => return Saved::Failed(format!("Can't save the settings: {e}")),
         };
         // The file has the settings now, whatever else goes wrong.
         let mut problems = Vec::new();
-        if let Some(cache) = cache
+        if let Some(cache) = &self.cache
             && let Err(e) = cache.set_limit(now.cache_limit())
         {
             problems.push(format!(
                 "The settings are saved, but Cerno can't use the cache: {e}."
             ));
-        }
-        if let Some(old) = left {
-            let old = old.display();
-            problems.push(format!(
-                "The cache has moved, but Cerno can't delete the old one. You can delete it: {old}"
-            ));
-        }
-        // Never moved to without the dialog showing it first, since that deletes the old cache.
-        if cache.is_some() && now.cache_folder != settings.cache_folder {
-            let why = "The settings are saved, but the file names another folder for the cache now. \
-                       Save again to move it there.";
-            problems.push(why.to_owned());
         }
         if marking::has_problem(&now) {
             let why = "The settings are saved, but a move target can't be used, after one was \
@@ -790,10 +717,6 @@ impl Save {
         if !now.recipes.iter().all(Recipe::has_name) {
             let why = "The settings are saved, but a film recipe has no name, after the recipes \
                        were changed by hand.";
-            problems.push(why.to_owned());
-        }
-        if cache.is_none() && settings.cache_folder != shown.cache_folder {
-            let why = "The settings are saved. Cerno uses the folder from its next start.";
             problems.push(why.to_owned());
         }
         let problem = (!problems.is_empty()).then(|| problems.join(" "));
@@ -846,20 +769,15 @@ mod tests {
         let file = tmp.path().join("settings.toml");
         fs::write(&file, text).unwrap();
         let cache = Cache::new(&tmp.path().join("cache"), 1_000_000_000);
-        let mut dialog = dialog(Some(file.clone()), Some(cache), tmp.path().join("cache"));
+        let mut dialog = dialog(Some(file.clone()), Some(cache));
         dialog.section = section;
         (tmp, file, shown(dialog))
     }
 
-    /// The dialog, to open on the Cache section. The cache's default folder isn't the user's own.
-    pub(super) fn dialog(
-        file: Option<PathBuf>,
-        cache: Option<Cache>,
-        default_folder: PathBuf,
-    ) -> SettingsDialog {
+    /// The dialog, to open on the Cache section.
+    pub(super) fn dialog(file: Option<PathBuf>, cache: Option<Cache>) -> SettingsDialog {
         let mut dialog = SettingsDialog::new(cache.map(Arc::new));
         dialog.file = file;
-        dialog.default_folder = Some(default_folder);
         dialog.section = Section::Cache;
         dialog
     }
@@ -1161,7 +1079,7 @@ mod tests {
 
     #[test]
     fn with_no_home_folder_save_is_off() {
-        let harness = shown(dialog(None, None, "/none".into()));
+        let harness = shown(dialog(None, None));
         harness.get_by_label_contains("no home folder");
         // With nothing to save, the limit can't be changed either.
         for label in ["Save", "Size limit (MB)"] {
@@ -1173,9 +1091,9 @@ mod tests {
     fn the_keyboard_alone_changes_the_limit() {
         let (_tmp, file, mut harness) = open("");
         settle(&mut harness);
-        // From the section, where the focus starts, past About below it and Browse… to the limit, and
-        // on past the button that empties the cache to Save.
-        for _ in 0..3 {
+        // From the section, where the focus starts, past About below it to the limit, and on past the
+        // button that empties the cache to Save.
+        for _ in 0..2 {
             harness.key_press(egui::Key::Tab);
             harness.run();
         }

@@ -61,7 +61,7 @@ impl LastPhotos {
         self.photos.insert(folder, photo);
     }
 
-    /// Forgets every folder's photo, after the cache was emptied or moved. The cache forgets them
+    /// Forgets every folder's photo, after the cache was emptied. The cache forgets them
     /// again too, since a photo viewed meanwhile may have been written to it afterwards.
     pub fn clear(&mut self) {
         self.photos.clear();

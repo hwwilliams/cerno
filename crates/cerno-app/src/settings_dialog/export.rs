@@ -256,7 +256,7 @@ mod tests {
 
     #[test]
     fn with_no_home_folder_nothing_can_be_changed() {
-        let mut dialog = dialog(None, None, "/none".into());
+        let mut dialog = dialog(None, None);
         dialog.section = Section::Export;
         let harness = shown(dialog);
         for label in [FOLDER, PATTERN, "Browse… for the output folder"] {

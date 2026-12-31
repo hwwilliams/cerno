@@ -3,20 +3,18 @@
 use super::*;
 
 #[test]
-fn a_moved_or_emptied_cache_fills_with_the_thumbnails_on_screen() {
+fn an_emptied_cache_fills_with_the_thumbnails_on_screen() {
     let tmp = tempfile::tempdir().unwrap();
-    let (shoot, new) = (tmp.path().join("shoot"), tmp.path().join("new"));
+    let shoot = tmp.path().join("shoot");
     fs::create_dir(&shoot).unwrap();
     fs::write(shoot.join("a.jpg"), crate::thumbs::tests::jpeg(64, 48)).unwrap();
     let cache = Arc::new(Cache::new(&tmp.path().join("cache"), 1_000_000_000));
     let file = tmp.path().join("settings.toml");
     let mut harness = {
-        let (cache, new) = (cache.clone(), new.clone());
+        let cache = cache.clone();
         crate::one_device::builder().build_eframe(move |cc| {
             let app = App::new(&cc.egui_ctx, Some(shoot), Some(cache));
             let mut app = app.with_settings(Some(file), Settings::default(), None);
-            app.settings.default_folder = None;
-            app.settings.pick_folder = Box::new(move |_| Some(new.clone()));
             app.settings.section = Section::Cache;
             app
         })
@@ -26,16 +24,6 @@ fn a_moved_or_emptied_cache_fills_with_the_thumbnails_on_screen() {
     };
     let filled = |_: &App| cache.size().unwrap() > 0;
     wait(&mut harness, "the first thumbnail", &filled);
-    harness.key_press(egui::Key::Comma);
-    harness.run_ok();
-    harness.get_by_label("Browse…").click();
-    harness.run_ok();
-    harness.get_by_label("Save").click();
-    wait(&mut harness, "the end of the move", &|app| {
-        !app.settings.is_open()
-    });
-    assert!(new.join("cerno-cache.db").exists());
-    wait(&mut harness, "the thumbnail after the move", &filled);
 
     // One more thumbnail, not on screen, so it stays gone once the cache is emptied.
     let jpeg = crate::thumbs::tests::jpeg(64, 48);
@@ -120,46 +108,40 @@ fn copy_system_info_copies_the_details_with_the_cache_counted_and_says_so() {
 }
 
 #[test]
-fn closing_the_window_as_the_cache_empties_or_moves_forgets_the_photo_viewed_meanwhile() {
-    for button in ["Empty the cache", "Save"] {
-        let tmp = shoot(&["shoot/a.jpg", "shoot/b.jpg"]);
-        let [shoot, old, new] = ["shoot", "old", "new"].map(|name| tmp.path().join(name));
-        let cache = Arc::new(Cache::new(&old, 1_000_000_000));
-        cache.set_last_photo(&shoot, &shoot.join("a.jpg")).unwrap();
-        let file = tmp.path().join("settings.toml");
-        let mut harness = {
-            let (cache, new) = (cache.clone(), new.clone());
-            crate::one_device::builder().build_eframe(move |cc| {
-                let app = App::new(&cc.egui_ctx, Some(shoot), Some(cache));
-                let mut app = app.with_settings(Some(file), Settings::default(), None);
-                app.settings.default_folder = None;
-                app.settings.pick_folder = Box::new(move |_| Some(new.clone()));
-                app.settings.section = Section::Cache;
-                app
-            })
-        };
-        waits::until(&mut harness, "the list of photos", |harness| {
-            harness.state().rows.len() == 2
-        });
-        harness.key_press(egui::Key::Comma);
-        harness.run_ok();
-        harness.get_by_label("Browse…").click();
-        harness.run_ok();
-        // Emptying waits for the first count.
-        waits::until(&mut harness, &format!("{button} turned on"), |harness| {
-            !harness.get_by_label(button).accesskit_node().is_disabled()
-        });
-        harness.get_by_label(button).click();
-        harness.step();
-        // No frame from here on.
-        waits::until_true(&format!("the end of {button}"), || {
-            cache.last_photos().unwrap().is_empty()
-        });
-        let app = harness.state_mut();
-        app.current.go(&app.rows, Move::Last, 1, None);
-        app.keep_viewed();
-        drop(harness);
-        assert_eq!(cache.folder(), if button == "Save" { new } else { old });
-        assert!(cache.last_photos().unwrap().is_empty(), "after {button}");
-    }
+fn closing_the_window_as_the_cache_empties_forgets_the_photo_viewed_meanwhile() {
+    let tmp = shoot(&["shoot/a.jpg", "shoot/b.jpg"]);
+    let shoot = tmp.path().join("shoot");
+    let cache = Arc::new(Cache::new(&tmp.path().join("cache"), 1_000_000_000));
+    cache.set_last_photo(&shoot, &shoot.join("a.jpg")).unwrap();
+    let file = tmp.path().join("settings.toml");
+    let mut harness = {
+        let cache = cache.clone();
+        crate::one_device::builder().build_eframe(move |cc| {
+            let app = App::new(&cc.egui_ctx, Some(shoot), Some(cache));
+            let mut app = app.with_settings(Some(file), Settings::default(), None);
+            app.settings.section = Section::Cache;
+            app
+        })
+    };
+    waits::until(&mut harness, "the list of photos", |harness| {
+        harness.state().rows.len() == 2
+    });
+    harness.key_press(egui::Key::Comma);
+    harness.run_ok();
+    // Emptying waits for the first count.
+    waits::until(&mut harness, "the button to be on", |harness| {
+        let button = harness.get_by_label("Empty the cache");
+        !button.accesskit_node().is_disabled()
+    });
+    harness.get_by_label("Empty the cache").click();
+    harness.step();
+    // No frame from here on.
+    waits::until_true("the end of the emptying", || {
+        cache.last_photos().unwrap().is_empty()
+    });
+    let app = harness.state_mut();
+    app.current.go(&app.rows, Move::Last, 1, None);
+    app.keep_viewed();
+    drop(harness);
+    assert!(cache.last_photos().unwrap().is_empty());
 }

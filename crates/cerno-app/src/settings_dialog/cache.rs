@@ -1,14 +1,14 @@
 //! The Cache section of the Settings dialog: the cache's folder (D-115), its size limit (D-55), and
 //! how much it holds (D-116).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use cerno_core::Cache;
 use cerno_core::settings::megabytes;
 use eframe::egui;
 
-use super::{Button, Open, SettingsDialog};
+use super::{Button, Open};
 use crate::look;
 use crate::task::Task;
 
@@ -21,7 +21,7 @@ const LEAST_LIMIT_MB: u64 = 100;
 pub(super) struct Held {
     pub(super) cache: Arc<Cache>,
     /// The folder the cache is in. Kept here, since asking the cache waits while it empties.
-    pub(super) folder: PathBuf,
+    folder: PathBuf,
     /// The bytes, as of the last count, or what went wrong. None before the first count.
     size: Option<Result<u64, String>>,
     /// A count, or emptying the cache and then a count.
@@ -129,30 +129,7 @@ impl Held {
     }
 }
 
-impl SettingsDialog {
-    /// Picks another folder for the cache.
-    pub(super) fn browse_cache(&mut self) {
-        let Some(open) = &mut self.open else { return };
-        let default = self.default_folder.as_deref();
-        if let Some(folder) = (self.pick_folder)(open.folder(default)) {
-            let picked = Some(folder).filter(|f| Some(f.as_path()) != default);
-            open.draft.cache_folder = picked;
-        }
-    }
-}
-
 impl Open {
-    /// The folder the cache goes in: the one picked, or else the default one.
-    pub(super) fn folder<'a>(&'a self, default: Option<&'a Path>) -> Option<&'a Path> {
-        self.draft.cache_folder.as_deref().or(default)
-    }
-
-    /// Whether Save moves the cache. The folder may differ from the one in use with nothing changed
-    /// here, after an edit to the file by hand.
-    pub(super) fn is_moving(&self, default: Option<&Path>, held: Option<&Held>) -> bool {
-        held.is_some_and(|held| self.folder(default) != Some(&held.folder))
-    }
-
     /// The size limit typed, or None when it isn't one the dialog takes.
     pub(super) fn limit_mb(&self) -> Option<u64> {
         // The file's numbers are signed.
@@ -166,54 +143,24 @@ impl Open {
         &mut self,
         ui: &mut egui::Ui,
         can_save: bool,
-        default_folder: Option<&Path>,
         held: Option<&Held>,
     ) -> Option<Button> {
-        let mut clicked = None;
         ui.label(look::bold_text("Thumbnail cache"));
         ui.weak("Emptying the cache loses no marks.");
         ui.add_space(8.0);
-        ui.add_enabled_ui(can_save, |ui| {
-            if self.folder_and_limit(ui, default_folder, held) {
-                clicked = Some(Button::BrowseCache);
-            }
-        });
         if let Some(held) = held {
+            ui.label("Folder");
+            ui.weak(held.folder.display().to_string());
             ui.add_space(8.0);
-            if held.show(ui) {
-                clicked = Some(Button::EmptyCache);
-            }
         }
-        clicked
+        ui.add_enabled_ui(can_save, |ui| self.limit_box(ui));
+        let held = held?;
+        ui.add_space(8.0);
+        held.show(ui).then_some(Button::EmptyCache)
     }
 
-    /// The parts of the Cache section that wait for Save. Gives whether Browse… was clicked.
-    fn folder_and_limit(
-        &mut self,
-        ui: &mut egui::Ui,
-        default_folder: Option<&Path>,
-        held: Option<&Held>,
-    ) -> bool {
-        ui.label("Folder");
-        match self.folder(default_folder) {
-            Some(folder) => ui.weak(folder.display().to_string()),
-            None => ui.weak("There is no home folder to hold the default one."),
-        };
-        let browse = ui.horizontal_wrapped(|ui| {
-            let browse = ui.button("Browse…").clicked();
-            let default = egui::Button::new("Use the default folder");
-            let picked = self.draft.cache_folder.is_some();
-            if ui.add_enabled(picked, default).clicked() {
-                self.draft.cache_folder = None;
-            }
-            // Beside the buttons, so nothing below moves when it comes.
-            if self.is_moving(default_folder, held) {
-                ui.weak("Save starts a new cache in this folder and deletes the old one.");
-            }
-            browse
-        });
-
-        ui.add_space(8.0);
+    /// The box for the size limit, which waits for Save.
+    fn limit_box(&mut self, ui: &mut egui::Ui) {
         let label = ui.label("Size limit (MB)");
         ui.horizontal(|ui| {
             let limit = egui::TextEdit::singleline(&mut self.limit).desired_width(90.0);
@@ -224,13 +171,13 @@ impl Open {
             }
         });
         ui.weak("A 3,000-photo shoot takes about 100–150 MB.");
-        browse.inner
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::Path;
     use std::time::{Duration, Instant};
 
     use cerno_core::Settings;
@@ -241,7 +188,7 @@ mod tests {
         click, click_outside, click_save, dialog, is_off, limit, open, open_at, settle, shown,
         type_limit,
     };
-    use super::super::{Save, Saved, Section};
+    use super::super::{Save, Saved, Section, SettingsDialog};
     use super::*;
     use crate::thumbs::tests::{jpeg, photo};
 
@@ -284,8 +231,6 @@ mod tests {
         let save = Save {
             file: tmp.path().join("settings.toml"),
             cache: Some(cache.clone()),
-            folder: None,
-            moving: false,
             shown: Settings::default(),
             settings: Settings {
                 cache_limit_mb: 0,
@@ -319,65 +264,6 @@ mod tests {
         click_save(&mut harness);
         assert!(!harness.state().is_open());
         assert_eq!(Settings::load(&file).unwrap().cache_limit_mb, 20);
-    }
-
-    /// Clicks Browse…, and picks `folder`.
-    fn browse(harness: &mut Harness<'_, SettingsDialog>, folder: &Path) {
-        let folder = folder.to_path_buf();
-        harness.state_mut().pick_folder = Box::new(move |_| Some(folder.clone()));
-        click(harness, "Browse…");
-    }
-
-    const DATABASE: &str = "cerno-cache.db";
-
-    #[test]
-    fn save_moves_the_cache_to_the_folder_picked_and_back_to_the_default() {
-        let (tmp, file, mut harness) = open("");
-        let (old, new) = (tmp.path().join("cache"), tmp.path().join("new"));
-        cache(&harness).open().unwrap();
-        fs::create_dir(&new).unwrap();
-        browse(&mut harness, &new);
-        harness.get_by_label(&new.display().to_string());
-        harness.get_by_label_contains("deletes the old one");
-        // Only Save moves it.
-        assert!(!new.join(DATABASE).exists());
-        click_save(&mut harness);
-        assert!(!harness.state().is_open());
-        assert_eq!(
-            Settings::load(&file).unwrap().cache_folder.as_ref(),
-            Some(&new)
-        );
-        assert!(new.join(DATABASE).exists() && !old.join(DATABASE).exists());
-
-        harness.state_mut().open();
-        harness.run();
-        click(&mut harness, "Use the default folder");
-        harness.get_by_label(&old.display().to_string());
-        click_save(&mut harness);
-        assert_eq!(Settings::load(&file).unwrap().cache_folder, None);
-        assert!(old.join(DATABASE).exists() && !new.join(DATABASE).exists());
-    }
-
-    #[test]
-    fn picking_the_default_folder_keeps_none_in_the_file() {
-        let (tmp, _file, mut harness) = open("");
-        browse(&mut harness, &tmp.path().join("cache"));
-        assert!(!harness.state().open.as_ref().unwrap().is_changed());
-    }
-
-    #[test]
-    fn a_folder_that_cant_be_used_says_why_and_nothing_is_saved() {
-        let text = "[cache]\nlimit_mb = 500\n";
-        let (tmp, file, mut harness) = open(text);
-        cache(&harness).open().unwrap();
-        let bad = tmp.path().join("a-file");
-        fs::write(&bad, "").unwrap();
-        browse(&mut harness, &bad);
-        click_save(&mut harness);
-        assert!(harness.state().is_open());
-        harness.get_by_label_contains(&format!("Can't keep the cache in {}", bad.display()));
-        assert_eq!(fs::read_to_string(&file).unwrap(), text);
-        assert!(tmp.path().join("cache").join(DATABASE).exists());
     }
 
     #[test]
@@ -442,103 +328,26 @@ mod tests {
         harness.get_by_label("In use: 0 MB");
     }
 
+    /// A folder written in the file counts from the next start (D-115).
     #[test]
-    fn a_folder_changed_by_hand_is_moved_to_on_save() {
+    fn a_folder_changed_by_hand_stays_in_the_file_and_the_cache_stays_where_it_is() {
         let (tmp, file, mut harness) = open("");
         let (old, new) = (tmp.path().join("cache"), tmp.path().join("new"));
-        cache(&harness).open().unwrap();
-        click(&mut harness, "Cancel");
+        keep_one(&harness, tmp.path());
         let text = format!("[cache]\nfolder = {:?}\n", new.to_str().unwrap());
         fs::write(&file, text).unwrap();
-        harness.state_mut().open();
-        harness.run_ok();
-        settle(&mut harness);
-        harness.get_by_label(&new.display().to_string());
-        harness.get_by_label_contains("deletes the old one");
+        harness.get_by_label(&old.display().to_string());
         type_limit(&mut harness, "250");
         click_save(&mut harness);
         assert!(!harness.state().is_open());
-        assert!(new.join(DATABASE).exists() && !old.join(DATABASE).exists());
-        assert_eq!(
-            Settings::load(&file).unwrap().cache_folder.as_ref(),
-            Some(&new)
-        );
-    }
+        let settings = Settings::load(&file).unwrap();
+        assert_eq!(settings.cache_folder.as_ref(), Some(&new));
+        assert_eq!(settings.cache_limit_mb, 250);
+        assert!(cache(&harness).size().unwrap() > 0 && !new.exists());
 
-    #[test]
-    fn a_folder_changed_by_hand_while_the_dialog_is_open_is_shown_before_it_is_used() {
-        // The first edit comes before the dialog opens, or not at all.
-        for first in [None, Some("first")] {
-            let (tmp, file, mut harness) = open("");
-            cache(&harness).open().unwrap();
-            let write = |name: &str| {
-                let folder = tmp.path().join(name);
-                let text = format!("[cache]\nfolder = {:?}\n", folder.to_str().unwrap());
-                fs::write(&file, text).unwrap();
-                folder
-            };
-            if let Some(first) = first {
-                click(&mut harness, "Cancel");
-                write(first);
-                harness.state_mut().open();
-                harness.run_ok();
-            }
-            let new = write("new");
-            type_limit(&mut harness, "250");
-            click_save(&mut harness);
-            harness.get_by_label_contains("Save again to move it there");
-            harness.get_by_label(&new.display().to_string());
-            assert!(!new.join(DATABASE).exists(), "after {first:?}");
-
-            click_save(&mut harness);
-            assert!(!harness.state().is_open());
-            assert!(new.join(DATABASE).exists(), "after {first:?}");
-            assert_eq!(cache(&harness).folder(), new);
-            let settings = Settings::load(&file).unwrap();
-            assert_eq!(settings.cache_folder, Some(new));
-            assert_eq!(settings.cache_limit_mb, 250);
-        }
-    }
-
-    #[test]
-    fn the_default_folder_written_out_is_no_move() {
-        let (tmp, file, mut harness) = open("");
-        keep_one(&harness, tmp.path());
-        click(&mut harness, "Cancel");
-        let default = tmp.path().join("cache");
-        let text = format!("[cache]\nfolder = {:?}\n", default.to_str().unwrap());
-        fs::write(&file, text).unwrap();
         harness.state_mut().open();
         harness.run_ok();
-        click(&mut harness, "Use the default folder");
-        assert!(harness.query_by_label_contains("deletes the old").is_none());
-        click_save(&mut harness);
-        assert_eq!(Settings::load(&file).unwrap().cache_folder, None);
-        assert!(cache(&harness).size().unwrap() > 0);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_old_cache_that_cant_be_deleted_is_named() {
-        use std::os::unix::fs::PermissionsExt;
-        let (tmp, _file, mut harness) = open("");
-        let (old, new) = (tmp.path().join("cache"), tmp.path().join("new"));
-        keep_one(&harness, tmp.path());
-        fs::set_permissions(&old, fs::Permissions::from_mode(0o555)).unwrap();
-        // Root can delete anywhere.
-        let root = fs::write(old.join("try"), "").is_ok();
-        browse(&mut harness, &new);
-        click_save(&mut harness);
-        fs::set_permissions(&old, fs::Permissions::from_mode(0o755)).unwrap();
-        if root {
-            return;
-        }
-        let database = old.join(DATABASE).display().to_string();
-        harness.get_by_label_contains(&database);
-        harness.get_by_label("In use: 0 MB");
-        // It's saved and moved, so there's nothing left to do.
-        assert!(!harness.state().open.as_ref().unwrap().is_changed());
-        assert!(harness.query_by_label_contains("deletes the old").is_none());
+        harness.get_by_label(&old.display().to_string());
     }
 
     #[test]
@@ -546,22 +355,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path().join("cache");
         let cache = Cache::new(&folder, 1_000_000_000);
-        let mut harness = shown(dialog(None, Some(cache), folder));
+        let mut harness = shown(dialog(None, Some(cache)));
         settle(&mut harness);
         let off = |label| is_off(&harness, label);
-        assert!(off("Browse…") && off("Save") && !off("Empty the cache"));
-    }
-
-    #[test]
-    fn with_no_cache_the_folder_waits_for_the_next_start() {
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("settings.toml");
-        let mut harness = shown(dialog(Some(file.clone()), None, "/none".into()));
-        let new = tmp.path().join("new");
-        browse(&mut harness, &new);
-        click_save(&mut harness);
-        harness.get_by_label_contains("from its next start");
-        assert_eq!(Settings::load(&file).unwrap().cache_folder, Some(new));
+        assert!(off("Size limit (MB)") && off("Save") && !off("Empty the cache"));
     }
 
     #[test]
@@ -571,7 +368,7 @@ mod tests {
         fs::write(&folder, "").unwrap();
         let cache = Cache::new(&folder, 1_000_000_000);
         let file = tmp.path().join("settings.toml");
-        let mut harness = shown(dialog(Some(file), Some(cache), folder));
+        let mut harness = shown(dialog(Some(file), Some(cache)));
         settle(&mut harness);
         harness.get_by_label_contains("Can't use the cache: ");
         click(&mut harness, "Empty the cache");
@@ -581,11 +378,8 @@ mod tests {
 
     #[test]
     fn a_save_that_fails_says_why_and_keeps_the_dialog_open() {
-        let (tmp, file, mut harness) = open("");
-        let new = tmp.path().join("new");
-        keep_one(&harness, tmp.path());
+        let (_tmp, file, mut harness) = open("");
         type_limit(&mut harness, "250");
-        browse(&mut harness, &new);
         // A folder in the file's place can't be written over.
         fs::remove_file(&file).unwrap();
         fs::create_dir(&file).unwrap();
@@ -594,9 +388,6 @@ mod tests {
         harness.get_by_label_contains("Can't save the settings");
         assert_eq!(limit(&harness), "250");
         assert_eq!(harness.state().in_use, Settings::default());
-        // The cache stays where it was, and so do its thumbnails.
-        assert!(cache(&harness).size().unwrap() > 0);
-        assert!(!new.join(DATABASE).exists());
     }
 
     #[test]
@@ -606,8 +397,7 @@ mod tests {
         // The cache's folder is a file, so the cache can't open.
         fs::write(tmp.path().join("cache"), "").unwrap();
         let cache = Cache::new(&tmp.path().join("cache"), 1_000_000_000);
-        let folder = tmp.path().join("cache");
-        let mut harness = shown(dialog(Some(file.clone()), Some(cache), folder));
+        let mut harness = shown(dialog(Some(file.clone()), Some(cache)));
         type_limit(&mut harness, "250");
         click_save(&mut harness);
         harness.get_by_label_contains("The settings are saved, but Cerno can't use the cache");
