@@ -58,9 +58,6 @@ const BUSY_WAIT: Duration = Duration::from_secs(5);
 /// take a few times `BUSY_WAIT`, and every thumbnail waits for it.
 const RETRY_AFTER: Duration = Duration::from_secs(10);
 
-/// Views are written in batches of this many, so reading thumbnails is not a write each.
-const VIEWS_PER_WRITE: usize = 64;
-
 /// The byte count is taken again from the database after this many new thumbnails, in case
 /// another Cerno is adding to the same cache.
 const PUTS_PER_COUNT: u32 = 256;
@@ -89,10 +86,6 @@ struct Inner {
     file: Option<FileId>,
     /// The bytes the thumbnails take up, as of the last count.
     total: u64,
-    /// The time of the last view, in microseconds since 1970. Each view is later than the last.
-    last_view: i64,
-    /// Views not written yet: the path and the time of each.
-    views: Vec<(Vec<u8>, i64)>,
     /// New thumbnails since the bytes were last counted.
     puts: u32,
     /// The recipes read from the shot details, by the text they're kept as. The photos of a folder
@@ -115,7 +108,7 @@ struct Stamp {
 
 impl Cache {
     /// The cache in `folder`. The first call that needs its database opens it, making it and the
-    /// folder if needed. Past `limit` bytes, the photos viewed longest ago are dropped first.
+    /// folder if needed. Past `limit` bytes, the thumbnails made longest ago are dropped first.
     pub fn new(folder: &Path, limit: u64) -> Cache {
         Cache {
             state: Mutex::new(State {
@@ -175,7 +168,6 @@ impl Cache {
     }
 
     /// The photo's thumbnail if the cache has it and neither its file nor its turn has changed since.
-    /// Counts as a view.
     pub fn get(&self, photo: &Photo) -> io::Result<Option<Thumbnail>> {
         let stamp = Stamp::of(photo)?;
         self.with_db(|inner, _| inner.get(&stamp))
@@ -183,8 +175,7 @@ impl Cache {
 
     /// The photo's shot details, as `shot_details` gives them. Those of each file come from the cache
     /// if they're there and the file hasn't changed since. Otherwise they're read from the file and
-    /// kept. A cache that can't be read or written doesn't stop them being read. It doesn't count as
-    /// a view.
+    /// kept. A cache that can't be read or written doesn't stop them being read.
     pub fn details(&self, photo: &Photo) -> io::Result<ShotDetails> {
         self.details_if(photo, |stamp| {
             let kept = self.with_db(|inner, _| inner.details(stamp));
@@ -241,8 +232,8 @@ impl Cache {
         self.with_db_now(|inner, _| inner.recount())
     }
 
-    /// Changes the size limit. When the cache holds more than that, the photos viewed longest ago
-    /// are dropped now. That can take a while on a big cache.
+    /// Changes the size limit. When the cache holds more than that, the thumbnails made longest
+    /// ago are dropped now. That can take a while on a big cache.
     pub fn set_limit(&self, limit: u64) -> io::Result<()> {
         self.lock().limit = limit;
         self.with_db_now(|inner, limit| {
@@ -429,7 +420,6 @@ impl Inner {
         if laid_out {
             tx.execute_batch(
                 "DROP TABLE IF EXISTS thumbs;
-                 DROP TABLE IF EXISTS views;
                  DROP TABLE IF EXISTS last_photos;
                  DROP TABLE IF EXISTS details_7;",
             )?;
@@ -440,12 +430,13 @@ impl Inner {
         // that Cerno can still use the cache. To keep other details, or read them another way, name the
         // table details_8 and so on, and drop all those before it.
         //
-        // The JPEG comes after the columns that are read without it. Views have a table of
-        // their own, so a view doesn't write the whole thumbnail again. A row of the last photos or
-        // the details is tiny, so it doesn't count towards the size limit. Details have a row for each
-        // file, and `photo` is the path of their photo's thumbnail, which may be of its other file.
+        // The JPEG comes after the columns that are read without it. A row of the last photos or the
+        // details is tiny, so it doesn't count towards the size limit. Details have a row for each file,
+        // and `photo` is the path of their photo's thumbnail, which may be of its other file. An earlier
+        // Cerno kept when each photo was last viewed in `views`.
         tx.execute_batch(
-            "DROP TABLE IF EXISTS details;
+            "DROP TABLE IF EXISTS views;
+             DROP TABLE IF EXISTS details;
              DROP TABLE IF EXISTS details_2;
              DROP TABLE IF EXISTS details_3;
              DROP TABLE IF EXISTS details_4;
@@ -462,11 +453,6 @@ impl Inner {
                  turned INTEGER,
                  raf INTEGER
              );
-             CREATE TABLE IF NOT EXISTS views (
-                 path BLOB PRIMARY KEY,
-                 viewed INTEGER NOT NULL
-             ) WITHOUT ROWID;
-             CREATE INDEX IF NOT EXISTS views_viewed ON views (viewed);
              CREATE TABLE IF NOT EXISTS last_photos (
                  folder BLOB PRIMARY KEY,
                  photo BLOB NOT NULL
@@ -506,15 +492,10 @@ impl Inner {
         if laid_out && vacuum != 2 {
             db.execute_batch("VACUUM;")?;
         }
-        let last_view = db.query_row("SELECT COALESCE(MAX(viewed), 0) FROM views", [], |r| {
-            r.get(0)
-        })?;
         let mut inner = Inner {
             db,
             file: file_id(path),
             total: 0,
-            last_view,
-            views: Vec::new(),
             puts: 0,
             recipes: HashMap::new(),
         };
@@ -522,9 +503,8 @@ impl Inner {
         Ok(inner)
     }
 
-    fn get(&mut self, stamp: &Stamp) -> rusqlite::Result<Option<Thumbnail>> {
-        let found = self
-            .db
+    fn get(&self, stamp: &Stamp) -> rusqlite::Result<Option<Thumbnail>> {
+        self.db
             .prepare_cached(
                 "SELECT width, height, jpeg FROM thumbs
                  WHERE path = ?1 AND size = ?2 AND modified = ?3 AND turned IS ?4
@@ -546,21 +526,10 @@ impl Inner {
                     })
                 },
             )
-            .optional()?;
-        if found.is_some() {
-            let view = self.view();
-            self.views.push((stamp.path.clone(), view));
-            if self.views.len() >= VIEWS_PER_WRITE {
-                // A cache on a full or read-only disk still gives its thumbnails. The views are
-                // lost then, and only change which photos a prune drops.
-                let _ = self.write_views();
-            }
-        }
-        Ok(found)
+            .optional()
     }
 
     fn put(&mut self, stamp: &Stamp, thumbnail: &Thumbnail, limit: u64) -> rusqlite::Result<()> {
-        let view = self.view();
         let bytes = row_bytes(stamp, thumbnail);
         let tx = self
             .db
@@ -588,10 +557,7 @@ impl Inner {
                 thumbnail.jpeg
             ],
         )?;
-        self.views.push((stamp.path.clone(), view));
-        save_views(&tx, &self.views)?;
         tx.commit()?;
-        self.views.clear();
         log::debug!(
             "The cache added the thumbnail of {}, {bytes} bytes",
             String::from_utf8_lossy(&stamp.path)
@@ -756,48 +722,40 @@ impl Inner {
     /// Drops every thumbnail, the shot details and every folder's last photo, and gives the space back
     /// to the disk.
     fn empty(&mut self) -> rusqlite::Result<()> {
-        // Views not written yet are of thumbnails that are going.
-        self.views.clear();
         self.recipes.clear();
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(
-            "DELETE FROM thumbs; DELETE FROM views; DELETE FROM details_7; DELETE FROM last_photos;",
-        )?;
+        tx.execute_batch("DELETE FROM thumbs; DELETE FROM details_7; DELETE FROM last_photos;")?;
         tx.commit()?;
         log::debug!("The cache dropped everything it held");
         self.shrink()
     }
 
-    /// Drops the photos viewed longest ago until the thumbnails take up at most `target` bytes,
-    /// and gives the space back to the disk. Their shot details go too.
+    /// Drops the thumbnails made longest ago until the rest take up at most `target` bytes, and gives
+    /// the space back to the disk. Their shot details go too. A thumbnail that's made again gets a new
+    /// row, which has the highest number.
     fn prune(&mut self, target: u64) -> rusqlite::Result<()> {
         let target = i64::try_from(target).unwrap_or(i64::MAX);
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        save_views(&tx, &self.views)?;
         let dropped = tx.execute(
             "DELETE FROM thumbs WHERE path IN (
                  SELECT path FROM (
-                     SELECT t.path, SUM(t.bytes) OVER (
-                         ORDER BY COALESCE(v.viewed, 0) DESC, t.rowid DESC
-                     ) AS kept
-                     FROM thumbs t LEFT JOIN views v ON v.path = t.path
+                     SELECT path, SUM(bytes) OVER (ORDER BY rowid DESC) AS kept FROM thumbs
                  )
                  WHERE kept > ?1
              )",
             [target],
         )?;
-        tx.execute_batch(
-            "DELETE FROM views WHERE path NOT IN (SELECT path FROM thumbs);
-             DELETE FROM details_7 WHERE photo NOT IN (SELECT path FROM thumbs);",
+        tx.execute(
+            "DELETE FROM details_7 WHERE photo NOT IN (SELECT path FROM thumbs)",
+            [],
         )?;
         tx.commit()?;
-        self.views.clear();
         log::debug!(
-            "The cache dropped {dropped} thumbnails viewed longest ago, to keep under {target} bytes"
+            "The cache dropped {dropped} thumbnails made longest ago, to keep under {target} bytes"
         );
         self.shrink()
     }
@@ -817,21 +775,6 @@ impl Inner {
         Ok(())
     }
 
-    /// Writes the views not written yet. They're dropped if the write fails, so a full or
-    /// read-only disk doesn't keep them piling up.
-    fn write_views(&mut self) -> rusqlite::Result<()> {
-        // Even an empty write waits for another Cerno's.
-        if self.views.is_empty() {
-            return Ok(());
-        }
-        let views = std::mem::take(&mut self.views);
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        save_views(&tx, &views)?;
-        tx.commit()
-    }
-
     /// Counts the bytes again, since another Cerno may have changed them.
     fn recount(&mut self) -> rusqlite::Result<u64> {
         self.total = self.count()?;
@@ -848,32 +791,6 @@ impl Inner {
                 })?;
         Ok(total.try_into().unwrap_or(0))
     }
-
-    /// The time for a new view: now, or just after the last view if the clock says otherwise.
-    fn view(&mut self) -> i64 {
-        let now = nanos(SystemTime::now()) / 1000;
-        self.last_view = now.max(self.last_view + 1);
-        self.last_view
-    }
-}
-
-impl Drop for Inner {
-    fn drop(&mut self) {
-        let _ = self.write_views();
-    }
-}
-
-/// Saves views. A view never moves a photo's time back: another Cerno sharing the cache may
-/// write a later view first.
-fn save_views(tx: &rusqlite::Transaction, views: &[(Vec<u8>, i64)]) -> rusqlite::Result<()> {
-    let mut save = tx.prepare_cached(
-        "INSERT INTO views (path, viewed) VALUES (?1, ?2)
-         ON CONFLICT (path) DO UPDATE SET viewed = MAX(viewed, excluded.viewed)",
-    )?;
-    for (path, viewed) in views {
-        save.execute(params![path, viewed])?;
-    }
-    Ok(())
 }
 
 impl Stamp {
@@ -1360,7 +1277,7 @@ mod tests {
             cache.details(p).unwrap();
             cache.thumbnail(p).unwrap();
         }
-        // Room for one, the last viewed.
+        // Room for one, the last made.
         let one = with(&cache, |i| i.total) / 3;
         cache.set_limit(one + one / 2).unwrap();
         assert_eq!(rows(&cache), 1);
@@ -1389,7 +1306,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cache_with_older_details_keeps_its_thumbnails() {
+    fn a_cache_from_an_earlier_cerno_keeps_its_thumbnails() {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), &[("a.jpg", detailed_jpeg((1, 250)))]);
         let made = {
@@ -1397,6 +1314,7 @@ mod tests {
             let made = cache.thumbnail(&p).unwrap();
             // As the Cernos before kept them, without all that's kept now.
             let old = "DROP TABLE details_7;
+                 CREATE TABLE views (path BLOB PRIMARY KEY, viewed INTEGER NOT NULL);
                  CREATE TABLE details (path BLOB PRIMARY KEY);
                  CREATE TABLE details_2 (path BLOB PRIMARY KEY);
                  CREATE TABLE details_3 (path BLOB PRIMARY KEY);
@@ -1411,6 +1329,7 @@ mod tests {
         cache.details(&p).unwrap();
         assert_eq!(kept_details(&cache).len(), 1);
         for old in [
+            "views",
             "details",
             "details_2",
             "details_3",
@@ -1435,7 +1354,7 @@ mod tests {
     }
 
     #[test]
-    fn the_photos_viewed_longest_ago_are_dropped_first() {
+    fn the_thumbnails_made_longest_ago_are_dropped_first() {
         let tmp = tempfile::tempdir().unwrap();
         let jpeg = solid_jpeg(64, 48, [200, 0, 0]);
         let photos: Vec<Photo> = (0..4)
@@ -1457,8 +1376,14 @@ mod tests {
         for p in &photos[..3] {
             cache.thumbnail(p).unwrap();
         }
-        // Viewing the first makes the second the one viewed longest ago.
-        assert!(cache.get(&photos[0]).unwrap().is_some());
+        // The first has changed and is made again, so the second is now the one made longest ago. Reading
+        // it changes nothing.
+        let first = fs::File::options()
+            .write(true)
+            .open(photos[0].jpg().unwrap());
+        first.unwrap().set_modified(UNIX_EPOCH).unwrap();
+        cache.thumbnail(&photos[0]).unwrap();
+        assert!(cache.get(&photos[1]).unwrap().is_some());
         cache.thumbnail(&photos[3]).unwrap();
 
         let kept: Vec<bool> = photos
@@ -1473,20 +1398,12 @@ mod tests {
     fn thumbnails_are_still_there_after_reopening() {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
-        let (made, total, last_view) = {
+        let (made, total) = {
             let cache = open(tmp.path());
-            let made = cache.thumbnail(&p).unwrap();
-            cache.get(&p).unwrap();
-            with(&cache, |i| i.write_views().unwrap());
-            (
-                made,
-                with(&cache, |i| i.total),
-                with(&cache, |i| i.last_view),
-            )
+            (cache.thumbnail(&p).unwrap(), with(&cache, |i| i.total))
         };
         let cache = open(tmp.path());
-        // The views go on from where they were, so the old ones still count as older.
-        assert_eq!(with(&cache, |i| (i.total, i.last_view)), (total, last_view));
+        assert_eq!(with(&cache, |i| i.total), total);
         assert_eq!(cache.get(&p).unwrap(), Some(made));
     }
 
@@ -1731,50 +1648,14 @@ mod tests {
     }
 
     #[test]
-    fn reading_thumbnails_keeps_the_wal_small() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(FILE_NAME);
-        let cache = open(tmp.path());
-        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(400, 300, [200, 0, 0]))]);
-        cache.thumbnail(&p).unwrap();
-        for _ in 0..5000 {
-            assert!(cache.get(&p).unwrap().is_some());
-        }
-        // SQLite moves the WAL into the database at about 4 MB.
-        assert!(size(&path, "-wal") < 4_300_000, "{}", size(&path, "-wal"));
-    }
-
-    #[test]
     fn a_read_only_cache_still_gives_its_thumbnails() {
         let tmp = tempfile::tempdir().unwrap();
         let cache = open(tmp.path());
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
         let made = cache.thumbnail(&p).unwrap();
-        // Every write fails now, as on a full or read-only disk, so the views can't be written.
+        // Every write fails now, as on a full or read-only disk.
         with(&cache, |i| i.db.pragma_update(None, "query_only", true)).unwrap();
-        for read in 1..VIEWS_PER_WRITE * 3 {
-            assert_eq!(cache.get(&p).unwrap(), Some(made.clone()));
-            // A full batch that couldn't be written is dropped, not kept to try again on each read.
-            let waiting = with(&cache, |i| i.views.len());
-            assert_eq!(waiting, read % VIEWS_PER_WRITE);
-        }
-    }
-
-    #[test]
-    fn an_older_view_written_late_doesnt_move_a_photo_back() {
-        let tmp = tempfile::tempdir().unwrap();
-        let cache = open(tmp.path());
-        let viewed = with(&cache, |i| {
-            let tx = i.db.transaction().unwrap();
-            save_views(&tx, &[(b"a".to_vec(), 300), (b"a".to_vec(), 100)]).unwrap();
-            let viewed: i64 = tx
-                .query_row("SELECT viewed FROM views WHERE path = x'61'", [], |r| {
-                    r.get(0)
-                })
-                .unwrap();
-            viewed
-        });
-        assert_eq!(viewed, 300);
+        assert_eq!(cache.get(&p).unwrap(), Some(made));
     }
 
     #[test]
@@ -2015,20 +1896,6 @@ mod tests {
         assert_eq!(other.get(&photos[1]).unwrap(), Some(made));
     }
 
-    #[test]
-    fn closing_an_unused_cache_doesnt_wait_for_another_cerno() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (one, other) = (open(tmp.path()), open(tmp.path()));
-        with(&other, |i| {
-            let _writing =
-                i.db.transaction_with_behavior(TransactionBehavior::Immediate)
-                    .unwrap();
-            let start = Instant::now();
-            drop(one);
-            assert!(start.elapsed() < BUSY_WAIT / 2);
-        });
-    }
-
     /// A stamp and a thumbnail for `path`, which needs no file.
     fn made_up(path: &str, jpeg_bytes: usize) -> (Stamp, Thumbnail) {
         let stamp = Stamp {
@@ -2063,19 +1930,6 @@ mod tests {
         let second = Duration::from_secs(1);
         assert_eq!(nanos(UNIX_EPOCH + second), 1_000_000_000);
         assert_eq!(nanos(UNIX_EPOCH - second), -1_000_000_000);
-    }
-
-    #[test]
-    fn views_go_on_counting_when_the_clock_goes_back() {
-        let tmp = tempfile::tempdir().unwrap();
-        let cache = open(tmp.path());
-        // A view from a clock that was a day ahead.
-        let ahead = nanos(SystemTime::now() + Duration::from_secs(86_400)) / 1000;
-        with(&cache, |i| {
-            i.last_view = ahead;
-            let (first, second) = (i.view(), i.view());
-            assert!(ahead < first && first < second);
-        });
     }
 
     #[test]
