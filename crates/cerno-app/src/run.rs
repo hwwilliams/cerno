@@ -254,6 +254,15 @@ pub fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
+/// Says what can't be done to `n` photos, and why it can't to the first, `name`. `one` is how that's
+/// said of one photo, such as "apply the mark of", and `many` how it's said of more.
+pub fn cant([one, many]: [&str; 2], n: usize, name: &str, error: &io::Error) -> String {
+    match n {
+        1 => format!("Can't {one} {name}: {error}"),
+        n => format!("Can't {many} {n} photos. The first is {name}: {error}"),
+    }
+}
+
 impl Outcome {
     /// What was done, such as "Done: 3 to the trash (5 files), 2 to Picks. 1 still marked." None when
     /// nothing was, unless that's because it was stopped.
@@ -278,10 +287,8 @@ impl Outcome {
     pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
         if let Some((name, error)) = self.failed.first() {
-            problems.push(match self.failed.len() {
-                1 => format!("Can't apply the mark of {name}: {error}"),
-                n => format!("Can't apply the marks of {n} photos. The first is {name}: {error}"),
-            });
+            let action = ["apply the mark of", "apply the marks of"];
+            problems.push(cant(action, self.failed.len(), name, error));
         }
         if let Some(first) = self.left.first() {
             problems.push(match self.left.len() {
