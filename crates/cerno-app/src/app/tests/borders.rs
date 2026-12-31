@@ -119,16 +119,24 @@ fn a_new_border_starts_from_the_last_one_saved_also_after_a_restart() {
 }
 
 #[test]
-fn a_border_isnt_saved_while_the_picture_is_loading() {
-    let tmp = shoot(&["a.jpg"]);
+fn a_border_is_saved_only_once_the_picture_shows() {
+    let (_tmp, mut app) = open_jpegs(1);
+    let key = app.rows[0].key.clone();
     let ctx = egui::Context::default();
-    let mut app = App::new(&ctx, Some(tmp.path().into()), None);
-    settle(&mut app);
-    // No frame has asked for the picture yet, and it won't load.
+    // No frame has asked for the picture yet.
     app.border_key(&ctx);
     app.border_bar(BarButton::Save, &ctx);
-    assert!(app.border_mode.is_some());
-    assert!(app.marks.border(&app.rows[0].key).is_none());
     let texts: Vec<_> = app.notice.texts().collect();
     assert_eq!(texts, ["The picture is still loading."]);
+    assert!(app.border_mode.is_some() && app.marks.border(&key).is_none());
+    let mut harness = crate::one_device::builder().build_eframe(|cc| styled(cc, app));
+    step_until(&mut harness, "the picture", |h| {
+        matches!(h.state().picture.get(&key), Shown::Ready(_))
+    });
+    assert!(harness.state().border_mode.is_some());
+    harness.key_press(egui::Key::Enter);
+    step_until(&mut harness, "the end of border mode", |h| {
+        h.state().border_mode.is_none()
+    });
+    assert!(harness.state().marks.border(&key).is_some());
 }
