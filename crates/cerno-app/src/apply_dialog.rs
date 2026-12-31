@@ -116,7 +116,7 @@ impl LivePlan {
     }
 
     /// How many marks the plan can have at most.
-    pub fn most(&self) -> usize {
+    fn most(&self) -> usize {
         self.all.len()
     }
 

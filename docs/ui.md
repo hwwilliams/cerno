@@ -165,7 +165,7 @@ The status bar has a key for each mark: X Delete, one for each move target, and 
 The current photo's place in the view comes after the keys, such as "31 of 48" (#313).
 - It counts the photos shown. With a filter on, those are only the photos that the filter shows. When no photo shows, there's no place.
 - It takes the same width for every photo in the folder, whatever the filter shows. So the keys stay where they are while stepping.
-- It gets its room before the names of the keys, and before the keys that aren't lit (D-179). In a narrow window, the filter's name gives way to it too. The top bar still has that name.
+- It gets its room before the names of the keys, and before the keys that aren't lit (D-179).
 - It's left out only where it has no room beside the lit key. That can happen when a narrow window also shows the count of selected photos and an export.
 
 #### Notes about the photo
