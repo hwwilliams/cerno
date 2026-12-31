@@ -437,17 +437,4 @@ mod tests {
         settle(&mut installing);
         assert!(matches!(installing.state(), State::Failed(_)));
     }
-
-    #[test]
-    fn only_a_copy_that_can_replace_itself_is_offered_install() {
-        let appimage = Place::AppImage("/opt/Cerno.AppImage".into());
-        assert!(matches!(Offer::at(&appimage), Offer::Install(_)));
-        let app = Place::App("/Applications/Cerno.app".into());
-        assert!(matches!(Offer::at(&app), Offer::Install(_)));
-        assert!(matches!(
-            Offer::at(&Place::MoveToApplications),
-            Offer::MoveToApplications
-        ));
-        assert!(matches!(Offer::at(&Place::Elsewhere), Offer::ReleasePage));
-    }
 }

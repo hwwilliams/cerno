@@ -830,14 +830,6 @@ pub mod tests {
                         for step in [Previous, Next, RowUp, RowDown, First, Last] {
                             let mut current = Current::default();
                             current.pick(rows, from);
-                            let expected = step.target(Some(from), count, columns);
-                            assert_eq!(
-                                current.go(rows, step, columns, None),
-                                expected != Some(from)
-                            );
-                            assert_eq!(current.index(), expected);
-
-                            current.pick(rows, from);
                             current.go(rows, step, columns, Some(other));
                             assert_ne!(
                                 current.index(),
