@@ -786,7 +786,7 @@ impl Marks {
     pub fn set(&mut self, row: &Row, mark: Option<Mark>) {
         let before = self.read_now(row);
         let edit = self.write(row, mark.clone(), What::Mark(mark), None);
-        self.queue([edit]);
+        self.shared.queue([edit]);
         self.changes.push(Change {
             row: row.clone(),
             step: Step::Mark,
@@ -847,7 +847,7 @@ impl Marks {
                 put_off: None,
             });
         }
-        self.queue(edits);
+        self.shared.queue(edits);
     }
 
     /// Starts a batch of `writes` writes, and gives its number.
@@ -921,14 +921,14 @@ impl Marks {
             let row = now(&change.row);
             edits.push(self.write(&row, before, what, batch));
         }
-        self.queue(edits);
+        self.shared.queue(edits);
     }
 
     /// Turns `row`'s photo 90°, in the background. `take_turned` gives it once that's written, and
     /// `poll` says when it fails.
     pub fn turn(&mut self, row: &Row, turn: Turn) {
         self.turning.push(row.key.clone());
-        self.queue([Edit::Turn {
+        self.shared.queue([Edit::Turn {
             key: row.key.clone(),
             photo: row.photo.clone(),
             turn,
@@ -954,7 +954,7 @@ impl Marks {
         let held = self.held(&row.key, &row.photo);
         held.crop = crop.map(SavedCrop::Straight);
         held.cropping = Some(number);
-        self.queue([Edit::Crop {
+        self.shared.queue([Edit::Crop {
             number,
             key: row.key.clone(),
             photo: row.photo.clone(),
@@ -1041,10 +1041,6 @@ impl Marks {
             what,
             old_writes: self.old_writes,
         })
-    }
-
-    fn queue(&self, edits: impl IntoIterator<Item = Edit>) {
-        self.shared.queue(edits);
     }
 
     /// The mark of `row`'s photo, read now if it hasn't been yet, or not since the window last started
