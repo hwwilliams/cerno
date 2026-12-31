@@ -7,7 +7,9 @@ use std::fmt::Debug;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use eframe::egui::Rect;
 use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 /// How long a wait goes on before the test fails. A test that passes never waits this long, so a
 /// longer limit costs nothing. Moving or emptying the cache waits for the disk several times in a row,
@@ -38,6 +40,22 @@ pub fn until<'a, State>(
         #[expect(clippy::disallowed_methods, reason = "this is the shared wait")]
         thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// Draws frames until something labelled `label` shows, is on, and has stayed in its place for 20 frames.
+/// A dialog moves as its content changes, and a click goes to where a button was before.
+#[track_caller]
+pub fn until_still<State>(harness: &mut Harness<'_, State>, label: &str) {
+    let (mut place, mut still) = (Rect::NOTHING, 0);
+    until(harness, label, |harness| {
+        let node = harness.query_by_label(label);
+        let node = node.filter(|node| !node.accesskit_node().is_disabled());
+        let now = node.map_or(Rect::NOTHING, |node| node.rect());
+        let same = now != Rect::NOTHING && now == place;
+        still = if same { still + 1 } else { 0 };
+        place = now;
+        still == 20
+    });
 }
 
 /// Tries `done` until it holds, for a test without a window. `done` takes in the news itself, as a
