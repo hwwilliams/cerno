@@ -511,7 +511,6 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let download = tmp.path().join("x");
         for place in [Place::Elsewhere, Place::MoveToApplications] {
-            fs::write(&download, b"0.2.0").unwrap();
             let result = place.replace_with(&download);
             assert!(matches!(result, Err(Error::Write(_))), "{result:?}");
             assert!(place.relaunch(None).is_err());
