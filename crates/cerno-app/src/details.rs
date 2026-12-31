@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cerno_core::{Cache, Frame, Photo, ShotDetails, shot_details};
+use cerno_core::{Cache, Photo, ShotDetails, shot_details};
 use eframe::egui;
 
 use crate::generations::Generations;
@@ -181,14 +181,6 @@ impl Details {
         self.loaded.get(key.as_os_str())?.details.as_ref()
     }
 
-    /// The photo's frame in its burst or bracket, by its key. `Some(None)` when it has none or its file
-    /// can't be read, and None until that's known.
-    pub fn frame(&self, key: &Path) -> Option<Option<Frame>> {
-        // One from before the photo changed may be of another photo.
-        let loaded = self.up_to_date(key)?;
-        Some(loaded.details.as_ref().and_then(|d| d.frame))
-    }
-
     /// Has the details of a photo that changed read again when they're next asked for. Those from
     /// before show until the new ones come.
     pub fn renew(&mut self, key: &Path) {
@@ -214,27 +206,27 @@ impl Details {
     /// Whether the photo's details, by its key, have loaded since it last changed or can't be read, so
     /// `get` has all there is.
     pub fn is_done(&self, key: &Path) -> bool {
-        self.up_to_date(key).is_some()
+        let loaded = self.loaded.get(key.as_os_str());
+        loaded.is_some_and(|loaded| loaded.generation == self.generations.of(key))
     }
 
-    fn up_to_date(&self, key: &Path) -> Option<&Loaded> {
-        let loaded = self.loaded.get(key.as_os_str())?;
-        (loaded.generation == self.generations.of(key)).then_some(loaded)
+    /// Whether that's so for every photo `want_all` was given last.
+    pub fn are_all_done(&self) -> bool {
+        self.rest.iter().all(|(key, _)| self.is_done(key))
     }
 
-    /// A number that goes up when what `get` and `frame` give may have changed.
+    /// A number that goes up when what `get` gives may have changed.
     pub fn version(&self) -> u64 {
         self.version
     }
 
-    /// Puts a loaded photo's focus point here.
+    /// A loaded photo's details, for a test to change.
     #[cfg(test)]
-    pub(crate) fn set_focus(&mut self, key: &Path, focus: [f64; 2]) {
-        let loaded = self
-            .loaded
-            .get_mut(key.as_os_str())
-            .and_then(|l| l.details.as_mut());
-        loaded.expect("loaded details").focus = Some(focus);
+    pub(crate) fn loaded_mut(&mut self, key: &Path) -> &mut ShotDetails {
+        let loaded = self.loaded.get_mut(key.as_os_str());
+        loaded
+            .and_then(|l| l.details.as_mut())
+            .expect("loaded details")
     }
 
     /// Starts over, for a folder opened again: details are loaded afresh, so those of a file changed
@@ -315,15 +307,16 @@ mod tests {
         details.want(near);
         finish(&mut details);
         assert!(details.get(key(c)).is_some());
-        assert_eq!(details.frame(key(a)), None);
+        assert_eq!(details.get(key(a)), None);
         crate::waits::until_true("the rest", || {
+            assert!(!details.are_all_done());
             details.want(near);
             finish(&mut details);
             photos.iter().all(|p| details.is_done(key(p)))
         });
-        // One that can't be read has no number, rather than one to wait for.
+        // One that can't be read isn't waited for.
         assert_eq!(details.get(key(d)), None);
-        assert_eq!(details.frame(key(d)), Some(None));
+        assert!(details.are_all_done());
         details.want(near);
         assert!(details.loading.is_none(), "a photo was read twice");
         // Another folder's photos take the place of these.
@@ -364,10 +357,8 @@ mod tests {
         details.renew(key(&b));
         finish(&mut details);
         assert!(details.get(key(&a)).is_some());
-        // The old ones show until the new ones come. They don't say what burst it's in now.
-        assert_eq!(details.frame(key(&a)), Some(None));
+        // The old ones show until the new ones come.
         details.renew(key(&a));
-        assert_eq!(details.frame(key(&a)), None);
         assert!(want_a(&mut details));
         assert!(details.get(key(&a)).is_some());
         finish(&mut details);
@@ -481,7 +472,7 @@ mod tests {
         // It comes near and is left while another photo is read.
         details.want([(key(&b), &b)]);
         details.want([(key(&b), &b), (key(&a), &a)]);
-        assert_eq!(details.frame(key(&a)), None);
+        assert!(!details.is_done(key(&a)));
         assert_eq!(details.rest.len(), 2, "it's among the rest twice");
         details.want([(key(&b), &b)]);
         finish(&mut details);

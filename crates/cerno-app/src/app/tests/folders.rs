@@ -198,3 +198,56 @@ fn a_folder_with_no_name_shows_its_path() {
     assert_eq!(display_name(Path::new("/")), "/");
     assert_eq!(display_name(Path::new("/shoots/a")), "a");
 }
+
+#[test]
+fn the_burst_lines_stay_as_they_were_until_every_photo_is_read() {
+    let tmp = shoot(&["a.jpg", "b.jpg", "d.jpg"]);
+    let key = |name: &str| tmp.path().join(format!("{name}.jpg"));
+    let mut app = App::new(
+        &egui::Context::default(),
+        Some(tmp.path().to_path_buf()),
+        None,
+    );
+    settle(&mut app);
+    let read = |app: &mut App, numbers: &[(&str, u32)]| {
+        waits::until_true("the details", || {
+            app.details.poll();
+            app.details.want([]);
+            app.details.are_all_done()
+        });
+        for &(name, number) in numbers {
+            app.details.loaded_mut(&key(name)).frame = Some(cerno_core::Frame {
+                number,
+                image_count: None,
+            });
+        }
+    };
+    let places = |app: &mut App| {
+        app.update_bursts();
+        let place = |name| app.bursts.place(&key(name)).map(|place| place.label());
+        ["a", "b", "c", "d"].map(|name| place(name).unwrap_or_default())
+    };
+    assert_eq!(places(&mut app), [""; 4]);
+    read(&mut app, &[("a", 1), ("b", 2), ("d", 4)]);
+    let before = ["Burst 1 of 3", "Burst 2 of 3", "", "Burst 3 of 3"];
+    assert_eq!(places(&mut app), before);
+    // The scan has found another frame, and the list doesn't have it yet.
+    app.rebuild_after = Duration::from_secs(3600);
+    fs::write(key("c"), b"").unwrap();
+    waits::until_true("the new photo", || {
+        app.refresh();
+        app.stale
+    });
+    app.bursts_found = None;
+    assert_eq!(places(&mut app), before);
+    // The list has it, and its number hasn't been read.
+    app.rebuild_after = Duration::ZERO;
+    waits::until_true("the new row", || {
+        app.refresh();
+        app.rows.len() == 4
+    });
+    assert_eq!(places(&mut app), before);
+    read(&mut app, &[("c", 3)]);
+    let after = [1, 2, 3, 4].map(|frame| format!("Burst {frame} of 4"));
+    assert_eq!(places(&mut app), after);
+}
