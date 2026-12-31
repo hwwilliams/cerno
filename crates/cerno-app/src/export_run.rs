@@ -776,13 +776,6 @@ mod tests {
             taking.jobs[1].named.stem = "a".into();
             let outcome = run(taking);
             assert_eq!(outcome.problems().len(), 1);
-            // Skip leaves them too.
-            let mut skip = order(&mut scan, &shoot, &photos, folder, "{name}");
-            skip.if_exists = IfExists::Skip;
-            assert_eq!(
-                run(skip).done().as_deref(),
-                Some("Skipped 2 photos whose file names were taken.")
-            );
         }
         let after: Vec<Vec<u8>> = ["a.jpg", "b.jpg"]
             .map(|n| fs::read(shoot.join(n)).unwrap())
@@ -796,6 +789,21 @@ mod tests {
             Some("Exported 2 photos to each photo's own folder.")
         );
         assert_eq!(files(&shoot), ["a.jpg", "a_2.jpg", "b.jpg", "b_2.jpg"]);
+    }
+
+    #[test]
+    fn a_photos_name_is_left_free_while_no_file_has_it() {
+        let (_tmp, shoot, photos, mut scan) = shoot(&["b"]);
+        fs::write(shoot.join("a.raf"), b"raf").unwrap();
+        // b's export asks for a's name. A JPEG under it would pair with the RAF.
+        let mut skip = order(&mut scan, &shoot, &photos, "./", "a");
+        skip.if_exists = IfExists::Skip;
+        let done = "Skipped 1 photo whose file name was taken.";
+        assert_eq!(run(skip).done().as_deref(), Some(done));
+        assert_eq!(files(&shoot), ["a.raf", "b.jpg"]);
+        let numbered = order(&mut scan, &shoot, &photos, "./", "a");
+        run(numbered);
+        assert_eq!(files(&shoot), ["a.raf", "a_2.jpg", "b.jpg"]);
     }
 
     #[test]
