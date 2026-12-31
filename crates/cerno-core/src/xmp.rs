@@ -931,12 +931,25 @@ fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> String {
             // A field written the same way stays untouched, so an edit changes as little as
             // it can.
             (Some(first), Some(v)) if first.value == v => {}
-            (Some(first), Some(v)) => match &first.value_at {
-                Some(at) if first.in_attribute => edits.push((at.clone(), escape_attribute(&v))),
-                Some(at) => edits.push((at.clone(), escape_text(&v))),
-                // An empty element gives way to an attribute.
-                None => {
-                    edits.push((first.whole.clone(), String::new()));
+            (
+                Some(Found {
+                    value_at: Some(at),
+                    in_attribute,
+                    ..
+                }),
+                Some(v),
+            ) => {
+                let escape = if *in_attribute {
+                    escape_attribute
+                } else {
+                    escape_text
+                };
+                edits.push((at.clone(), escape(&v)));
+            }
+            // An empty element gives way to an attribute.
+            (first, v) => {
+                edits.extend(first.map(|f| (f.whole.clone(), String::new())));
+                if let Some(v) = v {
                     let prefix = prefix_for(field.ns(), &mut declared, &mut insert);
                     insert(format!(
                         "{prefix}:{}=\"{}\"",
@@ -944,17 +957,7 @@ fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> String {
                         escape_attribute(&v)
                     ));
                 }
-            },
-            (Some(first), None) => edits.push((first.whole.clone(), String::new())),
-            (None, Some(v)) => {
-                let prefix = prefix_for(field.ns(), &mut declared, &mut insert);
-                insert(format!(
-                    "{prefix}:{}=\"{}\"",
-                    field.local(),
-                    escape_attribute(&v)
-                ));
             }
-            (None, None) => {}
         }
         // Only the first copy of a field counts. Any others go.
         edits.extend(found.map(|f| (f.whole.clone(), String::new())));
