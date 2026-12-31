@@ -4,7 +4,7 @@
 
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use cerno_update::signature::RELEASE_KEY;
@@ -149,30 +149,26 @@ struct Running {
     /// Left to end by itself as the window closes, unless the file is going in place.
     task: Task<Result<(), Error>>,
     stop: Arc<AtomicBool>,
-    /// The bytes that have arrived, and the file's size.
-    progress: Arc<[AtomicU64; 2]>,
-    /// Whether the file is going in place. Stop is set, and this too, only while it's locked, so
+    /// The step it's at. Stop is set, and this becomes `Replacing`, only while it's locked, so
     /// whichever comes first keeps the other out.
-    replacing: Arc<Mutex<bool>>,
+    step: Arc<Mutex<Step>>,
 }
 
 impl Running {
     /// Asks the install to stop, unless the file is going in place. Gives whether it is.
     fn stop(&self) -> bool {
-        let replacing = lock(&self.replacing);
-        if !*replacing {
+        let step = lock(&self.step);
+        let replacing = *step == Step::Replacing;
+        if !replacing {
             self.stop.store(true, Ordering::Relaxed);
         }
-        *replacing
+        replacing
     }
 }
 
-fn lock(replacing: &Mutex<bool>) -> MutexGuard<'_, bool> {
-    replacing.lock().unwrap_or_else(|e| e.into_inner())
+fn lock(step: &Mutex<Step>) -> MutexGuard<'_, Step> {
+    step.lock().unwrap_or_else(|e| e.into_inner())
 }
-
-/// How many bytes arrive between two repaints of the progress, at most: a tenth of the "MB" shown.
-const REPAINT_EVERY: u64 = 100_000;
 
 impl Installing {
     /// Starts installing `release` with `installer`, unless an install is running or done.
@@ -181,43 +177,29 @@ impl Installing {
             return;
         }
         let stop = Arc::new(AtomicBool::new(false));
-        let progress = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
-        let replacing = Arc::new(Mutex::new(false));
+        let not_yet = Step::Arrived {
+            arrived: 0,
+            size: 0,
+        };
+        let step = Arc::new(Mutex::new(not_yet));
         let task = {
             let (installer, release) = (installer.clone(), release.clone());
-            let (stop, shown, ctx) = (stop.clone(), progress.clone(), window.clone());
-            let in_place = replacing.clone();
+            let (stop, now, ctx) = (stop.clone(), step.clone(), window.clone());
             // A download stalled on the network may take a minute to give up, so closing the
             // window doesn't wait for one.
             Task::start_detached(window, "update", move || {
                 installer(&release, &stop, &mut |step| {
-                    match step {
-                        Step::Arrived { arrived, size } => {
-                            let before = shown[0].swap(arrived, Ordering::Relaxed);
-                            shown[1].store(size, Ordering::Relaxed);
-                            if arrived == 0 || before / REPAINT_EVERY != arrived / REPAINT_EVERY {
-                                ctx.request_repaint();
-                            }
-                        }
-                        Step::Replacing => {
-                            let mut replacing = lock(&in_place);
-                            if stop.load(Ordering::Relaxed) {
-                                return Err(Error::Stopped);
-                            }
-                            *replacing = true;
-                            ctx.request_repaint();
-                        }
+                    let mut now = lock(&now);
+                    if step == Step::Replacing && stop.load(Ordering::Relaxed) {
+                        return Err(Error::Stopped);
                     }
+                    *now = step;
+                    ctx.request_repaint();
                     Ok(())
                 })
             })
         };
-        self.phase = Phase::Running(Running {
-            task,
-            stop,
-            progress,
-            replacing,
-        });
+        self.phase = Phase::Running(Running { task, stop, step });
     }
 
     /// Asks a running install to stop. A file being put in place is finished first.
@@ -256,11 +238,13 @@ impl Installing {
     pub fn state(&self) -> State<'_> {
         match &self.phase {
             Phase::Idle => State::Idle,
-            Phase::Running(running) if *lock(&running.replacing) => State::Replacing,
-            Phase::Running(running) => State::Running {
-                arrived: running.progress[0].load(Ordering::Relaxed),
-                size: running.progress[1].load(Ordering::Relaxed),
-                stopping: running.stop.load(Ordering::Relaxed),
+            Phase::Running(running) => match *lock(&running.step) {
+                Step::Replacing => State::Replacing,
+                Step::Arrived { arrived, size } => State::Running {
+                    arrived,
+                    size,
+                    stopping: running.stop.load(Ordering::Relaxed),
+                },
             },
             Phase::Ended(Ok(())) => State::Done,
             Phase::Ended(Err(why)) => State::Failed(why),
@@ -275,6 +259,7 @@ impl Installing {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicU64;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
