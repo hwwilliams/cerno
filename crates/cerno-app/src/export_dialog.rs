@@ -1363,6 +1363,11 @@ mod tests {
             window.first_choice(&window.photo_choices())
         };
         assert_eq!(first(&shoot), None);
+        shoot.show.pick(Filter::Delete);
+        shoot.show.update(&shoot.marks, &shoot.settings.targets);
+        assert_eq!(first(&shoot), Some(Which::Group(Filter::Delete)));
+        shoot.selection.toggle(&shoot.rows[1].key);
+        assert_eq!(first(&shoot), Some(Which::Selected));
     }
 
     #[test]
@@ -1558,8 +1563,8 @@ mod tests {
 
     #[test]
     fn repeated_names_get_a_number_or_keep_export_off_as_settings_say() {
-        let mut shoot = shoot(&[None, None, None]);
-        let picked = Picked {
+        let mut shoot = shoot(&[None, None, Some(Mark::Delete)]);
+        let mut picked = Picked {
             which: Some(Which::All),
             pattern: "{preset}".to_owned(),
             ..Picked::new(&shoot.window())
@@ -1577,15 +1582,17 @@ mod tests {
 
         shoot.settings.number_repeated_names = false;
         let window = shoot.window();
-        let plan = Plan::new(&picked, &window, &mut NameCache::default());
-        assert!(!plan.is_ready());
-        assert_eq!(
-            plan.problems,
-            [
-                "2 files would repeat a name. Add {name} or {n} to the pattern, or turn on numbering \
-              in Settings."
-            ]
-        );
+        let unmarked = Which::Group(Filter::Unmarked);
+        for (which, repeated) in [(Which::All, "2 files"), (unmarked, "1 file")] {
+            picked.which = Some(which);
+            let plan = Plan::new(&picked, &window, &mut NameCache::default());
+            assert!(!plan.is_ready());
+            let problem = format!(
+                "{repeated} would repeat a name. Add {{name}} or {{n}} to the pattern, or turn on \
+                 numbering in Settings."
+            );
+            assert_eq!(plan.problems, [problem]);
+        }
         let picked = Picked {
             pattern: "{preset}_{n}".to_owned(),
             ..picked
