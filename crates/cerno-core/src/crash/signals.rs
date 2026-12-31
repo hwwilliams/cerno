@@ -10,9 +10,9 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 use signal_hook::low_level::{emulate_default_handler, signal_name};
 
-/// From now on, a signal that asks Cerno to quit calls `finish`, on a thread of its own. Then the log
-/// is written, and the signal ends Cerno as it did before. A signal that was ignored when Cerno
-/// started stays ignored.
+/// From now on, a signal that asks Cerno to quit calls `finish`, on a thread of its own. If Cerno is
+/// still there afterward, the log is written, and the signal ends Cerno as it did before. A signal that
+/// was ignored when Cerno started stays ignored.
 pub fn finish_on_signals(finish: impl FnOnce() + Send + 'static) -> io::Result<()> {
     let wanted = wanted(fs::read_to_string("/proc/self/status").ok().as_deref());
     let (send, started) = mpsc::channel();
@@ -29,9 +29,9 @@ pub fn finish_on_signals(finish: impl FnOnce() + Send + 'static) -> io::Result<(
             let Some(signal) = signals.forever().next() else {
                 return;
             };
-            finish();
             let name = signal_name(signal).unwrap_or("a signal");
-            log::info!("Closed, since the system sent {name}");
+            log::info!("Closing, since the system sent {name}");
+            finish();
             log::logger().flush();
             let _ = emulate_default_handler(signal);
             // Only a signal whose usual action doesn't end a program gets here.

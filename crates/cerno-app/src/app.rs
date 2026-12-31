@@ -28,7 +28,7 @@ use crate::key_list::KeyList;
 use crate::last_photos::LastPhotos;
 use crate::list::Row;
 use crate::look;
-use crate::marks::{HeldKeys, MarkKey, Marks, Unwritten};
+use crate::marks::{HeldKeys, MarkKey, Marks};
 use crate::notice::Notice;
 use crate::other_apps::OtherApps;
 use crate::photo_menu::PhotoMenu;
@@ -627,11 +627,6 @@ impl App {
         self.crash_warning = CrashWarning::new(last);
         self.marker = marker;
         self
-    }
-
-    /// The marks still on their way to the sidecars, for a signal that asks Cerno to quit (D-157).
-    pub fn unwritten(&self) -> Unwritten {
-        self.marks.unwritten()
     }
 
     /// Copies `details` when Copy system info in Settings › About is clicked (D-162). The crash
