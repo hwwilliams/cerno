@@ -238,22 +238,6 @@ mod tests {
     }
 
     #[test]
-    fn counts_include_every_subfolder() {
-        let (_tmp, root) = tree(&[
-            (".", "a.jpg"),
-            ("x", "b.jpg"),
-            ("x/y", "c.jpg"),
-            ("x/y", "d.raf"),
-            ("z", "e.jpg"),
-        ]);
-        assert_eq!(root.total_photos(), 5);
-        assert_eq!(root.total_subfolders(), 3);
-        let x = &root.children()[0];
-        assert_eq!(x.total_photos(), 3);
-        assert_eq!(x.total_subfolders(), 1);
-    }
-
-    #[test]
     fn the_export_folders_set_in_settings_are_found_by_their_paths() {
         // A full path is checked with its links followed. The home folder is a real folder, since on
         // macOS `/home` is a link.

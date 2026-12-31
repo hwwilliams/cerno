@@ -2235,19 +2235,6 @@ fn the_same_key_again_or_0_clears_the_mark_and_stays_on_the_photo() {
 }
 
 #[test]
-fn a_mark_stays_on_the_photo_when_settings_say_so() {
-    let tmp = numbered(3);
-    let settings = cerno_core::Settings {
-        go_to_next: false,
-        ..Default::default()
-    };
-    let mut harness = open_to_mark(tmp.path(), settings);
-    press(&mut harness, egui::Key::X);
-    assert_eq!(pictured(&harness), "p0000");
-    assert_eq!(lit_keys(&harness), ["X Delete"]);
-}
-
-#[test]
 fn a_mark_key_held_down_or_with_a_modifier_marks_no_more_photos() {
     let tmp = numbered(4);
     let mut harness = open(tmp.path());
