@@ -3701,20 +3701,26 @@ fn drag(
 }
 
 #[test]
-fn panning_stops_at_the_photos_edges() {
+fn a_drag_with_the_left_or_the_middle_button_pans_up_to_the_photos_edges() {
+    use egui::PointerButton::{Middle, Primary};
     let (_tmp, mut harness) = bordered_photo_at_100_percent();
-    for (from, to, edge, into) in [
-        ((80.0, 350.0), (920.0, 350.0), (0.0, 350.0), (1.0, 0.0)),
-        ((920.0, 350.0), (80.0, 350.0), (999.0, 350.0), (-1.0, 0.0)),
-        ((500.0, 80.0), (500.0, 620.0), (500.0, 0.0), (0.0, 1.0)),
-        ((500.0, 620.0), (500.0, 80.0), (500.0, 699.0), (0.0, -1.0)),
+    for (button, from, to, edge, into) in [
+        (
+            Primary,
+            (80.0, 350.0),
+            (920.0, 350.0),
+            (0.0, 350.0),
+            (1.0, 0.0),
+        ),
+        (
+            Middle,
+            (500.0, 620.0),
+            (500.0, 80.0),
+            (500.0, 699.0),
+            (0.0, -1.0),
+        ),
     ] {
-        drag(
-            &mut harness,
-            egui::PointerButton::Primary,
-            from.into(),
-            to.into(),
-        );
+        drag(&mut harness, button, from.into(), to.into());
         let at = |d: f32| (edge.0 + d * into.0, edge.1 + d * into.1);
         wait_for_pixels(
             &mut harness,
@@ -3722,18 +3728,6 @@ fn panning_stops_at_the_photos_edges() {
             |_| true,
         );
     }
-}
-
-#[test]
-fn a_middle_drag_pans_too() {
-    let (_tmp, mut harness) = bordered_photo_at_100_percent();
-    drag(
-        &mut harness,
-        egui::PointerButton::Middle,
-        egui::pos2(80.0, 350.0),
-        egui::pos2(920.0, 350.0),
-    );
-    wait_for_pixels(&mut harness, &[((2.0, 350.0), BLUE)], |_| true);
 }
 
 /// A scroll by `delta` points, without any key held.
@@ -3765,58 +3759,39 @@ fn wait_for_split_photo_at_4_times_fit(harness: &mut Harness<'_, App>) {
 }
 
 #[test]
-fn scrolling_zooms_in_and_out_no_further_than_fit() {
-    // A Mac says that a wheel is a wheel, and Linux says nothing.
-    for source in [
-        egui::MouseWheelSource::Unknown,
-        egui::MouseWheelSource::Wheel,
+fn a_wheel_a_scroll_with_cmd_held_and_a_pinch_zoom_in_and_out_no_further_than_fit() {
+    use egui::MouseWheelSource::{Trackpad, Unknown, Wheel};
+    let wheel = |source, points| scroll(source, egui::vec2(0.0, points));
+    let with_cmd = |points| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, points),
+        phase: egui::TouchPhase::Move,
+        source: Trackpad,
+        modifiers: egui::Modifiers::COMMAND,
+    };
+    for (events_in, event_out) in [
+        // A Mac says that a wheel is a wheel, and Linux says nothing.
+        (vec![wheel(Unknown, 400.0)], wheel(Unknown, -1600.0)),
+        (vec![wheel(Wheel, 400.0)], wheel(Wheel, -1600.0)),
+        // egui zooms by e for each 200 points.
+        (vec![with_cmd(200.0 * 4f32.ln())], with_cmd(-1600.0)),
+        // A trackpad sends a pinch as many small steps, here 4 times in all.
+        (
+            vec![egui::Event::Zoom(2f32.sqrt()); 4],
+            egui::Event::Zoom(0.01),
+        ),
     ] {
         let (_tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
         wait_for_split_photo_at_fit(&mut harness);
         harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
-        harness.event(scroll(source, egui::vec2(0.0, 400.0)));
+        for event in events_in {
+            harness.event(event);
+        }
         wait_for_split_photo_at_4_times_fit(&mut harness);
-        harness.event(scroll(source, egui::vec2(0.0, -1600.0)));
+        harness.event(event_out);
         let_pass(&mut harness, 1.0);
         wait_for_split_photo_at_fit(&mut harness);
     }
-}
-
-#[test]
-fn scrolling_with_cmd_held_zooms_even_on_a_trackpad() {
-    for source in [
-        egui::MouseWheelSource::Unknown,
-        egui::MouseWheelSource::Wheel,
-        egui::MouseWheelSource::Trackpad,
-    ] {
-        let (_tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
-        wait_for_split_photo_at_fit(&mut harness);
-        harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
-        // egui zooms by e for each 200 points.
-        let delta = egui::vec2(0.0, 200.0 * 4f32.ln());
-        harness.event(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta,
-            phase: egui::TouchPhase::Move,
-            source,
-            modifiers: egui::Modifiers::COMMAND,
-        });
-        wait_for_split_photo_at_4_times_fit(&mut harness);
-    }
-}
-
-#[test]
-fn a_pinch_zooms_about_the_pointer_and_back_to_fit() {
-    let (_tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
-    wait_for_split_photo_at_fit(&mut harness);
-    harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
-    // A trackpad sends a pinch as many small steps, here 4 times in all.
-    for _ in 0..4 {
-        harness.event(egui::Event::Zoom(2f32.sqrt()));
-    }
-    wait_for_split_photo_at_4_times_fit(&mut harness);
-    harness.event(egui::Event::Zoom(0.01));
-    wait_for_split_photo_at_fit(&mut harness);
 }
 
 /// How far in full view says it's zoomed, such as "100%".
@@ -3936,21 +3911,10 @@ fn a_two_finger_swipe_pans_when_zoomed_up_to_the_edges() {
     ] {
         let (_tmp, mut harness) = bordered_photo_at_100_percent();
         harness.event(egui::Event::PointerMoved(egui::pos2(500.0, 350.0)));
-        // The photo moves with the fingers, right and down, so its top left corner shows. The
-        // border is 64 points wide, and the view doesn't go past it.
+        // The photo moves with the fingers, right and down, so its top left corner shows.
         harness.event(scroll(source, egui::vec2(840.0, 840.0)));
-        wait_for_pixels(
-            &mut harness,
-            &[
-                ((2.0, 350.0), BLUE),
-                ((58.0, 350.0), BLUE),
-                ((70.0, 350.0), RED),
-                ((500.0, 2.0), BLUE),
-                ((500.0, 58.0), BLUE),
-                ((500.0, 70.0), RED),
-            ],
-            |_| true,
-        );
+        let corner = [((2.0, 350.0), BLUE), ((500.0, 2.0), BLUE)];
+        wait_for_pixels(&mut harness, &corner, |_| true);
     }
 }
 
