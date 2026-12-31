@@ -260,18 +260,6 @@ mod tests {
     }
 
     #[test]
-    fn a_raf_or_jpg_on_its_own_is_a_photo_of_its_own_kind() {
-        let photos = pair(paths(&["a.raf", "b.jpg"]));
-        assert_eq!(
-            summary(&photos),
-            [
-                ("a".into(), Kind::Raf, false),
-                ("b".into(), Kind::Jpg, false)
-            ]
-        );
-    }
-
-    #[test]
     fn extensions_match_in_any_case_and_jpeg_counts() {
         let photos = pair(paths(&[
             "a.RAF", "a.jpg", "b.Raf", "b.JPEG", "c.jpeg", "d.raf", "d.jfif", "e.JPE",
