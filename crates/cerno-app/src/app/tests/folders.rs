@@ -208,6 +208,7 @@ fn the_burst_lines_stay_as_they_were_until_every_photo_is_read() {
         Some(tmp.path().to_path_buf()),
         None,
     );
+    assert!(!app.has_all_details(), "it's still scanning");
     settle(&mut app);
     let read = |app: &mut App, numbers: &[(&str, u32)]| {
         waits::until_true("the details", || {
@@ -250,4 +251,7 @@ fn the_burst_lines_stay_as_they_were_until_every_photo_is_read() {
     read(&mut app, &[("c", 3)]);
     let after = [1, 2, 3, 4].map(|frame| format!("Burst {frame} of 4"));
     assert_eq!(places(&mut app), after);
+    // Another folder is picked, and its photos aren't in view yet.
+    app.picked_folder = true;
+    assert!(!app.has_all_details());
 }

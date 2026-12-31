@@ -200,6 +200,7 @@ mod tests {
             };
             (0..rows.len()).map(line).collect::<Vec<_>>()
         };
+        assert_eq!(shoot.bursts.longest_label().unwrap(), "Burst 3 of 3");
         let (no, yes) = (false, true);
         assert_eq!(
             lines(&shoot, &names),
