@@ -28,7 +28,10 @@ pub fn finish_on_signals(
         }
         if let Some(window) = window.get() {
             window.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
-            // Cerno ends during this, once the window has closed.
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "Cerno ends during it, once the window has closed"
+            )]
             thread::sleep(CLOSE_FOR);
             log::warn!("The window took too long to close, so the last marks may be lost");
         }
