@@ -799,7 +799,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// What the log in `tmp` holds today.
     /// What the logs in `tmp` hold, oldest first. A test may run across midnight.
     fn written(tmp: &Path) -> String {
         let files = log_files(&tmp.join("logs")).unwrap_or_default();
@@ -911,7 +910,9 @@ pub(crate) mod tests {
             )
         };
         let mut writer = started(&latest);
-        writer.write(&at("2027-01-05 23:58", "first"));
+        let mut line = at("2027-01-05 23:58", "first");
+        line.time += Duration::from_millis(7);
+        writer.write(&line);
         writer.write(&at("2027-01-05 23:59", "second"));
         // The window opens, and the next day's file has what it draws with.
         latest.set_window(Window {
@@ -932,7 +933,7 @@ pub(crate) mod tests {
         let version = format!("Cerno {}, commit 1a2b3c4d5e6f", env!("CARGO_PKG_VERSION"));
         let first = read("2027-01-05");
         assert!(
-            first.starts_with("2027-01-05 23:58:00.000 info  "),
+            first.starts_with("2027-01-05 23:58:00.007 info  "),
             "{first}"
         );
         assert_eq!(first.matches(&version).count(), 1, "{first}");
