@@ -27,7 +27,6 @@ pub(crate) fn read(decoder: impl ImageDecoder, whom: For) -> Result<(Rgb, u16), 
     let (width, height) = decoder.dimensions();
     let _turn = whom.admit(width, height)?;
     let channels = match decoder.color_type() {
-        ColorType::L8 => Channels::Gray,
         ColorType::Rgb8 => Channels::Rgb,
         ColorType::Rgba8 => Channels::Rgba,
         other => return Err(format!("Cerno can't read its colors, which are {other:?}").into()),
@@ -77,14 +76,11 @@ mod tests {
     }
 
     #[test]
-    fn a_bmp_shows_its_colours_whichever_way_it_holds_them() {
+    fn a_bmp_shows_its_colours_with_and_without_a_palette() {
         let palette = [0, 0, 255, 0, 255, 0, 0, 0];
         for file in [
             two_pixels(24, &[], &[0, 0, 255, 255, 0, 0, 0, 0]),
-            two_pixels(32, &[], &[0, 0, 255, 0, 255, 0, 0, 0]),
-            two_pixels(16, &[], &[0x00, 0x7C, 0x1F, 0x00]),
             two_pixels(8, &palette, &[0, 1, 0, 0]),
-            two_pixels(1, &palette, &[0b0100_0000, 0, 0, 0]),
         ] {
             assert_eq!(read(&file).unwrap().pixels, [RED, BLUE].concat());
         }

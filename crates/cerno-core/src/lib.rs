@@ -58,7 +58,7 @@ pub use capture::{capture_time, sort_time};
 pub use crop::{Crop, SavedCrop};
 pub use details::{Frame, ShotDetails, shot_details};
 pub use file::touched;
-pub use metadata::{LeftOut, MetadataChoices};
+pub use metadata::MetadataChoices;
 pub use pairing::{Kind, Photo, pair};
 pub use picture::{MOST_PIXELS, Picture, Size, develop_picture, load_picture, picture_to_copy};
 pub use png::to_png;

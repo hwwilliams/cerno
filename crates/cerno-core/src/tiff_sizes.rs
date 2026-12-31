@@ -463,40 +463,6 @@ pub(crate) mod tests {
         raf_with(&[(0x010f, 12, u32::MAX, 0)], &[])
     }
 
-    /// The smallest RAF that showed #249. It names the DBP for GX680, whose decoder in rawler
-    /// makes a buffer for the raw's pixels without checking the data, and its Fujifilm IFD claims
-    /// 65,535 × 65,535 pixels. That asks for 8.6 GB.
-    pub(crate) fn huge_dbp_raf() -> Vec<u8> {
-        // rawler takes the camera from the Make and Model, and needs maker notes.
-        let (make, model) = (b"FUJIFILM\0", b"DBP for GX680\0");
-        let exif_at = 8 + 2 + 3 * 12 + 4 + 9 + 14;
-        let mut notes = b"FUJIFILM".to_vec();
-        notes.extend_from_slice(&12u32.to_le_bytes());
-        notes.extend_from_slice(&ifd(&[(
-            0x0000,
-            TYPE_UNDEFINED,
-            4,
-            u32::from_le_bytes(*b"0130"),
-        )]));
-        let exif = ifd(&[(MAKER_NOTE, TYPE_UNDEFINED, notes.len() as u32, exif_at + 18)]);
-        let entries = [
-            (0x010f, 2, 9, 8 + 42),
-            (0x0110, 2, 14, 8 + 42 + 9),
-            (EXIF_IFD, TYPE_LONG, 1, exif_at),
-        ];
-        let tail = [make.as_slice(), model, &exif, &notes].concat();
-        with_fuji_ifd(
-            raf_with(&entries, &tail),
-            &[
-                (RAW_WIDTH, TYPE_LONG, 1, 65535),
-                (RAW_HEIGHT, TYPE_LONG, 1, 65535),
-                // The strip's offset and length.
-                (0xf007, TYPE_LONG, 1, 0),
-                (0xf008, TYPE_LONG, 1, 16),
-            ],
-        )
-    }
-
     /// `raf` with a TIFF at the raw's offset, whose one IFD holds `entries`.
     fn with_fuji_ifd(mut raf: Vec<u8>, entries: &[(u16, u16, u32, u32)]) -> Vec<u8> {
         let raw = raf.len() as u32;
@@ -671,7 +637,12 @@ pub(crate) mod tests {
 
     #[test]
     fn a_raw_that_claims_more_pixels_than_cerno_develops_is_refused() {
-        let err = check(&huge_dbp_raf()).unwrap_err();
+        let fuji = [
+            (RAW_WIDTH, TYPE_LONG, 1, 65535),
+            (RAW_HEIGHT, TYPE_LONG, 1, 65535),
+        ];
+        let raf = with_fuji_ifd(raf_with(&[(0x010f, 2, 4, 0)], &[]), &fuji);
+        let err = check(&raf).unwrap_err();
         assert!(err.contains("65535 × 65535 pixels"), "{err}");
     }
 

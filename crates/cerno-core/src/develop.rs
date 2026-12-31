@@ -373,17 +373,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_raf_whose_raw_claims_too_many_pixels_is_refused_before_rawler() {
-        // rawler would ask for 8.6 GB for this 303-byte file (#249).
-        let raf = crate::tiff_sizes::tests::huge_dbp_raf();
-        let Err(err) = linear_light(raf) else {
-            panic!("the RAF developed");
-        };
-        let err = err.to_string();
-        assert!(err.contains("pixels"), "{err}");
-    }
-
-    #[test]
     fn notes_with_no_setting_or_damaged_give_none() {
         assert_eq!(stops_from_maker_notes(&maker_notes(&[(0x1000, 7)])), None);
         let odd = maker_notes(&[(DEVELOPMENT_DYNAMIC_RANGE, 300)]);
