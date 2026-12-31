@@ -24,7 +24,7 @@ use crate::tools::{self, Tool};
 /// The least width of a cell in the grid. The cells widen to fill each row.
 const GRID_CELL_WIDTH: f32 = 150.0;
 
-/// The widest that the current filter's name shows in the top bar and the status bar.
+/// The widest that the current filter's name shows in the top bar.
 const FILTER_MAX: f32 = 200.0;
 
 /// The least width of a text that gives way to others in a bar, which shows that it's cut short.
@@ -158,8 +158,8 @@ impl App {
         }
     }
 
-    /// The current filter for the top bar and the status bar, such as "Show: 1 Picks", or None when
-    /// every photo shows. A long name is cut short, and so is one wider than `room`.
+    /// The current filter for the top bar, such as "Show: 1 Picks", or None when every photo shows. A
+    /// long name is cut short, and so is one wider than `room`.
     fn filter_name(&self, ui: &egui::Ui, room: f32) -> Option<Arc<egui::Galley>> {
         let text = format!("Show: {}", self.show.picked()?.label());
         Some(one_line(ui, text, room.clamp(0.0, FILTER_MAX)))
@@ -205,8 +205,6 @@ impl App {
         } else {
             part(job_width(ui, count_status(ui, &[(photos, SELECTED_WORD)])))
         };
-        let filter_room =
-            (self.filter_name(ui, FILTER_MAX)).map_or(0.0, |name| part(name.size().x));
         let exporting = self.export.progress();
         // At its widest for the export's count, so the keys don't change as it goes on.
         let export_room = exporting.map_or(0.0, |(_, total, _)| export_width(ui, total));
@@ -229,7 +227,7 @@ impl App {
             let gap = ui.spacing().item_spacing.x + AROUND_KEYS;
             let place_room = place_slot.map_or(0.0, |slot| slot + gap);
             let keys_beside = |place_room: f32| {
-                let lit_only = room - filter_room - place_room;
+                let lit_only = room - place_room;
                 let room = mark_keys::Room {
                     named: lit_only - notes.room(),
                     short: lit_only - notes.least(),
@@ -237,8 +235,7 @@ impl App {
                 };
                 MarkKeys::new(ui, targets, &room)
             };
-            // The place comes before the keys' names and before the keys that aren't lit. The filter's
-            // name gives way to the place, and to the narrowest of the keys (D-179).
+            // The place comes before the keys' names and before the keys that aren't lit (D-179).
             let mut keys = keys_beside(place_room);
             let has_place = keys.width + place_room <= room;
             if !has_place {
@@ -252,26 +249,15 @@ impl App {
             let is_on = row.is_some() && !self.is_editing();
             clicked = mark_keys::show(ui, &keys, lit, is_on);
             ui.add_space(AROUND_KEYS);
-            // Whether a part is shown, for the dot after it.
-            let mut shown = !counts.is_empty();
-            if shown {
+            if !counts.is_empty() {
                 ui.label(count_status(ui, &counts));
             }
             let count = self.selection.len();
             if count > 0 {
-                if shown {
+                if !counts.is_empty() {
                     ui.weak("·");
                 }
                 ui.label(count_status(ui, &[(count, SELECTED_WORD)]));
-                shown = true;
-            }
-            if self.show.picked().is_some() && shown {
-                ui.weak("·");
-            }
-            // It gives way in a narrow window, where the top bar still has it. The export doesn't.
-            let room = ui.available_width() - CUT_MIN - ui.spacing().item_spacing.x - export_room;
-            if let Some(filter) = self.filter_name(ui, room) {
-                ui.label(filter);
             }
             if let Some(text) = progress {
                 ui.spinner();
@@ -585,9 +571,9 @@ fn show_place(ui: &mut egui::Ui, place: Option<&str>, slot: f32, font: egui::Fon
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
 }
 
-/// The room the status bar has for the mark keys, the photo's place and the filter's name. It's what the
-/// mark counts leave at their widest for this many `photos`, less the room that the other `parts` shown
-/// take. So the keys stay as they are while stepping and marking.
+/// The room the status bar has for the mark keys and the photo's place. It's what the mark counts
+/// leave at their widest for this many `photos`, less the room that the other `parts` shown take. So
+/// the keys stay as they are while stepping and marking.
 fn room_beside_counts(ui: &egui::Ui, photos: usize, parts: f32) -> f32 {
     let counts = job_width(ui, count_status(ui, &list::counts(photos, photos)));
     let gaps = 2.0 * ui.spacing().item_spacing.x + AROUND_KEYS;

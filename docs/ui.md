@@ -92,7 +92,7 @@ The Show section sits under the folder tree. It filters the strip or grid by mar
 
 **Apply marks** and **Clear all** sit under the list (D-112). The Apply button counts the marks it will act on, such as "Apply 10 marks", and opens the plan. In a panel too narrow for that, it reads "Apply 10". Both buttons are off only when no photo shown and no photo in another folder has a mark. Until Cerno has read the marks in the other folders, the buttons stay on.
 
-- The top bar and the status bar name the filter while it's on.
+- The top bar names the filter while it's on.
 - The filter stays on when you pick another folder (D-127).
 - Picking a filter keeps the current photo when the filter shows it. Otherwise the first photo shown becomes the current one.
 - While the filter shows no photo, Cerno keeps the photo that was current before. When photos come into view again, that photo becomes current if it's shown. Otherwise the first photo shown becomes the current one.
