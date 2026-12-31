@@ -34,7 +34,7 @@ pub struct Plan {
 pub struct Group {
     /// The folder they're in now.
     pub folder: PathBuf,
-    place: Place,
+    pub place: Place,
     pub action: Action,
     /// Whether it's in another folder than the one in view.
     pub is_other: bool,
@@ -71,10 +71,11 @@ pub enum Included {
 
 /// What puts photos in one group, in the order the groups come in.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum Place {
+pub enum Place {
     Trash,
     /// By the target's key.
     Target(usize),
+    /// A folder that no target has, as a full path, so that two ways to write one count as one.
     Folder(PathBuf),
 }
 
