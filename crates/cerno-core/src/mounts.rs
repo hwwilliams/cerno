@@ -76,7 +76,7 @@ fn places(text: &[u8], field: usize) -> impl Iterator<Item = PathBuf> {
 /// A path as those files write it: a space, a tab, a line break and a backslash are three octal digits
 /// after a backslash.
 #[cfg(target_os = "linux")]
-fn unescaped(field: &[u8]) -> PathBuf {
+pub(crate) fn unescaped(field: &[u8]) -> PathBuf {
     use std::os::unix::ffi::OsStringExt;
     let mut path = Vec::with_capacity(field.len());
     let mut rest = field;
