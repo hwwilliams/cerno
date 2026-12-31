@@ -990,20 +990,19 @@ pub(crate) mod tests {
         let before = write_mark_keeping(&photo(tmp.path(), "a"), None).unwrap();
         assert_eq!(fs::read_to_string(&real).unwrap(), xmp::NEW_SIDECAR);
         put_back(&photo(tmp.path(), "a"), &before).unwrap();
-        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert!(link.is_symlink());
         assert_eq!(fs::read(&real).unwrap(), was);
     }
 
     #[cfg(unix)]
     #[test]
     fn a_sidecar_made_read_only_since_isnt_put_back() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = folder(&[]);
         let a = marked_and_turned(tmp.path());
         let path = tmp.path().join("a.xmp");
         let before = write_mark_keeping(&a, None).unwrap();
         let cleared = fs::read(&path).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        set_mode(&path, 0o444);
         let err = put_back(&a, &before).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(fs::read(&path).unwrap(), cleared);
@@ -1391,14 +1390,13 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_failed_write_leaves_the_old_sidecar() {
-        use std::os::unix::fs::PermissionsExt;
         let original = OTHER_APP.replace("RATING", "2");
         let tmp = folder(&[("a.jpg", ""), ("a.xmp", &original)]);
         let a = photo(tmp.path(), "a");
         // A folder Cerno can't write to stops the temp file. Root can write anyway.
-        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        set_mode(tmp.path(), 0o555);
         let result = write_mark(&a, Some(&Mark::Delete));
-        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        set_mode(tmp.path(), 0o755);
         if is_root() {
             return;
         }
@@ -1444,12 +1442,11 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_sidecar_made_read_only_since_it_was_read_is_left_alone() {
-        use std::os::unix::fs::PermissionsExt;
         let original = OTHER_APP.replace("RATING", "2");
         let tmp = folder(&[("a.jpg", ""), ("a.xmp", &original)]);
         let path = tmp.path().join("a.xmp");
         let old = read(&path).unwrap().unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        set_mode(&path, 0o444);
         assert!(!replace(&photo(tmp.path(), "a"), &own(&path), Some(&old), b"new").unwrap());
         assert!(!remove(&path, &old).unwrap());
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
@@ -1521,11 +1518,10 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_read_only_sidecar_is_left_alone() {
-        use std::os::unix::fs::PermissionsExt;
         let original = OTHER_APP.replace("RATING", "2");
         let tmp = folder(&[("a.jpg", ""), ("a.xmp", &original)]);
         let path = tmp.path().join("a.xmp");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        set_mode(&path, 0o444);
         let err = write_mark(&photo(tmp.path(), "a"), Some(&Mark::Delete)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
@@ -1543,12 +1539,7 @@ pub(crate) mod tests {
         symlink(&real, &link).unwrap();
 
         write_mark(&photo(tmp.path(), "a"), Some(&moved("./picks"))).unwrap();
-        assert!(
-            fs::symlink_metadata(&link)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        assert!(link.is_symlink());
         assert_eq!(
             read_mark(&photo(elsewhere.path(), "b")).unwrap(),
             Some(moved("./picks"))
@@ -1556,12 +1547,7 @@ pub(crate) mod tests {
 
         // Cerno made the file, but clearing it through the link empties it instead.
         write_mark(&photo(tmp.path(), "a"), None).unwrap();
-        assert!(
-            fs::symlink_metadata(&link)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        assert!(link.is_symlink());
         assert_eq!(fs::read_to_string(&real).unwrap(), xmp::NEW_SIDECAR);
         assert_eq!(names(tmp.path()), ["a.jpg", "a.xmp"]);
     }
