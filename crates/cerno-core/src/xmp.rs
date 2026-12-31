@@ -1837,6 +1837,8 @@ mod tests {
         for (from, to) in [
             (r#"cerno:BorderWidth="0.04""#, r#"cerno:BorderWidth="wide""#),
             ("\n   cerno:BorderShape=\"even\"", ""),
+            // An empty text is a border without words, but a missing one is damage.
+            ("\n   cerno:BorderText=\"camera exposure recipe film\"", ""),
         ] {
             let damaged = original.replace(from, to);
             assert_ne!(damaged, original);
