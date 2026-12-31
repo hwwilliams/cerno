@@ -83,16 +83,6 @@ fn let_pass(harness: &mut Harness<'_, App>, seconds: f32) {
 }
 
 #[test]
-fn the_title_counts_every_photo_and_subfolder() {
-    let tmp = shoot(&[("a.jpg", 3), ("x/b.jpg", 2), ("x/y/c.raf", 1)]);
-    let harness = open(tmp.path());
-    harness.get_by_label_contains("3 photos, including 2 subfolders");
-    // The tree shows each folder's count, subfolders included.
-    harness.get_by_label("x");
-    harness.get_by_label("2");
-}
-
-#[test]
 fn the_export_folder_shows_its_copies_and_the_folders_above_leave_them_out() {
     let tmp = shoot(&[
         ("a.jpg", 1),
@@ -403,9 +393,12 @@ fn buttons_that_dont_fit_in_the_top_bar_scroll_into_view() {
 }
 
 #[test]
-fn the_list_sorts_across_folders_by_time() {
+fn the_list_counts_and_sorts_photos_across_folders_until_a_click_narrows_it_to_one() {
     let tmp = shoot(&[("a.jpg", 3), ("x/b.jpg", 2), ("x/y/c.raf", 1)]);
-    let harness = open(tmp.path());
+    let mut harness = open(tmp.path());
+    harness.get_by_label_contains("3 photos, including 2 subfolders");
+    // The tree shows each folder's count, subfolders included.
+    harness.get_by_label("2");
     let rows: Vec<String> = harness
         .get_all_by_label_contains("  ·  ")
         .map(|n| n.accesskit_node().label().unwrap_or_default())
@@ -418,12 +411,6 @@ fn the_list_sorts_across_folders_by_time() {
             "a  ·  JPG only"
         ]
     );
-}
-
-#[test]
-fn clicking_a_subfolder_narrows_the_list() {
-    let tmp = shoot(&[("a.jpg", 3), ("x/b.jpg", 2), ("x/y/c.raf", 1)]);
-    let mut harness = open(tmp.path());
     harness.get_by_label("x").click();
     harness.run();
     assert!(harness.query_by_label_contains("a  ·  JPG only").is_none());
@@ -806,52 +793,31 @@ fn a_key_that_stays_put_scrolls_back_to_the_current_photo() {
 }
 
 #[test]
-fn a_picked_folder_opens_at_the_start_of_its_strip() {
+fn a_picked_folder_opens_at_the_start_of_its_strip_each_time() {
+    let files: Vec<_> = (0..200)
+        .map(|i| {
+            (
+                format!("{}/p{i:03}.jpg", if i < 100 { "x" } else { "z" }),
+                i,
+            )
+        })
+        .collect();
     let tmp = shoot(
-        &(0..200)
-            .map(|i| (if i < 100 { "x" } else { "z" }, i))
-            .collect::<Vec<_>>()
-            .iter()
-            .enumerate()
-            .map(|(i, (d, m))| (format!("{d}/p{i:03}.jpg"), *m))
-            .collect::<Vec<_>>()
+        &files
             .iter()
             .map(|(f, m)| (f.as_str(), *m))
             .collect::<Vec<_>>(),
     );
     let mut harness = open(tmp.path());
-    scroll_to_the_end(&mut harness, "p000  ·");
-    assert!(harness.query_by_label_contains("p000  ·").is_none());
-    harness.get_by_label("z").click();
-    harness.run();
-    harness.get_by_label_contains("p100  ·");
-}
-
-#[test]
-fn a_folder_picked_again_opens_at_the_start() {
-    let tmp = shoot(
-        &(0..200)
-            .map(|i| {
-                (
-                    format!("{}/p{i:03}.jpg", if i < 100 { "x" } else { "z" }),
-                    i,
-                )
-            })
-            .collect::<Vec<_>>()
-            .iter()
-            .map(|(f, m)| (f.as_str(), *m))
-            .collect::<Vec<_>>(),
-    );
-    let mut harness = open(tmp.path());
-    harness.get_by_label("x").click();
-    harness.run();
-    scroll_to_the_end(&mut harness, "p000  ·");
-    assert!(harness.query_by_label_contains("p000  ·").is_none());
-    harness.get_by_label("z").click();
-    harness.run();
-    harness.get_by_label("x").click();
-    harness.run();
-    harness.get_by_label_contains("p000  ·");
+    let mut first = "p000  ·";
+    for (folder, next) in [("z", "p100  ·"), ("x", "p000  ·"), ("z", "p100  ·")] {
+        scroll_to_the_end(&mut harness, first);
+        assert!(harness.query_by_label_contains(first).is_none());
+        harness.get_by_label(folder).click();
+        harness.run();
+        harness.get_by_label_contains(next);
+        first = next;
+    }
 }
 
 #[cfg(unix)]
@@ -1177,44 +1143,33 @@ fn marks_show_on_the_cells_and_in_the_status_bar() {
 }
 
 #[test]
-fn a_mark_and_a_turn_from_another_app_show() {
-    let tmp = tempfile::tempdir().unwrap();
-    let file = tmp.path().join("a.jpg");
-    put(tmp.path(), "a.jpg", &split_jpeg(RED, BLUE));
-    let mut harness = open(tmp.path());
-    press(&mut harness, egui::Key::I);
-    wait_for_label(&mut harness, "a  ·  JPG only");
-    // Another app writes a rating of -1, which is a delete mark (D-16).
-    put(tmp.path(), "a.xmp", rated(-1).as_bytes());
-    wait_for_label(&mut harness, "a  ·  JPG only  ·  marked for delete");
-    put(tmp.path(), "a.xmp", rated(3).as_bytes());
-    wait_for_label(&mut harness, "a  ·  JPG only");
-    let photo = cerno_core::pair([file]).remove(0);
-    cerno_core::turn_photo(&photo, cerno_core::Turn::Right).unwrap();
-    wait_for_both_upright(&mut harness, "a  ·");
-}
-
-#[test]
-fn a_mark_and_a_turn_from_another_app_show_through_a_linked_sidecar() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (shoot, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
-    for folder in [&shoot, &away] {
-        std::fs::create_dir(folder).unwrap();
-        put(folder, "a.jpg", &split_jpeg(RED, BLUE));
+fn a_mark_and_a_turn_from_another_app_show_also_through_a_linked_sidecar() {
+    for linked in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (shoot, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
+        for folder in [&shoot, &away] {
+            fs::create_dir(folder).unwrap();
+            put(folder, "a.jpg", &split_jpeg(RED, BLUE));
+        }
+        let mut changed = &shoot;
+        if linked {
+            // Only the file that the sidecar links to changes, and it's in a folder that isn't open.
+            changed = &away;
+            put(&away, "a.xmp", rated(3).as_bytes());
+            std::os::unix::fs::symlink(away.join("a.xmp"), shoot.join("a.xmp")).unwrap();
+        }
+        let mut harness = open(&shoot);
+        press(&mut harness, egui::Key::I);
+        wait_for_label(&mut harness, "a  ·  JPG only");
+        // Another app writes a rating of -1, which is a delete mark (D-16).
+        put(changed, "a.xmp", rated(-1).as_bytes());
+        wait_for_label(&mut harness, "a  ·  JPG only  ·  marked for delete");
+        put(changed, "a.xmp", rated(3).as_bytes());
+        wait_for_label(&mut harness, "a  ·  JPG only");
+        let photo = cerno_core::pair([changed.join("a.jpg")]).remove(0);
+        cerno_core::turn_photo(&photo, cerno_core::Turn::Right).unwrap();
+        wait_for_both_upright(&mut harness, "a  ·");
     }
-    put(&away, "a.xmp", rated(3).as_bytes());
-    std::os::unix::fs::symlink(away.join("a.xmp"), shoot.join("a.xmp")).unwrap();
-    let mut harness = open(&shoot);
-    press(&mut harness, egui::Key::I);
-    wait_for_label(&mut harness, "a  ·  JPG only");
-    // Only the file that the sidecar links to changes, and it's in a folder that isn't open.
-    put(&away, "a.xmp", rated(-1).as_bytes());
-    wait_for_label(&mut harness, "a  ·  JPG only  ·  marked for delete");
-    put(&away, "a.xmp", rated(3).as_bytes());
-    wait_for_label(&mut harness, "a  ·  JPG only");
-    let photo = cerno_core::pair([away.join("a.jpg")]).remove(0);
-    cerno_core::turn_photo(&photo, cerno_core::Turn::Right).unwrap();
-    wait_for_both_upright(&mut harness, "a  ·");
 }
 
 /// A sidecar as another app writes it, with this rating.
@@ -1273,56 +1228,38 @@ fn a_photo_that_takes_the_name_of_one_that_went_out_of_view_is_filtered_by_its_o
 }
 
 #[test]
-fn undo_finds_a_photo_that_got_its_jpeg_since_it_was_marked() {
-    let tmp = shoot(&[("sub/a.raf", 1), ("sub/b.jpg", 2)]);
-    let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
-    press(&mut harness, egui::Key::X);
-    wait_for_mark(
-        &tmp.path().join("sub/a.raf"),
-        Some(cerno_core::Mark::Delete),
-    );
-    put(&tmp.path().join("sub"), "a.jpg", b"");
-    wait_for_label(&mut harness, "a  ·  RAF+JPG  ·  sub  ·  marked for delete");
-    // The mark is gone at once, so a key pressed in the same moment marks the photo again.
-    let undo = (egui::Key::Z, egui::Modifiers::COMMAND);
-    press_in_one_frame(&mut harness, &[undo, X]);
-    harness.run();
-    let photo = tmp.path().join("sub/a.jpg");
-    harness.get_by_label("a  ·  RAF+JPG  ·  sub  ·  marked for delete");
-    press_undo(&mut harness);
-    harness.get_by_label("Mark undone.");
-    // The top folder is still the one in view.
-    assert_eq!(pictured(&harness), "a");
-    harness.get_by_label("in sub");
-    harness.get_by_label("a  ·  RAF+JPG  ·  sub");
-    drop(harness);
-    wait_for_mark(&photo, None);
-}
-
-#[test]
-fn undo_finds_a_photo_whose_jpeg_was_replaced_by_one_with_another_extension() {
-    let tmp = shoot(&[("sub/a.raf", 1), ("sub/a.jpg", 1), ("sub/b.jpg", 2)]);
-    let sub = tmp.path().join("sub");
-    let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
-    press(&mut harness, egui::Key::X);
-    wait_for_mark(&sub.join("a.jpg"), Some(cerno_core::Mark::Delete));
-    fs::rename(sub.join("a.jpg"), sub.join("a.jpeg")).unwrap();
-    waits::until(&mut harness, "a.jpeg", |harness| {
-        harness.state().rows()[0].key == sub.join("a.jpeg")
-    });
-    wait_for_label(&mut harness, "a  ·  RAF+JPG  ·  sub  ·  marked for delete");
-    // The mark is gone at once, so a key pressed in the same moment marks the photo again.
-    let undo = (egui::Key::Z, egui::Modifiers::COMMAND);
-    press_in_one_frame(&mut harness, &[undo, X]);
-    harness.run();
-    harness.get_by_label("a  ·  RAF+JPG  ·  sub  ·  marked for delete");
-    press_undo(&mut harness);
-    harness.get_by_label("a  ·  RAF+JPG  ·  sub");
-    // The top folder is still the one in view.
-    assert_eq!(pictured(&harness), "a");
-    harness.get_by_label("in sub");
-    drop(harness);
-    wait_for_mark(&sub.join("a.jpeg"), None);
+fn undo_finds_a_photo_that_got_a_jpeg_or_one_with_another_extension_since_it_was_marked() {
+    for (files, jpeg) in [
+        (&["sub/a.raf", "sub/b.jpg"][..], "a.jpg"),
+        (&["sub/a.raf", "sub/a.jpg", "sub/b.jpg"], "a.jpeg"),
+    ] {
+        let tmp = shoot(&files.iter().map(|file| (*file, 1)).collect::<Vec<_>>());
+        let sub = tmp.path().join("sub");
+        let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
+        press(&mut harness, egui::Key::X);
+        wait_for_mark(&sub.join("a.raf"), Some(cerno_core::Mark::Delete));
+        match sub.join("a.jpg") {
+            old if old.exists() => fs::rename(old, sub.join(jpeg)).unwrap(),
+            _ => put(&sub, jpeg, b""),
+        }
+        waits::until(&mut harness, jpeg, |harness| {
+            (harness.state().rows().iter()).any(|row| row.key == sub.join(jpeg))
+        });
+        wait_for_label(&mut harness, "a  ·  RAF+JPG  ·  sub  ·  marked for delete");
+        // The mark is gone at once, so a key pressed in the same moment marks the photo again.
+        let undo = (egui::Key::Z, egui::Modifiers::COMMAND);
+        press_in_one_frame(&mut harness, &[undo, X]);
+        harness.run();
+        harness.get_by_label("a  ·  RAF+JPG  ·  sub  ·  marked for delete");
+        press_undo(&mut harness);
+        harness.get_by_label("Mark undone.");
+        harness.get_by_label("a  ·  RAF+JPG  ·  sub");
+        // The top folder is still the one in view.
+        assert_eq!(pictured(&harness), "a");
+        harness.get_by_label("in sub");
+        drop(harness);
+        wait_for_mark(&sub.join(jpeg), None);
+    }
 }
 
 /// On a Mac, both sidecars would be the same file.
