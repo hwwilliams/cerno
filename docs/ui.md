@@ -355,7 +355,7 @@ B opens border mode (D-56). The picture shows the photo as it will be exported: 
 The border bar takes the place of the strip, or of the grid, while border mode is on (D-113). It holds (D-57):
 - **Colour:** White, Black or Other colour. Other colour opens a colour picker in the bar, with a slider each for the hue, the saturation and the brightness. It also has a field for the colour's code, such as `#204060`. White, greys and black have no hue, so moving the hue slider on one of them also gives it a colour. The text turns dark on a light border and light on a dark one.
 - **Width:** a slider from 0% to 12% of the photo's long side. The default is 4%.
-- **Shape:** Even adds no padding, so every side has the same width. Only the Side layout makes the side with the text wider. 1:1, 4:5 and 3:4 pad the border out to that shape, for posting to Instagram.
+- **Shape:** Even adds no padding, so every side has the same width until the text needs a wider bottom. 1:1, 4:5 and 3:4 pad the border out to that shape, for posting to Instagram.
 - **Text:** any of camera, exposure, recipe name, film simulation, recipe settings, date and file name.
   - The recipe name shows only when the photo matches a recipe saved in Settings (D-58). The recipe settings are dynamic range, highlight, shadow, colour, sharpness, clarity, noise reduction, grain, colour chrome, FX blue and white balance. When D-Range Priority is on, it shows in place of dynamic range. The toning of a black and white photo is left out (D-59).
   - The date is the day the photo was taken, such as `2026-12-20`. The file name has no extension. The shutter speed has the unit chosen in Settings (D-186).
@@ -363,7 +363,7 @@ The border bar takes the place of the strip, or of the grid, while border mode i
   - Pieces on one line have a dot between them, including the focal length, aperture, shutter and ISO. The camera name never has dots.
   - Two text sizes (D-64). The camera name and exposure are full size. Everything else is smaller and lighter.
   - There are no brand logos (D-65). The camera name is plain text.
-  - Pieces that don't fit on one line wrap onto the next, and the bottom border grows to hold every line, like a Polaroid. Bottom bar and Side are the exceptions. The text size is a fixed share of the photo's long side, so it looks the same at every export size. Two columns and Bottom bar shrink it on a photo too narrow for their sides to fit. Tiers and Recipe card shrink it only on a very narrow photo.
+  - Pieces that don't fit on one line wrap onto the next, and the bottom border grows to hold every line, like a Polaroid. Bottom bar is the exception. The text size is a fixed share of the photo's long side, so it looks the same at every export size. Two columns and Bottom bar shrink it on a photo too narrow for their sides to fit. Tiers and Recipe card shrink it only on a very narrow photo.
   - A name too long for a line breaks between words, or inside a word that is too long itself. The date and the file name take a line each when they don't fit on one. Bottom bar shrinks its text instead. So no name is cut off by the border's edge.
 - **Layout** (D-59, D-63): how the text is arranged. Tiers is the default.
   - **Tiers:** each group starts its own centred line, in this order: camera, exposure, recipe name and film, then recipe settings. The date sits in the bottom-left corner and the file name in the bottom-right, small and light.
@@ -442,7 +442,7 @@ The dialog keeps its size while it's open, and its buttons stay in place, whatev
 
 ### Clear marks (dialog)
 
-The Clear all button in the Show section removes every mark from the photos in view, after a confirmation (D-30). Crops stay. Ctrl/Cmd+Z brings the cleared marks back (D-132).
+The Clear all button in the Show section removes every mark from the photos in view, after a confirmation (D-30). Crops stay, and so do ratings from other apps. Ctrl/Cmd+Z brings the cleared marks back (D-132).
 
 - The dialog says how many marks it clears. A checkbox adds the marks in other folders, with their count.
 - When the filter is on, it clears only the photos shown, and says so with the filter's name (D-38). The photos it clears stay in view until the filter or the folder changes.

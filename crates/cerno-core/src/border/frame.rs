@@ -222,7 +222,7 @@ pub(crate) mod tests {
         Border::new([255; 3], width, shape, layout, BorderText::default()).unwrap()
     }
 
-    /// The photos that the design was measured with: a landscape, a portrait, and a crop.
+    /// The photos that the layouts were measured with: a landscape, a portrait, and a crop.
     const LANDSCAPE: (u32, u32) = (6000, 4000);
     const PORTRAIT: (u32, u32) = (4000, 6000);
     const CROP: (u32, u32) = (3750, 4000);
@@ -241,8 +241,8 @@ pub(crate) mod tests {
     #[test]
     fn each_layout_is_as_designed() {
         use BorderLayout::*;
-        // Measured in the design, drawn by Chrome. Its text is up to 3% wider or narrower, so a place that
-        // depends on the text's width is less exact.
+        // Measured in the clickable mockup that #554 deleted, drawn by Chrome. Its text is up to 3% wider or
+        // narrower, so a place that depends on the text's width is less exact.
         for (layout, photo, size, places) in [
             (
                 Tiers,
