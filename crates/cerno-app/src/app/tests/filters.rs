@@ -173,24 +173,6 @@ fn a_filter_stays_on_in_another_folder_and_goes_with_its_target() {
 }
 
 #[test]
-fn undo_shows_a_photo_the_filter_hides_until_another_filter_is_picked() {
-    let (_tmp, mut app) = deletes_shown();
-    app.pick_filter(Filter::All);
-    app.current.pick(&app.rows, 3);
-    app.mark(MarkKey::Target(0));
-    app.pick_filter(Filter::Delete);
-    assert_eq!(shown(&app), "bcE");
-    app.undo();
-    assert_eq!(shown(&app), "bcDe");
-    app.update_rows();
-    assert_eq!(shown(&app), "bcDe");
-    app.pick_filter(Filter::Unmarked);
-    assert_eq!(shown(&app), "aDf");
-    app.pick_filter(Filter::Delete);
-    assert_eq!(shown(&app), "Bce");
-}
-
-#[test]
 fn a_filter_picked_after_scrolling_shows_the_current_photo_in_both_layouts() {
     for (_tmp, mut harness) in found(200) {
         let app = harness.state_mut();

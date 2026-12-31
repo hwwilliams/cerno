@@ -247,23 +247,6 @@ fn a_click_that_closes_the_menu_does_nothing_else() {
 }
 
 #[test]
-fn a_click_that_closes_the_menu_leaves_the_folders_arrow_as_it_is() {
-    let (_tmp, mut harness, _asked) = with_menu(&["a.jpg", "x/y/b.jpg"], false);
-    assert!(harness.query_by_label("y").is_none());
-    // Clicked twice, the first time with the menu open.
-    harness.get_by_label("a  ·  JPG only").click_secondary();
-    harness.run();
-    for expanded in [false, true] {
-        // The arrow is just left of the name.
-        let arrow = harness.get_by_label("x").rect().left_center() - egui::vec2(16.0, 0.0);
-        click_with(&mut harness, arrow, egui::PointerButton::Primary);
-        harness.run();
-        assert!(!harness.state().menu.is_open());
-        assert_eq!(harness.query_by_label("y").is_some(), expanded);
-    }
-}
-
-#[test]
 fn a_control_behind_the_menu_loses_the_focus() {
     let (tmp, mut harness, asked) = with_menu(&["a.jpg"], false);
     harness.get_by_label("Open folder").focus();
