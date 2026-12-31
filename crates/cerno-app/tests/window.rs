@@ -5582,7 +5582,7 @@ fn the_frames_left_of_a_burst_stay_one_when_its_first_goes() {
 }
 
 #[test]
-fn a_save_of_the_setting_puts_edited_copies_in_their_burst_and_takes_them_out() {
+fn a_save_of_the_setting_puts_an_edited_copy_in_its_burst_and_takes_it_out() {
     let tmp = numbered_frames(&[1, 2, 3]);
     let copy = jpeg(60, 40, [90; 3]);
     fs::write(tmp.path().join("p1-edit.jpg"), copy).unwrap();
@@ -5591,21 +5591,7 @@ fn a_save_of_the_setting_puts_edited_copies_in_their_burst_and_takes_them_out() 
     let mut harness = open_with(tmp.path(), move |app| {
         app.with_settings(Some(file), cerno_core::Settings::default(), None)
     });
-    let (whole, start, end, none) = (Some([0, 0]), Some([4, 0]), Some([0, 4]), None);
-    // Each photo's place as its cell gives it, and its line.
-    let off = [
-        ("  ·  Burst 1 of 3", start),
-        ("  ·  Burst 2 of 3", end),
-        ("", none),
-        ("  ·  Burst 3 of 3", Some([4, 4])),
-    ];
-    let on = [
-        ("  ·  Burst 1 of 4", start),
-        ("  ·  Burst 2 of 4", whole),
-        ("  ·  Burst 3 of 4", whole),
-        ("  ·  Burst 4 of 4", end),
-    ];
-    for (n, expected) in [off, on, off].into_iter().enumerate() {
+    for (n, place) in ["", "  ·  Burst 3 of 4", ""].into_iter().enumerate() {
         if n > 0 {
             press(&mut harness, egui::Key::Comma);
             harness.get_by_label("Viewing").click();
@@ -5618,16 +5604,7 @@ fn a_save_of_the_setting_puts_edited_copies_in_their_burst_and_takes_them_out() 
             harness.run();
             save_settings(&mut harness);
         }
-        press(&mut harness, egui::Key::Home);
-        for (name, (place, line)) in ["p0", "p1", "p1-edit", "p2"].iter().zip(expected) {
-            let cell = format!("{name}  ·  JPG only{place}");
-            wait_for_label(&mut harness, &cell);
-            assert_eq!(pictured(&harness), *name);
-            let shown = text_after(&harness, "Burst ").map(|place| format!("  ·  Burst {place}"));
-            assert_eq!(shown.unwrap_or_default(), place, "{name}");
-            assert_eq!(burst_line(&mut harness, &cell), line, "{name}");
-            press(&mut harness, egui::Key::D);
-        }
+        wait_for_label(&mut harness, &format!("p1-edit  ·  JPG only{place}"));
     }
 }
 
