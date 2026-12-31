@@ -265,6 +265,14 @@ fn select(file: &Path) -> zbus::Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn finder_shows_the_file_instead_of_opening_it() {
+        let command = finder(Path::new("/shoots/a.jpg"));
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["-R", "/shoots/a.jpg"]);
+    }
+
     #[test]
     fn a_failure_wakes_the_window() {
         let ctx = egui::Context::default();
