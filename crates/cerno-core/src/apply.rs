@@ -1901,11 +1901,6 @@ mod tests {
         let disk = crate::file::tests::folder_on_another_disk();
         let to = disk.path().join("picks").to_str().unwrap().to_owned();
         let (tmp, a) = marked(&to);
-        let dev = |path: &Path| fs::metadata(path).unwrap().dev();
-        if dev(tmp.path()) == dev(disk.path()) {
-            println!("skipped: the temp folder is on that disk too");
-            return;
-        }
         // A rename alone can't do it, and says so in a way the move goes by.
         let before = all(tmp.path());
         let error = going(&a, disk.path(), |going| going.rename()).unwrap_err();
