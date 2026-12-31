@@ -211,6 +211,7 @@ mod tests {
     use eframe::Storage;
 
     use super::*;
+    use crate::app::tests::Memory;
 
     /// A release of `version`, with no files.
     fn release(version: &str) -> Newer {
@@ -315,7 +316,7 @@ mod tests {
         let (checker, asked) = checker(newer);
         let mut first = updates(checker.clone());
         settle(&mut first, &egui::Context::default(), true);
-        let mut storage = MemoryStorage::default();
+        let mut storage = Memory::default();
         first.save(&mut storage);
 
         let mut next = Updates {
@@ -339,7 +340,7 @@ mod tests {
     #[test]
     fn a_clock_set_back_checks_again() {
         let (checker, asked) = checker(up_to_date);
-        let mut storage = MemoryStorage::default();
+        let mut storage = Memory::default();
         storage.set_string(CHECKED_AT, (NOW + 60).to_string());
         let mut updates = updates(checker);
         updates.load(&storage);
@@ -422,7 +423,7 @@ mod tests {
 
     #[test]
     fn a_kept_release_that_isnt_newer_any_more_is_dropped() {
-        let mut storage = MemoryStorage::default();
+        let mut storage = Memory::default();
         let old = release(&Version::current().to_string());
         storage.set_string(FOUND, old.to_json());
         let mut updates = Updates::default();
@@ -451,22 +452,5 @@ mod tests {
         updates.check_now(&ctx);
         settle(&mut updates, &ctx, false);
         assert!(matches!(updates.line(), Some(Line::Failed(_))));
-    }
-
-    /// eframe's storage, in memory.
-    #[derive(Default)]
-    struct MemoryStorage(std::collections::HashMap<String, String>);
-
-    impl eframe::Storage for MemoryStorage {
-        fn get_string(&self, key: &str) -> Option<String> {
-            self.0.get(key).cloned()
-        }
-        fn set_string(&mut self, key: &str, value: String) {
-            self.0.insert(key.into(), value);
-        }
-        fn remove_string(&mut self, key: &str) {
-            self.0.remove(key);
-        }
-        fn flush(&mut self) {}
     }
 }
