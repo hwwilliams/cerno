@@ -1,7 +1,5 @@
 //! A release newer than this Cerno, with what changed in each version up to it (#184).
 
-use serde_json::{Value, json};
-
 use crate::changes::{self, Changes};
 use crate::{Release, Version};
 
@@ -62,41 +60,6 @@ impl Newer {
         Newer::new(self.release, changes.collect(), whole, current)
     }
 
-    /// Reads what `to_json` wrote, for a Cerno at `current`. None when it can't be read, or when
-    /// the release isn't newer than `current` any more, such as after an update.
-    pub fn from_json(json: &str, current: Version) -> Option<Newer> {
-        let value: Value = serde_json::from_str(json).ok()?;
-        let release = Release::from_value(value.get("release")?).ok()?;
-        if release.version <= current {
-            return None;
-        }
-        let between = value.get("between")?.as_array()?.iter().map(|other| {
-            Some(Changes {
-                version: Version::parse(other.get("version")?.as_str()?)?,
-                text: changes::of_release(other.get("text")?.as_str()?),
-            })
-        });
-        let between = between.collect::<Option<_>>()?;
-        let whole = value.get("whole")?.as_bool()?;
-        Some(Newer::new(release, between, whole, current))
-    }
-
-    /// The release and its changes as text, so they can be kept and read back.
-    pub fn to_json(&self) -> String {
-        let between = self.between.iter().map(|other| {
-            json!({
-                "version": other.version.to_string(),
-                "text": other.text,
-            })
-        });
-        json!({
-            "release": self.release.to_value(),
-            "between": between.collect::<Vec<_>>(),
-            "whole": self.whole,
-        })
-        .to_string()
-    }
-
     /// Each version that this Cerno doesn't have, up to the offered one, with its changes. The
     /// newest comes first.
     pub fn versions(&self) -> impl Iterator<Item = (Version, &str)> {
@@ -155,16 +118,6 @@ mod tests {
     }
 
     #[test]
-    fn it_reads_back_what_it_writes() {
-        for whole in [true, false] {
-            let others = vec![changes("0.3.0"), changes("0.2.0")];
-            let newer = Newer::new(release("0.4.0"), others, whole, v("0.1.0"));
-            let read = Newer::from_json(&newer.to_json(), v("0.1.0"));
-            assert_eq!(read, Some(newer));
-        }
-    }
-
-    #[test]
     fn a_check_that_couldnt_read_the_list_keeps_what_an_earlier_one_read() {
         let others = vec![changes("0.3.0"), changes("0.2.0")];
         let kept = Newer::new(release("0.4.0"), others, true, v("0.1.0"));
@@ -177,25 +130,6 @@ mod tests {
         // A list that was read counts as it is.
         let read = Newer::new(release("0.4.0"), vec![changes("0.3.0")], true, v("0.1.0"));
         assert_eq!(keep(read.clone()), read);
-    }
-
-    #[test]
-    fn after_an_update_the_versions_it_brought_are_dropped() {
-        let others = vec![changes("0.3.0"), changes("0.2.0")];
-        let json = Newer::new(release("0.4.0"), others, true, v("0.1.0")).to_json();
-        let read = Newer::from_json(&json, v("0.2.0")).unwrap();
-        assert_eq!(versions(&read), ["0.4.0", "0.3.0"]);
-        for current in ["0.4.0", "0.5.0"] {
-            assert_eq!(Newer::from_json(&json, v(current)), None);
-        }
-    }
-
-    #[test]
-    fn text_that_cant_be_read_gives_none() {
-        let lone_release = release("0.4.0").to_value().to_string();
-        for json in ["", "{}", "[]", r#"{"release": {}}"#, &lone_release] {
-            assert_eq!(Newer::from_json(json, v("0.1.0")), None, "{json}");
-        }
     }
 
     #[test]

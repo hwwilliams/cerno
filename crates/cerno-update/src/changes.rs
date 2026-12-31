@@ -1,5 +1,5 @@
 //! What changed in a version, from the Markdown of its release's notes (D-172). The notes come
-//! from the network, so they're cleaned and cut before they're kept or shown.
+//! from the network, so they're cleaned and cut before they're shown.
 
 use crate::Version;
 
@@ -32,7 +32,7 @@ pub(crate) fn of_release(notes: &str) -> String {
     let mut kept = String::new();
     let mut room = MOST_ROWS;
     let lines = notes.lines().map(clean);
-    // Cleaned first, so the text ends at the same heading when it's kept and read again.
+    // Cleaned first, so a heading behind characters that can't be seen still ends the changes.
     for line in lines.take_while(|line| !line.trim_start().starts_with("## ")) {
         let rows = rows(&line);
         if rows > room {
@@ -200,8 +200,6 @@ After the list";
             let changes = of_release(&notes);
             assert!(rows(&changes) <= MOST_ROWS + 1, "{}", rows(&changes));
             assert_eq!(lines(&changes).last(), Some(&text(CUT)));
-            // What's kept reads back the same.
-            assert_eq!(of_release(&changes), changes);
         }
     }
 

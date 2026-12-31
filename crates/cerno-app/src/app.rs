@@ -508,7 +508,7 @@ impl App {
     }
 
     /// Uses `settings`, which came from `file`. Saves go there too. Settings opens on the section
-    /// `storage` last held, and what the last update check found comes from there too.
+    /// `storage` last held.
     pub fn with_settings(
         mut self,
         file: Option<PathBuf>,
@@ -526,7 +526,6 @@ impl App {
             let border = storage.get_string(LAST_BORDER);
             self.last_border = border.and_then(|line| Border::from_line(&line));
             self.kept_border = self.last_border;
-            self.updates.load(storage);
         }
         self
     }
@@ -548,12 +547,6 @@ impl App {
     /// Says that Cerno was updated, for the first start after that (D-174).
     pub fn after_update(mut self) -> App {
         self.updated = Updated::new();
-        self
-    }
-
-    /// Leaves out the check for a newer version at start. Check now still works.
-    pub fn without_check_at_start(mut self) -> App {
-        self.updates.skip_check_at_start();
         self
     }
 
@@ -812,7 +805,6 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(LAST_SECTION, self.settings.section.name().to_owned());
-        self.updates.save(storage);
         self.save_last_folder(storage);
         self.update_last_border(storage);
     }

@@ -1,6 +1,6 @@
 //! A release on GitHub as its API describes it, and the files on it for each system.
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{Error, Version, changes};
@@ -20,7 +20,7 @@ pub struct Release {
 }
 
 /// A file on a release.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Asset {
     pub name: String,
     /// Where the file downloads from.
@@ -83,13 +83,9 @@ impl Release {
     /// The release GitHub describes in `json`, the answer to a request for one release. A draft
     /// or a pre-release is an error, since neither is offered (D-78).
     pub fn from_json(json: &[u8]) -> Result<Release, Error> {
-        let value = serde_json::from_slice(json).map_err(|e| Error::Answer(e.to_string()))?;
-        Release::from_value(&value)
-    }
-
-    pub(crate) fn from_value(value: &Value) -> Result<Release, Error> {
         let bad = |why: String| Error::Answer(why);
-        if !is_published(value) {
+        let value: Value = serde_json::from_slice(json).map_err(|e| bad(e.to_string()))?;
+        if !is_published(&value) {
             return Err(bad("the release isn't a published one".into()));
         }
         let told = Described::deserialize(value).map_err(|e| bad(e.to_string()))?;
@@ -101,19 +97,6 @@ impl Release {
             page: told.html_url,
             changes: changes::of_release(&told.body.unwrap_or_default()),
             files: told.assets,
-        })
-    }
-
-    /// The release as GitHub would describe it, cut down to what `from_value` reads, so it can be
-    /// kept and read back.
-    pub(crate) fn to_value(&self) -> Value {
-        serde_json::json!({
-            "tag_name": format!("v{}", self.version),
-            "html_url": self.page,
-            "draft": false,
-            "prerelease": false,
-            "body": self.changes,
-            "assets": self.files,
         })
     }
 
@@ -190,16 +173,6 @@ pub(crate) mod tests {
                 size: 1234,
             }]
         );
-    }
-
-    #[test]
-    fn a_release_reads_back_what_it_writes() {
-        let names = [
-            "Cerno-0.2.0-x86_64.AppImage",
-            "Cerno-0.2.0-x86_64.AppImage.minisig",
-        ];
-        let release = Release::from_json(release_json("v0.2.0", &names).as_bytes()).unwrap();
-        assert_eq!(Release::from_value(&release.to_value()).unwrap(), release);
     }
 
     #[test]

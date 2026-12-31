@@ -32,21 +32,23 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use cerno_app::app::App;
+use cerno_app::update::Checker;
 use cerno_core::log_file::{Homes, LogFile};
-use cerno_core::{Cache, DEFAULT_LIMIT, Kind, Settings, Size, load_picture, scan_folder};
+use cerno_core::{Cache, DEFAULT_LIMIT, Kind, Size, load_picture, scan_folder};
 use cerno_test_files::sample_folder;
+use cerno_update::{Checked, Release, Version};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use log::LevelFilter;
-use newer_found::{NEWER, newer_found};
 use sample_pairs::sample_pairs;
 
-mod newer_found;
 mod one_device;
 mod sample_pairs;
 
 const FPS: u32 = 60;
+/// The version the update dialog offers. Nothing downloads it.
+const NEWER: &str = "99.0.0";
 /// How many times the numbers are recorded over the run at most: once a minute in an hour. A
 /// round that takes longer leaves fewer.
 const SAMPLES: u32 = 60;
@@ -306,6 +308,17 @@ fn click(label: impl AsRef<str>) -> impl FnOnce(&mut Harness<'_, App>) {
         harness.get_by_label(label.as_ref()).click();
         frame(harness);
     }
+}
+
+/// A check that finds `NEWER`, so the update dialog can open.
+fn newer_found() -> Checker {
+    let release = Release {
+        version: Version::parse(NEWER).unwrap(),
+        page: "https://example.com/release".into(),
+        changes: String::new(),
+        files: Vec::new(),
+    };
+    Arc::new(move || Ok(Checked::Newer(release.clone().into())))
 }
 
 fn every_dialog(harness: &mut Harness<'_, App>) {
@@ -576,10 +589,7 @@ fn an_hour_of_use_leaves_nothing_growing() {
                 "discard texture uploads",
                 Arc::new(|ctx| ctx.tex_manager().write().take_delta().clear()),
             );
-            let storage = newer_found("");
-            App::new(&cc.egui_ctx, None, Some(cache))
-                .with_settings(None, Settings::default(), Some(&storage))
-                .without_check_at_start()
+            App::new(&cc.egui_ctx, None, Some(cache)).with_checker(newer_found())
         });
     harness.input_mut().max_texture_side = Some(MAX_TEXTURE_SIDE);
 

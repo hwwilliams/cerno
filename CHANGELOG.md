@@ -35,6 +35,6 @@ This page lists what changed in each version of Cerno, with the newest version f
 - The window opens at the size it was closed at, and maximized if it was. When that size doesn't fit on the screen, it opens smaller. It also opens in the same place, except on Wayland, where the system places it.
 - Save the film recipe of a Fujifilm photo in Settings, under a name you type. A switch in Settings then shows that name in the shot details of every photo with the same recipe settings. The toning of a black and white photo counts as one of those settings.
 - Photos and marks that another app adds or changes show without opening the folder again. A folder that can't be read shows its photos once it can be read again. So does the open folder when it disappears and comes back, as on a drive you unplug.
-- Cerno looks for a newer version when it starts, at most once a day. It lists what changed since yours, and installs the new version when you ask. A switch in Settings turns the check off. After an update, What's new opens the page on GitHub that lists the changes.
+- Cerno looks for a newer version when it starts. It lists what changed since yours, and installs the new version when you ask. A switch in Settings turns the check off. After an update, What's new opens the page on GitHub that lists the changes.
 - A log and crash reports, which stay on your computer.
 - Packages for Debian, Ubuntu, Fedora, openSUSE and Arch, and an AppImage for any other Linux (all x86_64). A disk image for Macs with Apple Silicon.

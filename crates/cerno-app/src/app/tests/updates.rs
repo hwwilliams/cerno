@@ -34,58 +34,27 @@ fn the_window_checks_for_updates_at_start_only_with_the_switch_on() {
     }
 }
 
-#[test]
-fn the_window_keeps_when_it_last_checked_so_the_next_start_waits_a_day() {
-    use crate::update::CHECKED_AT;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let asked = Arc::new(AtomicUsize::new(0));
-    let count = asked.clone();
-    let checker: Checker = Arc::new(move || {
-        count.fetch_add(1, Ordering::Relaxed);
-        Ok(cerno_update::Checked::UpToDate)
-    });
-    let an_hour_ago = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        - 3600;
-    let mut harness = crate::one_device::builder().build_eframe(move |cc| {
-        let mut storage = Memory::default();
-        storage.set_string(CHECKED_AT, an_hour_ago.to_string());
-        let app = App::new(&cc.egui_ctx, None, None);
-        let app = app.with_settings(None, Settings::default(), Some(&storage));
-        let mut app = app.with_checker(checker);
-        app.updates.start_after = Duration::ZERO;
-        app
-    });
-    for _ in 0..20 {
-        harness.step();
-    }
-    assert_eq!(asked.load(Ordering::Relaxed), 0);
-    let mut saved = Memory::default();
-    eframe::App::save(harness.state_mut(), &mut saved);
-    assert_eq!(saved.get_string(CHECKED_AT), Some(an_hour_ago.to_string()));
-}
-
 /// A window that knows of Cerno 99.0.0 and installs it with `installer`, with the update
 /// dialog open.
 fn offering_an_update(installer: crate::installing::Installer) -> Harness<'static, App> {
-    use crate::update::FOUND;
     let release = cerno_update::Release {
         version: cerno_update::Version::parse("99.0.0").unwrap(),
         page: "https://example.com/v99.0.0".into(),
         changes: String::new(),
         files: Vec::new(),
     };
-    let json = cerno_update::Newer::from(release).to_json();
+    let checker: Checker =
+        Arc::new(move || Ok(cerno_update::Checked::Newer(release.clone().into())));
     let mut harness = crate::one_device::builder().build_eframe(move |cc| {
-        let mut storage = Memory::default();
-        storage.set_string(FOUND, json);
-        let app = App::new(&cc.egui_ctx, None, None);
-        let app = app.with_settings(None, Settings::default(), Some(&storage));
-        app.with_install(Offer::Install(installer), Restart::default())
+        let mut app = App::new(&cc.egui_ctx, None, None)
+            .with_checker(checker)
+            .with_install(Offer::Install(installer), Restart::default());
+        app.updates.start_after = Duration::ZERO;
+        app
     });
-    harness.run_ok();
+    step_until(&mut harness, "the newer version", |h| {
+        h.query_by_label("Update to 99.0.0").is_some()
+    });
     harness.get_by_label("Update to 99.0.0").click();
     harness.run_ok();
     harness
