@@ -11,9 +11,9 @@ const HEIGHT: f32 = 360.0;
 /// The space before an item's text, which its dot sits in.
 const INDENT: f32 = 16.0;
 
-/// A version's changes, under its own heading when it has one.
+/// A version's changes, under its own heading.
 pub struct Part {
-    pub heading: Option<String>,
+    pub heading: String,
     pub lines: Vec<Line>,
 }
 
@@ -73,9 +73,7 @@ impl List {
 
 impl Part {
     fn show(&self, ui: &mut egui::Ui) {
-        if let Some(heading) = &self.heading {
-            ui.heading(heading);
-        }
+        ui.heading(&self.heading);
         for line in &self.lines {
             match line {
                 Line::Heading(text) => {

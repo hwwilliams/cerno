@@ -74,7 +74,7 @@ impl UpdateDialog {
 
     pub fn open(&mut self, newer: Newer) {
         let parts = newer.versions().map(|(version, changes)| Part {
-            heading: Some(version.to_string()),
+            heading: version.to_string(),
             lines: lines(changes),
         });
         self.open = Some(Open {

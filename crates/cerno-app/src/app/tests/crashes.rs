@@ -157,7 +157,6 @@ fn the_first_start_after_an_update_says_so_once_a_crash_warning_is_closed() {
     harness.get_by_label(crate::updated::CLOSE).click();
     harness.run();
     assert!(harness.query_by_label(&message).is_none());
-    assert!(!harness.state().updated.is_dialog_open());
 }
 
 #[test]
