@@ -242,6 +242,7 @@ fn a_folder_from_outside_opens_under_a_running_update_which_restarts_on_it() {
         h.query_by_label(RESTART).is_some()
     });
     assert!(!harness.state().update_dialog.is_open());
+    assert_eq!(restart.take(), None, "not before the click");
     harness.get_by_label(RESTART).click();
     step_until(&mut harness, "the word to close", |h| {
         sent(h, &egui::ViewportCommand::Close)
