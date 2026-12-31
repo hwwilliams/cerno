@@ -84,7 +84,7 @@ impl Preview {
         }
         if self.making.is_none() && !self.shows(wanted) {
             let next = wanted.clone();
-            // Not waited for when border mode ends, since it holds nothing and may look for fonts.
+            // Not waited for when border mode ends, since it holds nothing.
             let task = Task::start_detached(ctx, "border", move || Drawn::new(&next, &next.words));
             self.making = Some((wanted.clone(), task));
         }
