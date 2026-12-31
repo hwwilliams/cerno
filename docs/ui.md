@@ -360,6 +360,7 @@ The border bar takes the place of the strip, or of the grid, while border mode i
   - The recipe name shows only when the photo matches a recipe saved in Settings (D-58). The recipe settings are dynamic range, highlight, shadow, colour, sharpness, clarity, noise reduction, grain, colour chrome, FX blue and white balance. When D-Range Priority is on, it shows in place of dynamic range. The toning of a black and white photo is left out (D-59).
   - The date is the day the photo was taken, such as `2026-12-20`. The file name has no extension. The shutter speed has the unit chosen in Settings (D-186).
   - A detail that the photo doesn't have is left out.
+  - A letter that Instrument Sans lacks, such as a Japanese one, shows as an empty box (D-110).
   - Pieces on one line have a dot between them, including the focal length, aperture, shutter and ISO. The camera name never has dots.
   - Two text sizes (D-64). The camera name and exposure are full size. Everything else is smaller and lighter.
   - There are no brand logos (D-65). The camera name is plain text.
