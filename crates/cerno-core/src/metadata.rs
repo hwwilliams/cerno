@@ -815,6 +815,7 @@ mod tests {
         let artist = "<dc:creator><rdf:Seq><rdf:li>Ana &lt;&quot;AL&quot;&gt; &amp; Lima</rdf:li></rdf:Seq></dc:creator>";
         let copyright = "<dc:rights><rdf:Alt><rdf:li xml:lang=\"x-default\">© 2026 Ana Lima&apos;s</rdf:li></rdf:Alt></dc:rights>";
         assert!(xmp.contains(&[artist, copyright].concat()), "{xmp}");
+        assert_eq!(xmp.matches("<rdf:li").count(), 2, "{xmp}");
         // Each is left out of the XMP when it isn't set.
         let copyright_only = MetadataChoices {
             artist: String::new(),
