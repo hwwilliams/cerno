@@ -206,15 +206,11 @@ impl Picked {
 struct Sidecars {
     /// How many photos have a crop that Cerno applies.
     applied: usize,
-    /// How many have a tilted one, which it doesn't (D-184).
-    tilted: usize,
-    /// How many have a crop that can't be read, which it doesn't apply.
-    unreadable_crop: usize,
+    /// How many have one that it doesn't apply, because it's tilted (D-184) or damaged.
+    whole: usize,
     borders: usize,
-    /// How many have a sidecar that can't be read. An export that asks for crops or borders leaves them out.
+    /// How many have a sidecar that can't be read. An export leaves them out.
     unreadable: usize,
-    /// How many have a sidecar that opens but holds a turn that isn't a number from 1 to 8.
-    unreadable_turn: usize,
     /// Whether some haven't been read yet, so the counts may still go up.
     reading: bool,
 }
@@ -229,12 +225,10 @@ impl Sidecars {
                 Some(Ok(_)) => {
                     match marks.crop(key) {
                         Some(SavedCrop::Straight(_)) => sidecars.applied += 1,
-                        Some(SavedCrop::Tilted) => sidecars.tilted += 1,
-                        Some(SavedCrop::Damaged) => sidecars.unreadable_crop += 1,
+                        Some(SavedCrop::Tilted | SavedCrop::Damaged) => sidecars.whole += 1,
                         None => {}
                     }
                     sidecars.borders += usize::from(marks.border(key).is_some());
-                    sidecars.unreadable_turn += usize::from(marks.has_unreadable_turn(key));
                 }
             }
         }
@@ -243,48 +237,26 @@ impl Sidecars {
 
     /// What the summary says of them, each part after a space.
     fn text(&self, picked: &Picked) -> String {
-        let edits = match (picked.crop, picked.border) {
-            (true, true) => "crops and borders",
-            (true, false) => "crops",
-            (false, true) => "borders",
-            (false, false) => return self.turns_text(),
-        };
         if self.reading {
-            return format!(" Still counting the {edits}.");
+            return " Still checking the sidecars.".to_owned();
         }
         let mut text = String::new();
         if picked.crop {
             if self.applied > 0 {
                 text += &format!(" {} cropped.", self.applied);
             }
-            match self.tilted {
+            match self.whole {
                 0 => {}
-                1 => text += " 1 has a tilted crop, so it's exported whole.",
-                n => text += &format!(" {n} have a tilted crop, so they're exported whole."),
-            }
-            match self.unreadable_crop {
-                0 => {}
-                1 => text += " 1 has a crop that can't be read, so it's exported whole.",
+                1 => text += " 1 has a crop that Cerno can't apply, so it's exported whole.",
                 n => {
-                    text +=
-                        &format!(" {n} have a crop that can't be read, so they're exported whole.");
+                    text += &format!(
+                        " {n} have a crop that Cerno can't apply, so they're exported whole."
+                    );
                 }
             }
         }
         if picked.border && self.borders > 0 {
             text += &format!(" {} with a border.", self.borders);
-        }
-        match self.unreadable_turn {
-            0 => {}
-            1 => {
-                text +=
-                    " 1 has a turn that can't be read, so a saved turn could be missing from it."
-            }
-            n => {
-                text += &format!(
-                    " {n} have a turn that can't be read, so saved turns could be missing from them."
-                )
-            }
         }
         match self.unreadable {
             0 => {}
@@ -295,33 +267,6 @@ impl Sidecars {
             }
         }
         text
-    }
-
-    /// The same, for an export without crops and borders. It turns each photo as its sidecar says, or as the
-    /// camera did when the sidecar or its turn can't be read.
-    fn turns_text(&self) -> String {
-        if self.reading {
-            return " Still checking the sidecars.".to_owned();
-        }
-        match (self.unreadable, self.unreadable_turn) {
-            (0, 0) => String::new(),
-            (1, 0) => {
-                " 1 has a sidecar that can't be read, so a saved turn could be missing from it."
-                    .to_owned()
-            }
-            (n, 0) => format!(
-                " {n} have a sidecar that can't be read, so saved turns could be missing from them."
-            ),
-            (0, 1) => " 1 has a turn that can't be read, so a saved turn could be missing from it."
-                .to_owned(),
-            (0, n) => format!(
-                " {n} have a turn that can't be read, so saved turns could be missing from them."
-            ),
-            (a, b) => format!(
-                " {} have a sidecar or turn that can't be read, so saved turns could be missing from them.",
-                a + b
-            ),
-        }
     }
 }
 
@@ -1427,15 +1372,15 @@ mod tests {
         assert_eq!(summary(&shoot, false, false), "");
         tilt(&shoot, "b.xmp");
         read(&mut shoot);
-        let one = " 1 cropped. 1 has a tilted crop, so it's exported whole.";
+        let one = " 1 cropped. 1 has a crop that Cerno can't apply, so it's exported whole.";
         assert_eq!(summary(&shoot, true, false), one);
         tilt(&shoot, "a.xmp");
         read(&mut shoot);
-        let both = " 2 have a tilted crop, so they're exported whole.";
+        let both = " 2 have a crop that Cerno can't apply, so they're exported whole.";
         assert_eq!(summary(&shoot, true, false), both);
         fs::write(shoot.root.join("a.xmp"), "<not a sidecar").unwrap();
         read(&mut shoot);
-        let tilted = " 1 has a tilted crop, so it's exported whole.";
+        let tilted = " 1 has a crop that Cerno can't apply, so it's exported whole.";
         let unreadable = " 1 has a sidecar that can't be read, so it isn't exported.";
         assert_eq!(
             summary(&shoot, true, true),
@@ -1449,31 +1394,24 @@ mod tests {
             summary(&shoot, false, true),
             format!(" 1 with a border.{unreadable}")
         );
-        let unreadable =
-            " 1 has a sidecar that can't be read, so a saved turn could be missing from it.";
         assert_eq!(summary(&shoot, false, false), unreadable);
         fs::write(shoot.root.join("b.xmp"), "<not a sidecar").unwrap();
         read(&mut shoot);
-        let unreadable =
-            " 2 have a sidecar that can't be read, so saved turns could be missing from them.";
+        let unreadable = " 2 have a sidecar that can't be read, so they aren't exported.";
         assert_eq!(summary(&shoot, false, false), unreadable);
         // Only the last photo's sidecar is still to be read.
         shoot.marks.clear();
         for row in &shoot.rows[..2] {
             shoot.marks.read_now(row);
         }
-        assert_eq!(
-            summary(&shoot, true, true),
-            " Still counting the crops and borders."
-        );
-        assert_eq!(summary(&shoot, true, false), " Still counting the crops.");
-        assert_eq!(summary(&shoot, false, true), " Still counting the borders.");
-        assert_eq!(
-            summary(&shoot, false, false),
-            " Still checking the sidecars."
-        );
+        for (crop, border) in [(true, true), (true, false), (false, true), (false, false)] {
+            assert_eq!(
+                summary(&shoot, crop, border),
+                " Still checking the sidecars."
+            );
+        }
 
-        // A damaged crop and an unreadable turn are counted too.
+        // A damaged crop is counted with the tilted ones, and a damaged turn counts as no turn.
         let bad_crop = concat!(
             r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">"#,
             r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
@@ -1490,23 +1428,12 @@ mod tests {
         );
         fs::write(shoot.root.join("a.xmp"), bad_crop).unwrap();
         fs::write(shoot.root.join("b.xmp"), bad_turn).unwrap();
-        let _ = fs::remove_file(shoot.root.join("c.xmp"));
+        cerno_core::write_crop(&shoot.rows[2].photo, crop).unwrap();
+        tilt(&shoot, "c.xmp");
         read(&mut shoot);
-        assert_eq!(
-            summary(&shoot, true, true),
-            " 1 has a crop that can't be read, so it's exported whole. \
-             1 has a turn that can't be read, so a saved turn could be missing from it."
-        );
-        assert_eq!(
-            summary(&shoot, false, false),
-            " 1 has a turn that can't be read, so a saved turn could be missing from it."
-        );
-        fs::write(shoot.root.join("c.xmp"), "<not a sidecar").unwrap();
-        read(&mut shoot);
-        assert_eq!(
-            summary(&shoot, false, false),
-            " 2 have a sidecar or turn that can't be read, so saved turns could be missing from them."
-        );
+        let both = " 2 have a crop that Cerno can't apply, so they're exported whole.";
+        assert_eq!(summary(&shoot, true, true), both);
+        assert_eq!(summary(&shoot, false, false), "");
     }
 
     #[test]

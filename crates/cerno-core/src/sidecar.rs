@@ -68,10 +68,10 @@ pub(crate) fn turn_of(photo: &Photo) -> Option<u16> {
 }
 
 /// The orientation that `turn_of` gives, and what the sidecar holds, which is read once for both. A
-/// sidecar that can't be read is an error here, since the photo might have a crop or a border.
+/// sidecar that can't be read is an error here, since the photo might have a turn, a crop or a border.
 pub(crate) fn turn_and_fields(photo: &Photo) -> io::Result<(Option<u16>, Fields)> {
     let saved = read_sidecar(photo).map_err(|e| {
-        let why = format!("its crop and border aren't known, since its sidecar can't be read: {e}");
+        let why = format!("its sidecar can't be read: {e}");
         io::Error::new(e.kind(), why)
     })?;
     let turn = (saved.orientation).or_else(|| camera_orientation(photo).ok());
@@ -672,7 +672,6 @@ pub(crate) mod tests {
         Fields {
             mark,
             orientation,
-            unreadable_turn: false,
             crop: crop.map(SavedCrop::Straight),
             border: None,
         }

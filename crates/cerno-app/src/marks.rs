@@ -186,8 +186,6 @@ struct Held {
     writing: Option<u64>,
     /// The orientation in its sidecar, if there is one.
     orientation: Option<u16>,
-    /// Whether its sidecar holds a turn that isn't a number from 1 to 8.
-    unreadable_turn: bool,
     /// The crop in its sidecar, if there is one.
     crop: Option<SavedCrop>,
     /// The number of the last write of its crop, until the worker says what came of it.
@@ -205,7 +203,6 @@ impl Held {
             mark: Ok(None),
             writing: None,
             orientation: None,
-            unreadable_turn: false,
             crop: None,
             cropping: None,
             border: None,
@@ -569,7 +566,6 @@ impl Marks {
                         Ok(orientation) => {
                             if let Some(held) = self.marks.get_mut(key.as_os_str()) {
                                 held.orientation = orientation;
-                                held.unreadable_turn = false;
                             }
                             self.turned.push(key);
                         }
@@ -697,7 +693,6 @@ impl Marks {
             held.crop = read.crop;
         }
         held.border = read.border;
-        held.unreadable_turn = read.unreadable_turn;
         if std::mem::replace(&mut held.orientation, read.orientation) != read.orientation {
             self.turned.push(key);
         }
@@ -1077,13 +1072,6 @@ impl Marks {
         self.marks.get(key.as_os_str())?.orientation
     }
 
-    /// Whether the photo's sidecar holds a turn that isn't a number from 1 to 8.
-    pub fn has_unreadable_turn(&self, key: &Path) -> bool {
-        self.marks
-            .get(key.as_os_str())
-            .is_some_and(|held| held.unreadable_turn)
-    }
-
     /// The crop in the photo's sidecar, by its row's key. None when it has none, when it hasn't been read
     /// yet, and when it can't be.
     pub fn crop(&self, key: &Path) -> Option<SavedCrop> {
@@ -1424,14 +1412,12 @@ fn read(photo: &Photo) -> Held {
 fn held(photo: &Photo, read: io::Result<Fields>) -> Held {
     let fields = read.as_ref().ok();
     let orientation = fields.and_then(|fields| fields.orientation);
-    let unreadable_turn = fields.is_some_and(|fields| fields.unreadable_turn);
     let crop = fields.and_then(|fields| fields.crop);
     let border = fields.and_then(|fields| fields.border);
     Held {
         mark: read.map(|fields| fields.mark).map_err(|_| Unreadable),
         writing: None,
         orientation,
-        unreadable_turn,
         crop,
         cropping: None,
         border,
@@ -1494,7 +1480,6 @@ pub(crate) mod tests {
             mark: Ok(mark),
             writing: None,
             orientation: None,
-            unreadable_turn: false,
             crop: None,
             cropping: None,
             border: None,
