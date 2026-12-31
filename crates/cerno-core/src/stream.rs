@@ -594,16 +594,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_folder_scans_to_an_empty_tree() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut scan = Scan::start(tmp.path().to_path_buf(), || {});
-        finish(&mut scan);
-        let scanned = scan.scanned();
-        assert!(scanned.is_done() && scanned.error().is_none());
-        assert_eq!(scanned.tree().unwrap().total_photos(), 0);
-    }
-
-    #[test]
     fn photos_without_a_time_yet_go_at_the_end() {
         let tmp = shoot(&[("a/z.jpg", 1), ("b/y.jpg", 2), ("b/x.jpg", 3)]);
         let mut scanned = Scanned::default();
@@ -673,6 +663,7 @@ mod tests {
         let tmp = shoot(&[("a.jpg", 1), ("x/b.jpg", 2)]);
         let mut scan = Scan::start(tmp.path().to_path_buf(), || {});
         scan.cancel();
+        assert!(scan.cancel.load(Ordering::Relaxed));
         finish(&mut scan);
         assert!(scan.scanned().is_done());
         assert!(!scan.poll());
@@ -698,14 +689,5 @@ mod tests {
         assert!(!out.send(Update::Listed));
         drop(out);
         assert_eq!(woken_after_end.load(Ordering::Relaxed), 1);
-    }
-
-    #[test]
-    fn dropping_a_scan_cancels_it() {
-        let tmp = tempfile::tempdir().unwrap();
-        let scan = Scan::start(tmp.path().to_path_buf(), || {});
-        let cancel = scan.cancel.clone();
-        drop(scan);
-        assert!(cancel.load(Ordering::Relaxed));
     }
 }

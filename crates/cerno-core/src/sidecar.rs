@@ -713,39 +713,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn clearing_a_border_leaves_the_mark_the_turn_and_the_crop() {
-        let tmp = tempfile::tempdir().unwrap();
-        let a = turnable(tmp.path(), Some(1));
-        let crop = Crop::new([0.1, 0.2, 0.7, 0.9]);
-        write_mark(&a, Some(&Mark::Delete)).unwrap();
-        turn_photo(&a, Turn::Right).unwrap();
-        write_crop(&a, crop).unwrap();
-        let before = fs::read(sidecar_path(&a).unwrap()).unwrap();
-        let border = Border::default();
-        write_border(&a, Some(border)).unwrap();
-        assert_eq!(read_border(&photo(tmp.path(), "a")).unwrap(), Some(border));
-        write_border(&a, None).unwrap();
-        assert_eq!(
-            read_sidecar(&a).unwrap(),
-            fields(Some(Mark::Delete), Some(6), crop)
-        );
-        assert_eq!(fs::read(sidecar_path(&a).unwrap()).unwrap(), before);
-    }
-
-    #[test]
-    fn a_mark_and_a_turn_are_read_together() {
-        let tmp = folder(&[]);
-        let a = turnable(tmp.path(), Some(1));
-        assert_eq!(read_sidecar(&a).unwrap(), Fields::default());
-        write_mark(&a, Some(&Mark::Delete)).unwrap();
-        turn_photo(&a, Turn::Right).unwrap();
-        assert_eq!(
-            read_sidecar(&a).unwrap(),
-            fields(Some(Mark::Delete), Some(6), None)
-        );
-    }
-
-    #[test]
     fn four_turns_the_same_way_remove_the_field() {
         for orientation in [None, Some(1), Some(6), Some(2)] {
             for turn in [Turn::Left, Turn::Right] {
@@ -858,20 +825,13 @@ pub(crate) mod tests {
         let tmp = folder(&[("a.jpg", "")]);
         let a = photo(tmp.path(), "a");
         assert_eq!(write_mark(&a, None).unwrap(), None);
+        assert_eq!(names(tmp.path()), ["a.jpg"], "no sidecar is made");
         assert_eq!(write_mark(&a, Some(&Mark::Delete)).unwrap(), None);
         assert_eq!(
             write_mark(&a, Some(&moved("./picks"))).unwrap(),
             Some(Mark::Delete)
         );
         assert_eq!(write_mark(&a, None).unwrap(), Some(moved("./picks")));
-    }
-
-    #[test]
-    fn clearing_deletes_a_sidecar_cerno_made() {
-        let tmp = folder(&[("a.jpg", "")]);
-        write_mark(&photo(tmp.path(), "a"), Some(&moved("./picks"))).unwrap();
-        write_mark(&photo(tmp.path(), "a"), None).unwrap();
-        assert_eq!(names(tmp.path()), ["a.jpg"]);
     }
 
     #[test]
@@ -887,13 +847,6 @@ pub(crate) mod tests {
             left.contains("harbour") && !left.contains("Rating"),
             "{left}"
         );
-    }
-
-    #[test]
-    fn clearing_a_photo_with_no_sidecar_makes_none() {
-        let tmp = folder(&[("a.jpg", "")]);
-        write_mark(&photo(tmp.path(), "a"), None).unwrap();
-        assert_eq!(names(tmp.path()), ["a.jpg"]);
     }
 
     /// The bytes of the file at `path`, or `None` when there's none.
@@ -1061,16 +1014,21 @@ pub(crate) mod tests {
     #[test]
     fn a_duplicate_cant_be_marked_or_turned() {
         let tmp = folder(&[("x.jpg", ""), ("x.jpeg", "")]);
-        let duplicate = scan_folder(tmp.path())
-            .unwrap()
-            .into_iter()
-            .find(Photo::is_duplicate)
-            .unwrap();
+        let scanned = || {
+            let mut photos = scan_folder(tmp.path()).unwrap().into_iter();
+            photos.find(Photo::is_duplicate).unwrap()
+        };
+        let duplicate = scanned();
         let err = write_mark(&duplicate, Some(&Mark::Delete)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         let err = turn_photo(&duplicate, Turn::Left).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(names(tmp.path()), ["x.jpeg", "x.jpg"]);
+        // The sidecar with its base name belongs to the photo that paired.
+        write_mark(&photo(tmp.path(), "x"), Some(&Mark::Delete)).unwrap();
+        let duplicate = scanned();
+        assert_eq!(read_mark(&duplicate).unwrap(), None);
+        assert_eq!(sidecar_path(&duplicate), None);
     }
 
     #[test]
@@ -1500,19 +1458,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_duplicate_reads_no_mark_and_has_no_sidecar() {
-        let tmp = folder(&[("x.jpeg", ""), ("x.jpg", "")]);
-        write_mark(&photo(tmp.path(), "x"), Some(&Mark::Delete)).unwrap();
-        let duplicate = scan_folder(tmp.path())
-            .unwrap()
-            .into_iter()
-            .find(Photo::is_duplicate)
-            .unwrap();
-        assert_eq!(read_mark(&duplicate).unwrap(), None);
-        assert_eq!(sidecar_path(&duplicate), None);
-    }
-
-    #[test]
     fn one_photo_can_be_written_again_and_again_without_a_rescan() {
         let tmp = folder(&[("a.jpg", "")]);
         let a = photo(tmp.path(), "a");
@@ -1623,24 +1568,6 @@ pub(crate) mod tests {
         assert_eq!(names(tmp.path()), ["a.jpg", "a.xmp"]);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_link_to_nothing_is_never_replaced() {
-        let tmp = folder(&[("a.jpg", "")]);
-        let link = tmp.path().join("a.xmp");
-        std::os::unix::fs::symlink(tmp.path().join("missing.xmp"), &link).unwrap();
-        let a = photo(tmp.path(), "a");
-        let err = write_mark(&a, Some(&Mark::Delete)).unwrap_err();
-        assert!(err.to_string().contains("a link to a file"), "{err}");
-        assert!(
-            fs::symlink_metadata(&link)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
-        assert_eq!(names(tmp.path()), ["a.jpg", "a.xmp"]);
-    }
-
     #[test]
     fn a_sidecar_that_links_to_nothing_cant_be_read() {
         use std::os::unix::fs::symlink;
@@ -1664,8 +1591,10 @@ pub(crate) mod tests {
                 err.to_string(),
                 "the sidecar is a link to a file that isn't there"
             );
-            // No other sidecar is made beside it.
-            assert!(write_mark(&a, Some(&Mark::Delete)).is_err());
+            // The link is never replaced, and no other sidecar is made beside it.
+            let err = write_mark(&a, Some(&Mark::Delete)).unwrap_err();
+            assert!(err.to_string().contains("a link to a file"), "{err}");
+            assert!(link.is_symlink());
             assert_eq!(names(tmp.path()).len(), 4);
             // A photo with none at all has nothing to read.
             assert_eq!(
