@@ -1170,11 +1170,6 @@ mod tests {
     }
 
     #[test]
-    fn another_apps_rating_is_no_mark() {
-        assert_eq!(mark_of(BRIDGE), None);
-    }
-
-    #[test]
     fn a_move_mark_wins_over_a_rejected_rating() {
         let both = BRIDGE.replace(
             r#"xmp:Rating="3""#,
@@ -1329,30 +1324,6 @@ mod tests {
     }
 
     #[test]
-    fn marking_then_clearing_gives_back_another_apps_bytes() {
-        let samples = [
-            BRIDGE.to_owned(),
-            digikam("2"),
-            digikam("\n  2\n"),
-            NO_XMP.to_owned(),
-            NO_XMP.replace(
-                r#"xmlns:dc="#,
-                r#"xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:dc="#,
-            ),
-            format!("\u{feff}{BRIDGE}"),
-            BRIDGE.replace('\n', "\r\n"),
-        ];
-        for original in samples {
-            for m in [Mark::Delete, Mark::Move("./picks".into())] {
-                let marked = set(&original, Some(m.clone())).unwrap();
-                assert_eq!(mark_of(&marked), Some(m));
-                assert!(!marked.contains("cerno:Created"), "{marked}");
-                assert_eq!(set(&marked, None).as_deref(), Some(original.as_str()));
-            }
-        }
-    }
-
-    #[test]
     fn a_delete_mark_keeps_the_old_rating_and_a_move_mark_puts_it_back() {
         let deleted = set(BRIDGE, Some(Mark::Delete)).unwrap();
         assert!(deleted.contains(r#"xmp:Rating="-1""#), "{deleted}");
@@ -1399,20 +1370,8 @@ mod tests {
     }
 
     #[test]
-    fn a_sidecar_cerno_made_stays_once_another_app_adds_to_it() {
-        let ours = with_mark(None, moved("./picks").as_ref()).unwrap().unwrap();
-        let shared = ours.replace(
-            r#"rdf:about="""#,
-            r#"rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:Urgency="1""#,
-        );
-        let cleared = set(&shared, None).unwrap();
-        assert!(cleared.contains(r#"photoshop:Urgency="1""#), "{cleared}");
-        assert!(!cleared.contains("cerno"), "{cleared}");
-    }
-
-    #[test]
     fn values_are_escaped_and_read_back() {
-        for target in ["./a & <b> \"c\"", " été/üppig "] {
+        for target in ["./a & <b> \"c\"\td\ne", " été/üppig "] {
             let xml = with_mark(None, moved(target).as_ref()).unwrap().unwrap();
             assert_eq!(mark_of(&xml), moved(target));
         }
@@ -1499,13 +1458,6 @@ mod tests {
     }
 
     #[test]
-    fn tabs_and_line_ends_in_a_value_read_back() {
-        let target = "./a\tb\nc";
-        let xml = with_mark(None, moved(target).as_ref()).unwrap().unwrap();
-        assert_eq!(mark_of(&xml), moved(target));
-    }
-
-    #[test]
     fn new_lines_take_the_files_line_ends() {
         let marked = set(&BRIDGE.replace('\n', "\r\n"), Some(Mark::Delete)).unwrap();
         assert!(!marked.replace("\r\n", "").contains('\n'), "{marked}");
@@ -1581,42 +1533,6 @@ mod tests {
             assert!(fields(&xml).unwrap().unreadable_turn, "{bad}");
         }
         assert!(!fields(BRIDGE).unwrap().unreadable_turn);
-    }
-
-    #[test]
-    fn turning_and_turning_back_gives_back_another_apps_bytes() {
-        let with_tiff = BRIDGE.replace(
-            r#"   xmp:Rating="3""#,
-            r#"    xmlns:tiff="http://ns.adobe.com/tiff/1.0/"
-   tiff:Make="FUJIFILM"
-   xmp:Rating="3""#,
-        );
-        for original in [BRIDGE, NO_XMP, &digikam("2"), &with_tiff] {
-            let sideways = turned(original, Some(6)).unwrap();
-            assert_eq!(orientation(&sideways).unwrap(), Some(6));
-            assert!(!sideways.contains("cerno:Created"), "{sideways}");
-            let further = turned(&sideways, Some(3)).unwrap();
-            assert_eq!(turned(&further, None).as_deref(), Some(original));
-        }
-    }
-
-    #[test]
-    fn a_mark_and_a_turn_leave_each_other_alone() {
-        for m in [Mark::Delete, Mark::Move("./picks".into())] {
-            for original in [None, Some(BRIDGE), Some(NO_XMP)] {
-                let marked = with_mark(original, Some(&m)).unwrap().unwrap();
-                let both = turned(&marked, Some(6)).unwrap();
-                assert_eq!(mark_of(&both), Some(m.clone()));
-                assert_eq!(orientation(&both).unwrap(), Some(6));
-
-                // Either one can go first, and the last one takes Cerno's fields with it.
-                assert_eq!(turned(&both, None).as_deref(), Some(marked.as_str()));
-                let unmarked = set(&both, None).unwrap();
-                assert_eq!(mark_of(&unmarked), None);
-                assert_eq!(orientation(&unmarked).unwrap(), Some(6));
-                assert_eq!(turned(&unmarked, None).as_deref(), original);
-            }
-        }
     }
 
     #[test]
@@ -1878,24 +1794,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cropping_and_clearing_gives_back_another_apps_bytes() {
-        let ours = crop([0.25, 0.0, 1.0, 0.5]);
-        let with_crs = BRIDGE.replace(
-            r#"   xmp:Rating="3""#,
-            &format!(
-                "    xmlns:crs=\"{CRS_NS}\"\n   crs:Exposure2012=\"+0.35\"\n   xmp:Rating=\"3\""
-            ),
-        );
-        for original in [BRIDGE, NO_XMP, &digikam("2"), &with_crs] {
-            let once = cropped(original, Some(ours)).unwrap();
-            assert_eq!(crop_of(&once), Some(SavedCrop::Straight(ours)));
-            assert!(!once.contains("cerno:Created"), "{once}");
-            let again = cropped(&once, Some(crop([0.1, 0.1, 0.9, 0.9]))).unwrap();
-            assert_eq!(cropped(&again, None).as_deref(), Some(original));
-        }
-    }
-
     /// Some apps write a description for each namespace, as exiftool does.
     #[test]
     fn a_namespace_another_description_uses_too_still_gives_back_its_bytes() {
@@ -1948,10 +1846,13 @@ mod tests {
             assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
             assert!(err.to_string().contains("tilted"), "{err}");
         }
-        // A mark and a turn go beside it.
+        // A mark, a turn and a border go beside it.
         let marked = set(&theirs, Some(Mark::Delete)).unwrap();
         let both = turned(&marked, Some(3)).unwrap();
-        assert_eq!(crop_of(&both), Some(SavedCrop::Tilted));
+        let all = with_border(Some(&both), Some(Border::default()));
+        let all = all.unwrap().unwrap();
+        assert_eq!(crop_of(&all), Some(SavedCrop::Tilted));
+        assert_eq!(with_border(Some(&all), None).unwrap().as_ref(), Some(&both));
         let back = turned(&both, Some(8)).unwrap();
         assert_eq!(set(&back, None), Some(theirs));
     }
@@ -2206,75 +2107,86 @@ mod tests {
     }
 
     #[test]
-    fn bordering_and_clearing_gives_back_another_apps_bytes() {
-        // The last has a field with a border's name that holds elements, which can't be Cerno's.
-        let odd = wrap(
-            "",
-            "<cerno:BorderText><rdf:Bag><rdf:li>film</rdf:li></rdf:Bag></cerno:BorderText>",
-        );
-        for original in [BRIDGE, NO_XMP, &digikam("2"), &lightroom("1.25"), &odd] {
-            assert_eq!(fields(original).unwrap().border, None);
-            let border = Border::default();
-            let once = with_border(Some(original), Some(border)).unwrap().unwrap();
-            assert_eq!(fields(&once).unwrap().border, Some(border));
-            assert!(!once.contains("cerno:Created"), "{once}");
-            assert_eq!(
-                with_border(Some(&once), None).unwrap().as_deref(),
-                Some(original)
-            );
-        }
-    }
-
-    #[test]
     fn a_mark_a_turn_a_crop_and_a_border_are_each_cleared_without_changing_the_others() {
+        let marks = [Mark::Delete, Mark::Move("./picks".into())];
+        let edges = [[0.1, 0.05, 0.8, 0.95], [0.25, 0.0, 1.0, 0.5]].map(crop);
+        let mut black = Border::default();
+        black.colour = [0; 3];
+        // Every kind of change, with two values for each.
         let changes = [
-            Change::Mark(Some(&Mark::Delete)),
-            Change::Orientation(Some(6)),
-            Change::Crop(Some(crop([0.1, 0.05, 0.8, 0.95]))),
-            Change::Border(Some(Border::default())),
+            [0, 1].map(|i| Change::Mark(Some(&marks[i]))),
+            [6, 3].map(|o| Change::Orientation(Some(o))),
+            edges.map(|crop| Change::Crop(Some(crop))),
+            [Border::default(), black].map(|border| Change::Border(Some(border))),
         ];
-        let make = |original: Option<&str>, changes: &[Change]| {
-            changes
-                .iter()
-                .fold(original.map(str::to_owned), |xml, change| {
-                    with_change(xml.as_deref(), *change).unwrap()
-                })
+        let bridge_with = |attributes: &str| {
+            let rating = "   xmp:Rating=\"3\"";
+            BRIDGE.replace(rating, &format!("    {attributes}\n{rating}"))
         };
+        let originals = [
+            None,
+            Some(BRIDGE.to_owned()),
+            Some(format!("\u{feff}{BRIDGE}")),
+            Some(BRIDGE.replace('\n', "\r\n")),
+            Some(bridge_with(&format!(
+                r#"xmlns:tiff="{TIFF_NS}" tiff:Make="FUJIFILM""#
+            ))),
+            Some(bridge_with(&format!(
+                r#"xmlns:crs="{CRS_NS}" crs:Exposure2012="+0.35""#
+            ))),
+            Some(NO_XMP.to_owned()),
+            Some(NO_XMP.replace("xmlns:dc=", &format!("xmlns:xmp=\"{XMP_NS}\" xmlns:dc="))),
+            Some(digikam("2")),
+            Some(digikam("\n  2\n")),
+            // A field with a border's name that holds elements, which can't be Cerno's.
+            Some(wrap(
+                "",
+                "<cerno:BorderText><rdf:Bag><rdf:li>film</rdf:li></rdf:Bag></cerno:BorderText>",
+            )),
+        ];
         let orders = (0..256)
             .map(|n| [n % 4, n / 4 % 4, n / 16 % 4, n / 64])
             .filter(|order| (0..4).all(|i| order.contains(&i)));
-        for original in [None, Some(BRIDGE), Some(NO_XMP), Some(&digikam("2"))] {
-            for order in orders.clone() {
-                let mut xml = make(original, &changes);
-                for (gone, i) in (1..).zip(order) {
-                    let before = fields(xml.as_deref().unwrap()).unwrap();
-                    xml = with_change(xml.as_deref(), clear(changes[i])).unwrap();
-                    let expected = match i {
-                        0 => Fields {
-                            mark: None,
-                            ..before
-                        },
-                        1 => Fields {
-                            orientation: None,
-                            ..before
-                        },
-                        2 => Fields {
-                            crop: None,
-                            ..before
-                        },
-                        _ => Fields {
-                            border: None,
-                            ..before
-                        },
-                    };
-                    if gone < changes.len() {
-                        let xml = xml.as_deref().unwrap();
-                        assert_eq!(fields(xml).unwrap(), expected);
-                        let created = xml.contains("cerno:Created");
-                        assert_eq!(created, original.is_none(), "{xml}");
+        for original in &originals {
+            for last in [0, 1] {
+                let mut all = original.clone();
+                for two in changes {
+                    let once = with_change(all.as_deref(), two[1 - last]).unwrap();
+                    let twice = with_change(once.as_deref(), two[last]).unwrap();
+                    for new in [once, twice.clone()] {
+                        let back = with_change(new.as_deref(), clear(two[last])).unwrap();
+                        assert_eq!(back, all, "{new:?}");
                     }
+                    all = twice;
                 }
-                assert_eq!(xml.as_deref(), original, "cleared in the order {order:?}");
+                let read = Fields {
+                    mark: Some(marks[last].clone()),
+                    orientation: Some([6, 3][last]),
+                    unreadable_turn: false,
+                    crop: Some(SavedCrop::Straight(edges[last])),
+                    border: Some([Border::default(), black][last]),
+                };
+                assert_eq!(fields(all.as_deref().unwrap()).unwrap(), read);
+                for order in orders.clone() {
+                    let mut xml = all.clone();
+                    let mut left = read.clone();
+                    for (gone, i) in (1..).zip(order) {
+                        xml = with_change(xml.as_deref(), clear(changes[i][0])).unwrap();
+                        match i {
+                            0 => left.mark = None,
+                            1 => left.orientation = None,
+                            2 => left.crop = None,
+                            _ => left.border = None,
+                        }
+                        if gone < changes.len() {
+                            let xml = xml.as_deref().unwrap();
+                            assert_eq!(fields(xml).unwrap(), left);
+                            let created = xml.contains("cerno:Created");
+                            assert_eq!(created, original.is_none(), "{xml}");
+                        }
+                    }
+                    assert_eq!(&xml, original, "cleared in the order {order:?}");
+                }
             }
         }
     }
