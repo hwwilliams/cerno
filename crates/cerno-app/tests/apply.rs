@@ -1,7 +1,7 @@
 //! Applies marks through the window, on photos in a temp folder and with a trash of the test's own.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, UNIX_EPOCH};
 
 use cerno_app::app::App;
@@ -548,77 +548,4 @@ fn the_plan_and_its_buttons_fit_in_a_small_window() {
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 360.0));
         assert!(window.contains_rect(rect), "{label} is at {rect:?}");
     }
-}
-
-/// Draws the dialog to `target/ui-shots`, to look at.
-#[test]
-#[ignore]
-fn renders_the_plan_to_pngs() {
-    let names: Vec<String> = (0..34).map(|i| format!("DSCF{i:04}.jpg")).collect();
-    let marks = [
-        delete(),
-        move_to("./picks"),
-        move_to("./old/keepers"),
-        delete(),
-    ];
-    let photos: Vec<(&str, Option<Mark>)> = (names.iter().enumerate())
-        .map(|(i, name)| (name.as_str(), marks[(i / 5) % 4].clone()))
-        .collect();
-    let shoot = shoot(&photos);
-    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-shots");
-    fs::create_dir_all(&out).unwrap();
-    let mut harness = shoot.open();
-    open_plan(&mut harness, "Apply 34 marks");
-    let save = |harness: &mut Harness<'_, App>, name: &str| {
-        draw_for_a_moment(harness);
-        harness.render().unwrap().save(out.join(name)).unwrap();
-    };
-    save(&mut harness, "apply.png");
-    harness.get_by_label("DSCF0001").click();
-    harness.run();
-    harness.hover_at(egui::pos2(5.0, 350.0));
-    harness.drag_at(egui::pos2(5.0, 350.0));
-    harness.drop_at(egui::pos2(5.0, 350.0));
-    save(&mut harness, "apply-changed.png");
-    harness.set_size(egui::vec2(420.0, 360.0));
-    save(&mut harness, "apply-small.png");
-}
-
-/// Gives the thumbnails time to load before a picture is taken to look at.
-fn draw_for_a_moment(harness: &mut Harness<'_, App>) {
-    for _ in 0..60 {
-        harness.step();
-        #[expect(clippy::disallowed_methods, reason = "the pictures are only looked at")]
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
-/// Draws the Clear all button and the Clear marks dialog to `target/ui-shots`, to look at.
-#[test]
-#[ignore]
-fn renders_the_clear_dialog_to_pngs() {
-    let shoot = shoot(&[
-        ("DSCF0001.jpg", delete()),
-        ("DSCF0002.jpg", move_to("./picks")),
-        ("DSCF0003.jpg", None),
-        ("day2/DSCF0004.jpg", delete()),
-        ("day2/DSCF0005.jpg", move_to("./picks")),
-    ]);
-    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-shots");
-    fs::create_dir_all(&out).unwrap();
-    let mut harness = shoot.open();
-    let save = |harness: &mut Harness<'_, App>, name: &str| {
-        draw_for_a_moment(harness);
-        harness.render().unwrap().save(out.join(name)).unwrap();
-    };
-    save(&mut harness, "clear-buttons.png");
-    harness.get_by_label("Clear all").click();
-    save(&mut harness, "clear.png");
-    harness.key_press(egui::Key::Escape);
-    harness.get_by_label_contains("Show Delete").click();
-    harness.run();
-    harness.get_by_label("Clear all").click();
-    save(&mut harness, "clear-filter.png");
-    harness.set_size(egui::vec2(420.0, 360.0));
-    save(&mut harness, "clear-small.png");
 }
