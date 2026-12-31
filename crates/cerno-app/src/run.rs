@@ -12,8 +12,7 @@ use std::thread;
 use cerno_core::{Mark, Photo, Trash, move_photo, target_folder, trash_photo};
 use eframe::egui;
 
-use crate::list;
-use crate::plan::{Action, Plan};
+use crate::plan::{Action, Place, Plan};
 use crate::task::Task;
 
 /// A photo to move or trash.
@@ -24,16 +23,7 @@ struct Job {
     /// The folder its files are in, and the one its mark moves them to.
     folders: Vec<PathBuf>,
     /// Where its group goes, and what the message calls that. None for the trash.
-    to: Option<(To, String)>,
-}
-
-/// Where a group goes, in the order of the message.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum To {
-    /// The target with this key.
-    Target(usize),
-    /// A folder that no target has, as a full path, so that two ways to write one count as one.
-    Folder(PathBuf),
+    to: Option<(Place, String)>,
 }
 
 /// Where the photos go, apart from what their marks say.
@@ -71,7 +61,7 @@ pub struct Outcome {
     /// The RAFs and JPEGs in the trash, without the sidecars.
     trashed_files: usize,
     /// How many photos went to each target or folder, in the order of the plan's groups.
-    moved: BTreeMap<To, (String, usize)>,
+    moved: BTreeMap<Place, (String, usize)>,
     /// Each photo that stayed, and why.
     failed: Vec<(String, io::Error)>,
     /// What was left behind in the old folders of photos that were moved.
@@ -150,10 +140,10 @@ fn jobs(plan: &Plan, home: Option<&Path>) -> Vec<Job> {
     for group in plan.groups() {
         let to = match &group.action {
             Action::Trash => None,
-            Action::Move { folder, target } => Some(match target {
-                Some((key, name)) => (To::Target(*key), name.clone()),
-                None => (To::Folder(list::full(folder).into_owned()), folder.clone()),
-            }),
+            Action::Move { folder, target } => {
+                let name = target.as_ref().map_or(folder, |(_, name)| name);
+                Some((group.place.clone(), name.clone()))
+            }
         };
         for photo in group.photos.iter().filter(|photo| plan.has(photo)) {
             // One that's being read again. Apply is off then, so this is only a second guard.
@@ -312,7 +302,7 @@ mod tests {
     use std::cell::Cell;
     use std::time::Duration;
 
-    use crate::list::Row;
+    use crate::list::{self, Row};
     use crate::marks::Marks;
     use crate::marks::tests::{move_to, rows};
     use crate::plan::Source;

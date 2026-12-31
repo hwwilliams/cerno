@@ -14,7 +14,7 @@ use proptest::sample::{select, subsequence};
 
 use super::*;
 use crate::export_run::props::{files, put};
-use crate::list::Row;
+use crate::list::{self, Row};
 use crate::marks::Marks;
 use crate::plan::Source;
 
