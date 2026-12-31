@@ -67,12 +67,12 @@ const TAKEN_FROM: DateTime = DateTime::constant(1970, 1, 1, 0, 0, 0, 0);
 
 /// A thumbnail cache, safe to share between threads.
 pub struct Cache {
+    /// The database's file.
+    path: PathBuf,
     state: Mutex<State>,
 }
 
 struct State {
-    /// The database's file.
-    path: PathBuf,
     limit: u64,
     /// None until the database is first used, and after it failed and couldn't be made again.
     inner: Option<Inner>,
@@ -111,8 +111,8 @@ impl Cache {
     /// folder if needed. Past `limit` bytes, the thumbnails made longest ago are dropped first.
     pub fn new(folder: &Path, limit: u64) -> Cache {
         Cache {
+            path: folder.join(FILE_NAME),
             state: Mutex::new(State {
-                path: folder.join(FILE_NAME),
                 limit,
                 inner: None,
                 failed: None,
@@ -121,8 +121,8 @@ impl Cache {
     }
 
     /// The folder the cache is in.
-    pub fn folder(&self) -> PathBuf {
-        folder_of(&self.lock().path).to_path_buf()
+    pub fn folder(&self) -> &Path {
+        folder_of(&self.path)
     }
 
     /// The photo's thumbnail, from the cache if it's there and neither its file nor its turn has
@@ -253,7 +253,7 @@ impl Cache {
     /// One found damaged is thrown away and made again, and `f` runs once more. For a while after
     /// the database couldn't be opened, this fails at once.
     fn with_db<T>(&self, f: impl FnMut(&mut Inner, u64) -> rusqlite::Result<T>) -> io::Result<T> {
-        self.lock().with_db(f)
+        self.lock().with_db(&self.path, f)
     }
 
     /// Like `with_db`, but always tries to open the database, so an error says what's wrong.
@@ -263,7 +263,7 @@ impl Cache {
     ) -> io::Result<T> {
         let mut state = self.lock();
         state.failed = None;
-        state.with_db(f)
+        state.with_db(&self.path, f)
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -276,6 +276,7 @@ impl Cache {
 impl State {
     fn with_db<T>(
         &mut self,
+        path: &Path,
         mut f: impl FnMut(&mut Inner, u64) -> rusqlite::Result<T>,
     ) -> io::Result<T> {
         let limit = self.limit;
@@ -285,7 +286,7 @@ impl State {
                 if self.failed.is_some_and(|at| at.elapsed() < RETRY_AFTER) {
                     return Err(io::Error::other("the cache couldn't be opened just now"));
                 }
-                self.keep(open_or_rebuild(&self.path))?
+                self.keep(open_or_rebuild(path))?
             }
         };
         let result = f(db, limit);
@@ -294,7 +295,7 @@ impl State {
             && let Some(old) = self.inner.take()
         {
             // If it can't be made again now, a later call tries.
-            let db = self.keep(rebuild(&self.path, old))?;
+            let db = self.keep(rebuild(path, old))?;
             return f(db, limit).map_err(io_error);
         }
         result.map_err(io_error)
@@ -741,9 +742,9 @@ impl Inner {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let dropped = tx.execute(
-            "DELETE FROM thumbs WHERE path IN (
-                 SELECT path FROM (
-                     SELECT path, SUM(bytes) OVER (ORDER BY rowid DESC) AS kept FROM thumbs
+            "DELETE FROM thumbs WHERE rowid IN (
+                 SELECT id FROM (
+                     SELECT rowid AS id, SUM(bytes) OVER (ORDER BY rowid DESC) AS kept FROM thumbs
                  )
                  WHERE kept > ?1
              )",
@@ -1725,20 +1726,6 @@ mod tests {
             .collect()
     }
 
-    /// Loads the thumbnails of `photos` over and over while `f` runs on another thread.
-    fn while_loading(cache: &Cache, photos: &[Photo], f: impl FnOnce() + Send) {
-        std::thread::scope(|s| {
-            let work = s.spawn(f);
-            while !work.is_finished() {
-                for p in photos {
-                    assert_eq!(cache.thumbnail(p).unwrap().width, 400);
-                    // `thumbnail` gives a picture even when the cache fails. This doesn't.
-                    cache.get(p).unwrap();
-                }
-            }
-        });
-    }
-
     #[test]
     fn emptying_drops_every_thumbnail_and_gives_the_space_back() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1764,9 +1751,19 @@ mod tests {
     fn emptying_while_thumbnails_load_causes_no_errors() {
         let tmp = tempfile::tempdir().unwrap();
         let cache = open(tmp.path());
-        while_loading(&cache, &photos(tmp.path(), 8), || {
-            for _ in 0..20 {
-                cache.empty().unwrap();
+        let photos = photos(tmp.path(), 8);
+        std::thread::scope(|s| {
+            let work = s.spawn(|| {
+                for _ in 0..20 {
+                    cache.empty().unwrap();
+                }
+            });
+            while !work.is_finished() {
+                for p in &photos {
+                    assert_eq!(cache.thumbnail(p).unwrap().width, 400);
+                    // `thumbnail` gives a picture even when the cache fails. This doesn't.
+                    cache.get(p).unwrap();
+                }
             }
         });
     }

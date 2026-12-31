@@ -1,7 +1,6 @@
 //! The Cache section of the Settings dialog: the cache's folder (D-115), its size limit (D-55), and
 //! how much it holds (D-116).
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use cerno_core::Cache;
@@ -20,8 +19,6 @@ const LEAST_LIMIT_MB: u64 = 100;
 /// never waits for a big cache to empty.
 pub(super) struct Held {
     pub(super) cache: Arc<Cache>,
-    /// The folder the cache is in. Kept here, since asking the cache waits while it empties.
-    folder: PathBuf,
     /// The bytes, as of the last count, or what went wrong. None before the first count.
     size: Option<Result<u64, String>>,
     /// A count, or emptying the cache and then a count.
@@ -39,7 +36,6 @@ type Counted = (Result<u64, String>, Option<String>);
 impl Held {
     pub(super) fn new(cache: Arc<Cache>) -> Held {
         Held {
-            folder: cache.folder(),
             cache,
             size: None,
             task: None,
@@ -150,7 +146,7 @@ impl Open {
         ui.add_space(8.0);
         if let Some(held) = held {
             ui.label("Folder");
-            ui.weak(held.folder.display().to_string());
+            ui.weak(held.cache.folder().display().to_string());
             ui.add_space(8.0);
         }
         ui.add_enabled_ui(can_save, |ui| self.limit_box(ui));
