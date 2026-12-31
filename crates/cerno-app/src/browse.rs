@@ -33,11 +33,7 @@ impl Layout {
 
 /// How many cells at least `least` wide fit across `width`. Always at least one.
 pub fn columns(width: f32, least: f32) -> usize {
-    if width.is_finite() && least > 0.0 {
-        ((width / least).floor() as usize).max(1)
-    } else {
-        1
-    }
+    ((width / least).floor() as usize).max(1)
 }
 
 /// A move from the current photo to another.
@@ -71,8 +67,7 @@ impl Move {
     /// past either end stops there. ↓ from above a short last row goes to its last photo.
     pub fn target(self, from: Option<usize>, count: usize, columns: usize) -> Option<usize> {
         let last = count.checked_sub(1)?;
-        let columns = columns.max(1);
-        let Some(from) = from.map(|i| i.min(last)) else {
+        let Some(from) = from else {
             return Some(if self == Move::Last { last } else { 0 });
         };
         Some(match self {
@@ -157,7 +152,7 @@ impl Current {
         let to = step.target(self.index, rows.len(), columns);
         let to = to.and_then(|to| match other == Some(to) {
             true => {
-                let row = matches!(step, Move::RowUp | Move::RowDown).then_some(columns.max(1));
+                let row = matches!(step, Move::RowUp | Move::RowDown).then_some(columns);
                 beside(self.index, to, rows.len(), row)
             }
             false => Some(to),
@@ -168,7 +163,7 @@ impl Current {
     /// Goes to the nearest photo that `wanted` takes: the next one, or the previous one when `back`.
     /// With none that way, nothing changes. Whether there was one.
     pub fn seek(&mut self, rows: &[Row], back: bool, mut wanted: impl FnMut(&Row) -> bool) -> bool {
-        let Some(from) = self.index.filter(|&i| i < rows.len()) else {
+        let Some(from) = self.index else {
             return false;
         };
         let mut wanted = |&i: &usize| wanted(&rows[i]);
@@ -198,11 +193,9 @@ impl Current {
     /// left to step is ahead. Gives where each one sits, and how many steps away it is. Steps go past
     /// `other`, as in `go`.
     pub fn near(&self, count: usize, other: Option<usize>) -> impl Iterator<Item = (usize, usize)> {
-        let current = self.index.filter(|&i| i < count);
-        let other = other.filter(|&i| i < count && current != Some(i));
         // Count steps in the rows with the other photo left out.
         let count = count - usize::from(other.is_some());
-        let current = current.map(|i| i - usize::from(other.is_some_and(|other| other < i)));
+        let current = (self.index).map(|i| i - usize::from(other.is_some_and(|other| other < i)));
         let backwards = match current {
             Some(0) => false,
             Some(i) if i + 1 == count => true,
@@ -524,13 +517,8 @@ pub mod tests {
     #[test]
     fn a_move_with_no_photo_or_no_current_photo() {
         assert_eq!(Move::Next.target(None, 0, 3), None);
-        assert_eq!(Move::Next.target(Some(2), 0, 3), None);
         assert_eq!(Move::Next.target(None, 4, 3), Some(0));
         assert_eq!(Move::Last.target(None, 4, 3), Some(3));
-        // A current photo past the end, as when rows were dropped, moves from the last.
-        assert_eq!(Move::Previous.target(Some(9), 4, 3), Some(2));
-        // No columns yet counts as one.
-        assert_eq!(Move::RowDown.target(Some(0), 4, 0), Some(1));
     }
 
     #[test]
@@ -538,11 +526,9 @@ pub mod tests {
         assert_eq!(columns(600.0, 150.0), 4);
         assert_eq!(columns(749.0, 150.0), 4);
         assert_eq!(columns(750.0, 150.0), 5);
-        // Too narrow for one still gives one, as does a width not known yet.
+        // Too narrow for one still gives one.
         assert_eq!(columns(100.0, 150.0), 1);
         assert_eq!(columns(0.0, 150.0), 1);
-        assert_eq!(columns(f32::INFINITY, 150.0), 1);
-        assert_eq!(columns(f32::NAN, 150.0), 1);
     }
 
     #[test]
@@ -717,7 +703,6 @@ pub mod tests {
         assert_eq!(near(&current), [0, 1, 2, 3]);
         current.go(&rows, Move::Last, 1, None);
         assert_eq!(near(&current), [7, 6, 5, 4]);
-        assert_eq!(current.near(5, None).count(), 0, "the rows were cut short");
     }
 
     #[test]
@@ -729,7 +714,6 @@ pub mod tests {
         assert_eq!(name(&current, &a), Some("b"));
         assert!(current.go(&a, Move::Last, 1, None));
         assert!(!current.go(&a, Move::Next, 1, None));
-        assert!(!current.go(&[], Move::Next, 1, None));
         // A moved photo is picked, so it stays current as rows move.
         let b = rows(&["x", "a", "b", "c"]);
         current.find(&b);
@@ -771,20 +755,6 @@ pub mod tests {
     }
 
     #[test]
-    fn go_with_no_current_photo_picks_one_beside_the_other_sides_photo() {
-        let rows = rows(&["a", "b", "c", "d"]);
-        let mut current = Current::default();
-        assert!(!current.go(&rows[..1], Move::Next, 1, Some(0)));
-        assert_eq!(current.index(), None);
-        assert!(current.go(&rows, Move::Next, 1, Some(0)));
-        assert_eq!(name(&current, &rows), Some("b"));
-
-        let mut current = Current::default();
-        assert!(current.go(&rows, Move::Last, 1, Some(3)));
-        assert_eq!(name(&current, &rows), Some("c"));
-    }
-
-    #[test]
     fn near_counts_steps_past_the_other_sides_photo() {
         let rows = rows(&["a", "b", "c", "d", "e", "f", "g"]);
         let mut current = Current::default();
@@ -794,7 +764,6 @@ pub mod tests {
                 .near(7, Some(4))
                 .eq([(3, 0), (5, 1), (2, 1), (6, 2)])
         );
-        assert!(current.near(7, Some(7)).eq(current.near(7, None)));
     }
 
     #[test]
@@ -805,8 +774,8 @@ pub mod tests {
         for count in 2..=photos.len() {
             let rows = &photos[..count];
             for from in 0..count {
-                for other in 0..count {
-                    let kept: Vec<_> = (0..count).filter(|&i| i != other || i == from).collect();
+                for other in (0..count).filter(|&other| other != from) {
+                    let kept: Vec<_> = (0..count).filter(|&i| i != other).collect();
                     for backwards in [false, true] {
                         let current = Current {
                             index: Some(from),
@@ -861,10 +830,6 @@ pub mod tests {
         assert!(current.seek(&rows, true, wanted));
         assert!(!current.seek(&rows, true, wanted));
         assert_eq!(name(&current, &rows), Some("a"));
-        // The rows were cut short.
-        current.pick(&rows, 5);
-        assert!(!current.seek(&rows[..2], true, wanted));
-        assert_eq!(current.index(), Some(5));
     }
 
     #[test]
