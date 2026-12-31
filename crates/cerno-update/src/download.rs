@@ -1,6 +1,6 @@
 //! Downloads a release file and its signature, and checks one against the other (D-135).
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,7 +23,7 @@ const SIGNATURE_TOTAL: Duration = Duration::from_secs(60);
 /// Downloads `download`'s file to `to`, a new file, and checks it against its signature and
 /// `public_key`. `stop` stops the download when set. `progress` hears how many bytes have
 /// arrived so far. On any failure the file the download made is gone, so the running copy is all
-/// there is. A file already at `to` is an error, and stays as it is.
+/// there is. The new file takes the place of one already at `to`.
 pub fn fetch(
     client: &Client,
     download: Download<'_>,
@@ -43,11 +43,9 @@ pub fn fetch(
     stopped(stop)?;
     let signature = fetch_signature(client, download.signature)?;
     let checker = Checker::new(&signature, &asset.name, public_key)?;
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(to)
-        .map_err(Error::Write)?;
+    // Cerno's own, such as one a panic left.
+    let _ = fs::remove_file(to);
+    let file = File::create_new(to).map_err(Error::Write)?;
     let result = save(client, asset, file, &checker, stop, progress);
     if result.is_err() {
         let _ = fs::remove_file(to);
@@ -234,6 +232,7 @@ mod tests {
     fn a_signed_file_downloads_whole() {
         let bytes: Vec<u8> = (0..300_000u32).map(|i| i as u8).collect();
         let setup = Setup::new(&bytes);
+        fs::write(setup.to(), b"one that a panic left").unwrap();
         let mut heard = Vec::new();
         setup
             .fetch_with(&AtomicBool::new(false), |n| heard.push(n))
@@ -327,15 +326,6 @@ mod tests {
         setup.file.size = LARGEST + 1;
         setup.assert_failed(|e| matches!(e, Error::Download(_)));
         assert!(setup.server.paths().is_empty());
-    }
-
-    #[test]
-    fn a_file_already_there_is_left_alone() {
-        let setup = Setup::new(b"Cerno");
-        fs::write(setup.to(), b"someone else's").unwrap();
-        let result = setup.fetch();
-        assert!(matches!(result, Err(Error::Write(_))), "{result:?}");
-        assert_eq!(fs::read(setup.to()).unwrap(), b"someone else's");
     }
 
     #[test]
