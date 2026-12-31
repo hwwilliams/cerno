@@ -181,3 +181,14 @@ fn clears(marks: usize, filter: Option<&str>, here: bool, with_others: bool) -> 
     let marks = count(marks, "mark");
     format!("This clears {marks}{place}. Crops stay. {COMMAND_Z} brings the marks back.")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_says_that_marks_here_and_in_other_folders_go() {
+        let text = clears(2, None, true, true);
+        assert!(text.starts_with("This clears 2 marks here and in other folders. "));
+    }
+}

@@ -80,42 +80,6 @@ fn clear_button<'a>(harness: &'a Harness<'_, App>) -> egui_kittest::Node<'a> {
 }
 
 #[test]
-fn clear_takes_off_the_marks_shown_and_they_stay_in_view() {
-    let tmp = shoot(&["a.jpg", "b.jpg", "c.jpg", "d.jpg"]);
-    mark_deletes(tmp.path(), &["b", "c"]);
-    let d = cerno_core::pair([tmp.path().join("d.jpg")]).remove(0);
-    cerno_core::write_mark(&d, Some(&Mark::Move("./picks".into()))).unwrap();
-    let mut app = with_picks(tmp.path());
-    app.pick_filter(Filter::Delete);
-    read_marks(&mut app);
-    assert_eq!(shown(&app), "Bc");
-    let mut harness = clear_open(app, &clears("2 marks on the photos shown (Delete)"));
-    // Clear marks has the keyboard once it's on.
-    harness.key_press(egui::Key::Enter);
-    step_until(
-        &mut harness,
-        "the end of the Clear marks dialog",
-        |harness| !harness.state().clear.is_open(),
-    );
-    let said = format!("2 marks cleared. {COMMAND_Z} brings them back.");
-    step_until(&mut harness, &said, |harness| {
-        harness.query_by_label(&said).is_some()
-    });
-    let app = harness.state_mut();
-    assert_eq!(shown(app), "Bc");
-    app.marks
-        .when_written()
-        .recv_timeout(waits::PATIENCE)
-        .unwrap();
-    // Cerno made those sidecars, so they go (D-42). The photo the filter hides keeps its mark.
-    assert!(!tmp.path().join("b.xmp").exists() && !tmp.path().join("c.xmp").exists());
-    assert_eq!(
-        cerno_core::read_mark(&d).unwrap(),
-        Some(Mark::Move("./picks".into()))
-    );
-}
-
-#[test]
 fn clear_opened_with_space_takes_the_keyboard_and_holding_space_doesnt_clear() {
     let tmp = shoot(&["a.jpg", "b.jpg"]);
     mark_deletes(tmp.path(), &["a", "b"]);
@@ -153,44 +117,6 @@ fn clear_opened_with_space_takes_the_keyboard_and_holding_space_doesnt_clear() {
         .recv_timeout(waits::PATIENCE)
         .unwrap();
     assert!(!tmp.path().join("a.xmp").exists() && !tmp.path().join("b.xmp").exists());
-}
-
-#[test]
-fn clear_takes_in_other_folders_once_the_box_is_ticked() {
-    let tmp = shoot(&["day1/a.jpg", "day1/b.jpg", "day2/c.jpg"]);
-    mark_deletes(&tmp.path().join("day1"), &["a"]);
-    mark_deletes(&tmp.path().join("day2"), &["c"]);
-    let mut app = with_picks(tmp.path());
-    app.select_folder(tmp.path().join("day1"));
-    app.refresh();
-    read_marks(&mut app);
-    let mut harness = clear_open(app, &clears("1 mark"));
-    let others = "Include marks in other folders (1)";
-    step_until(&mut harness, others, |harness| {
-        harness.query_by_label(others).is_some()
-    });
-    harness.get_by_label(others).click();
-    step_until(
-        &mut harness,
-        "2 marks here and in other folders",
-        |harness| {
-            let text = clears("2 marks here and in other folders");
-            harness.query_by_label(&text).is_some()
-        },
-    );
-    clear_button(&harness).click();
-    step_until(
-        &mut harness,
-        "the end of the Clear marks dialog",
-        |harness| !harness.state().clear.is_open(),
-    );
-    let app = harness.state_mut();
-    app.marks
-        .when_written()
-        .recv_timeout(waits::PATIENCE)
-        .unwrap();
-    assert!(!tmp.path().join("day1/a.xmp").exists());
-    assert!(!tmp.path().join("day2/c.xmp").exists());
 }
 
 #[test]
@@ -247,6 +173,7 @@ fn clear_all_and_undo_leave_every_sidecar_as_it_was() {
         harness.run_steps(2);
     };
     wait(&mut harness);
+    harness.get_by_label(&format!("3 marks cleared. {COMMAND_Z} brings them back."));
     // b is hidden by the filter (D-38), and the photos cleared stay in view.
     let left = sidecars(&[&day1, &day2]).into_keys();
     let left: Vec<PathBuf> = left.collect();
