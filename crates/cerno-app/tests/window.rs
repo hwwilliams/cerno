@@ -3314,6 +3314,10 @@ fn picking_another_delete_mark_changes_the_thumbnails_at_once() {
                 );
             }
             assert_eq!(reds(&mut harness, "keep"), [0; 2]);
+            // The dot shrinks to stay on the thin photo, which is 14 points high.
+            let pano = thumbnail(&harness, "pano  ·");
+            let under = pano.with_min_y(pano.center().y + 8.0);
+            assert_eq!(count_pixels(&mut harness, under, rgb(look::DELETE)), 0);
             press(&mut harness, egui::Key::G);
         }
     }
@@ -3405,24 +3409,6 @@ fn tab_shows_which_folder_arrow_has_the_focus_and_skips_the_photos() {
     }
     assert!(seen, "no Tab lit the top folder's arrow");
     assert_eq!(photos, 0);
-}
-
-#[test]
-fn the_delete_mark_shrinks_to_stay_on_a_thin_panorama() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("pano.jpg");
-    fs::write(&path, jpeg(600, 20, [220, 0, 0])).unwrap();
-    mark(&path, cerno_core::Mark::Delete);
-    let mut harness = open(tmp.path());
-    wait_for_label(&mut harness, "pano  ·  JPG only  ·  marked for delete");
-    let photo = thumbnail(&harness, "pano  ·");
-    let dot = rgb(look::DELETE);
-    // The 30:1 photo fits its 138 × 92 box at 138 × 4.6, from 43.7 to 48.3 down the box.
-    let at = |x: f32, y: f32| (photo.min.x + x, photo.min.y + y);
-    wait_for_pixels(&mut harness, &[(at(20.0, 46.0), [86, 0, 0])], |near| {
-        // Just under the photo's top right corner, where a dot too big for it would reach.
-        !near(at(132.0, 51.5), dot)
-    });
 }
 
 /// Opens `folder` in a window whose settings show a cross on a photo marked for delete.
