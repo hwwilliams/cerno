@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
       - "fuzz/**"
+      - "tools/install-packages.sh"
       - ".github/workflows/fuzz.yml"
       # Checks skips the fuzz crate, so a change to cerno-core, the seeds' photo files or the
       # version could break its build or its lock file unseen.
@@ -42,12 +43,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # libjpeg-turbo is built from source (D-94), and its x86_64 code needs nasm. As in checks.yml,
-      # a stuck download is dropped and tried again.
-      - run: |
-          options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=15)
-          sudo apt-get "${options[@]}" update
-          sudo apt-get "${options[@]}" install -y nasm
+      # libjpeg-turbo is built from source (D-94), and its x86_64 code needs nasm.
+      - run: tools/install-packages.sh nasm
       - run: rustup toolchain install "$NIGHTLY" --profile minimal --component rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -102,10 +99,7 @@ jobs:
             options: -rss_limit_mb=3072 -timeout=60 -max_len=32768
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: |
-          options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=15)
-          sudo apt-get "${options[@]}" update
-          sudo apt-get "${options[@]}" install -y nasm
+      - run: tools/install-packages.sh nasm
       - run: rustup toolchain install "$NIGHTLY" --profile minimal
       # After the cache, which then holds cargo-fuzz and saves building it each time. The cache
       # can't see the variables that fuzz/fuzz.sh sets, so the script's hash is part of its key.
