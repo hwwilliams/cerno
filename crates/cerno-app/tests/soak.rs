@@ -14,7 +14,8 @@
 //!
 //! The photos link to RAF and JPEG pairs in `CERNO_SAMPLES` or `test-photos` at the repo root. The
 //! links, the sidecars, the cache and the log go in folders under `target/`. There is no settings
-//! file and no trash, and nothing checks for updates.
+//! file and no trash. The check for updates finds a version that the test makes up, so nothing goes
+//! online.
 //! `CERNO_SOAK_MINUTES` sets the length, 60 by default. Run with
 //! `MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072 nice cargo test --release -p
 //! cerno-app --test soak -- --ignored --nocapture`, on one line.
@@ -343,6 +344,12 @@ fn every_dialog(harness: &mut Harness<'_, App>) {
             .is_some_and(|button| !button.accesskit_node().is_disabled())
     });
     open_and_close(harness, "Clear marks", click("Clear all"), escape);
+    // In the first round, the check at start may still be running.
+    until(harness, "the newer version", |harness| {
+        harness
+            .query_by_label(&format!("Update to {NEWER}"))
+            .is_some()
+    });
     open_and_close(
         harness,
         &format!("Cerno {NEWER} is out"),
