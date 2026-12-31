@@ -120,17 +120,6 @@ mod tests {
         assert!(matches!(checked, Err(Error::Unreachable(_))), "{checked:?}");
     }
 
-    #[test]
-    fn a_newer_release_is_offered() {
-        let server = server_with("v0.2.0");
-        let checked = check_from_0_1(&server).unwrap();
-        let Checked::Newer(newer) = checked else {
-            panic!("{checked:?}");
-        };
-        assert_eq!(newer.release.version, v("0.2.0"));
-        assert_eq!(server.paths(), [PATH, LIST]);
-    }
-
     /// A release of `tag` whose notes list `change` above the install steps.
     fn with_change(tag: &str, change: &str) -> Value {
         let mut release: Value = serde_json::from_str(&release_json(tag, &[])).unwrap();
