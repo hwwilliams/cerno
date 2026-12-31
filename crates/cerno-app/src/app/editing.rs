@@ -359,6 +359,10 @@ impl App {
         let saved = self.marks.border(&row.key);
         match pressed {
             border_mode::BarButton::Save => {
+                // It may turn out to have none, and then the photo can't have a border.
+                if !matches!(self.picture.get(&row.key), Shown::Ready(_)) {
+                    return self.notice.say("The picture is still loading.");
+                }
                 let border = mode.border();
                 let rows: Vec<_> = self.to_border().cloned().collect();
                 let selected = self.selection.len();
