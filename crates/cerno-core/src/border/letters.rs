@@ -271,13 +271,13 @@ mod tests {
     };
 
     #[test]
-    fn text_is_as_wide_as_the_mockup_shows_it() {
+    fn text_is_as_wide_as_designed() {
         let style = |size, weight| Style {
             size,
             weight,
             opacity: 1.0,
         };
-        // Measured in the mockup, in Chrome at 1200 px wide.
+        // Measured in the design, drawn by Chrome at 1200 px wide.
         for (text, size, weight, wide) in [
             ("FUJIFILM X100VI", 22.0, Weight::Bold, 178.0),
             ("ISO 400", 22.0, Weight::Medium, 85.0),
