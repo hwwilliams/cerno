@@ -219,7 +219,6 @@ fn a_key_with_a_click_on_the_other_side_changes_the_side_active_when_it_was_pres
     for (first, key) in [
         (None, Key::X),
         (None, Key::CloseBracket),
-        (Some(Key::G), Key::X),
         (Some(Key::Enter), Key::X),
     ] {
         for (inputs, name) in both_orders(key).into_iter().zip(["a", "b"]) {

@@ -317,6 +317,39 @@ fn zoom_and_pan_move_both_the_landscape_and_the_portrait_together() {
 }
 
 #[test]
+fn two_photos_from_the_grid_show_as_large_as_from_the_strip_and_g_goes_back_to_the_grid() {
+    let tmp = four();
+    let mut h = open(tmp.path(), Settings::default());
+    let places = |h: &Window| {
+        ["Picture of a", "Picture of b", "a  ·", "b  ·"]
+            .map(|label| h.get_by_label_contains(label).rect())
+    };
+    press(&mut h, Key::S);
+    pair(&mut h, ["a", "b"], 0);
+    let from_strip = places(&h);
+    press(&mut h, Key::G);
+    alone(&mut h, "a");
+    let grid = h.get_by_label_contains("a  ·").rect();
+    press(&mut h, Key::S);
+    pair(&mut h, ["a", "b"], 0);
+    assert_eq!(places(&h), from_strip);
+    // The strip has no rows, so this goes nowhere.
+    press(&mut h, Key::ArrowDown);
+    pair(&mut h, ["a", "b"], 0);
+    for key in [Key::Escape, Key::G] {
+        press(&mut h, key);
+        alone(&mut h, "a");
+        assert_eq!(
+            h.get_by_label_contains("a  ·").rect(),
+            grid,
+            "after {key:?}"
+        );
+        press(&mut h, Key::S);
+        pair(&mut h, ["a", "b"], 0);
+    }
+}
+
+#[test]
 fn the_captions_line_up_below_the_photos_in_every_view_of_the_smallest_window() {
     let a = solid_jpeg(1200, 800, RED);
     let b = solid_jpeg(800, 1200, BLUE);
@@ -325,23 +358,11 @@ fn the_captions_line_up_below_the_photos_in_every_view_of_the_smallest_window() 
     press(&mut h, Key::S);
     h.set_size(MIN_SIZE.into());
     h.run();
-    for view in ["strip", "grid", "full view"] {
-        match view {
-            "grid" => press(&mut h, Key::G),
-            "full view" => press(&mut h, Key::Enter),
-            _ => {}
+    for view in ["strip", "full view"] {
+        if view == "full view" {
+            press(&mut h, Key::Enter);
         }
         pair(&mut h, ["a", "b"], 0);
-        if view == "grid" {
-            let tree = h
-                .get_by_label(&tmp.path().file_name().unwrap().to_string_lossy())
-                .rect();
-            let grid = h.get_by_label_contains("a  ·").rect();
-            for name in ["a", "b"] {
-                let preview = h.get_by_label(&format!("Picture of {name}")).rect();
-                assert!(preview.top() > tree.bottom() && preview.right() < grid.left());
-            }
-        }
         press(&mut h, Key::Z);
         zoomed(&mut h, "100%");
         let [left, right] = SIDES.map(|side| caption(&h, side).unwrap().rect());

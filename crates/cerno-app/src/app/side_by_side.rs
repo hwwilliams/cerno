@@ -3,6 +3,7 @@
 use eframe::egui;
 
 use super::{App, double_click_delay, hand_on, paint_fitted, picture_of};
+use crate::browse::Layout;
 use crate::caption::{self, Caption};
 use crate::compare::{self, Compare, Pane, Side};
 use crate::list::Row;
@@ -38,6 +39,8 @@ impl App {
         let Some(compare) = self.compare.take() else {
             return;
         };
+        // The grid comes back at the current photo.
+        self.reveal = true;
         // Crop mode has a zoom of its own, on one photo.
         if self.is_editing() {
             return;
@@ -72,6 +75,14 @@ impl App {
     /// `other`, while its photo is on screen. Crop mode and border mode show the current photo alone.
     pub(super) fn beside(&self) -> Option<usize> {
         self.other().filter(|_| !self.is_editing())
+    }
+
+    /// The layout on screen. Two photos side by side take the grid's place, with the strip under them.
+    pub(super) fn shown_layout(&self) -> Layout {
+        match self.compare {
+            Some(_) => Layout::Strip,
+            None => self.layout,
+        }
     }
 
     /// The photo at `index` becomes current. When the other side has it, that side becomes active.

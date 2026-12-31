@@ -25,9 +25,14 @@ const GAP: egui::Vec2 = egui::vec2(12.0, 3.0);
 const NAME_MIN: f32 = 90.0;
 const NAME_MIN_ON_ONE: f32 = 130.0;
 
-/// The least room for a tag on a line, and in a small caption, where it fits the tag's shortest text.
+/// The room for a tag on a line, and the least of it, which fits the tag's shortest text.
 const TAG_ROOM: f32 = 40.0;
-const SMALL_TAG_ROOM: f32 = 24.0;
+const TAG_MIN: f32 = 24.0;
+
+/// The least room that shows anything of a text. The start of a name fits in the first, and the dots of a
+/// text that's cut short in the second. With less, the zoom or a value of the exposure is left out.
+const NAME_LEAST: f32 = 30.0;
+const VALUE_LEAST: f32 = 14.0;
 
 /// The size of the blue dot before the active side's name, and the space after it.
 const DOT: f32 = 8.0;
@@ -80,54 +85,34 @@ enum Shape {
     One,
     /// The exposure on a line of its own.
     Two,
-    /// Small, as under the preview in the grid layout: the name, then the exposure and the mark on two
-    /// lines, from the left. The mark is at the right end. The zoom has no room there.
-    Small,
 }
 
 impl Shape {
     fn new(ui: &egui::Ui, width: f32) -> Shape {
-        let width = width - 2.0 * MARGIN.x;
-        let exposure = |shape: Shape| widest_exposure(ui, shape.least().1);
-        let zoom = slot(ui, WIDEST_ZOOM, &TextStyle::Body);
-        let rest = |name: f32| DOT + DOT_GAP + name + TAG_ROOM + zoom + 2.0 * GAP.x;
-        if exposure(Shape::One) + GAP.x + rest(NAME_MIN_ON_ONE) <= width {
+        let name = DOT + DOT_GAP + NAME_MIN_ON_ONE;
+        let texts = name + widest_exposure(ui) + slot(ui, WIDEST_ZOOM) + TAG_ROOM;
+        if texts + 3.0 * GAP.x + 2.0 * MARGIN.x <= width {
             Shape::One
-        } else if exposure(Shape::Two).max(rest(NAME_MIN)) <= width {
-            Shape::Two
         } else {
-            Shape::Small
+            Shape::Two
         }
     }
 
-    fn style(self) -> TextStyle {
+    /// The least space between two values. They stand closer where a line of their own needs the room.
+    fn least_gap(self) -> f32 {
         match self {
-            Shape::One | Shape::Two => TextStyle::Body,
-            Shape::Small => TextStyle::Small,
-        }
-    }
-
-    /// The least space between the text and the caption's sides, and between two values. They stand closer
-    /// where a line of their own needs the room.
-    fn least(self) -> (f32, f32) {
-        match self {
-            Shape::One => (MARGIN.x, GAP.x),
-            Shape::Two => (MARGIN.x, 8.0),
-            Shape::Small => (2.0, 4.0),
-        }
-    }
-
-    fn lines(self) -> usize {
-        match self {
-            Shape::One => 1,
-            Shape::Two => 2,
-            Shape::Small => 3,
+            Shape::One => GAP.x,
+            Shape::Two => 8.0,
         }
     }
 
     fn height(self, ui: &egui::Ui) -> f32 {
-        let lines = self.lines() as f32;
-        lines * ui.text_style_height(&self.style()) + (lines - 1.0) * GAP.y + 2.0 * MARGIN.y
+        let line = ui.text_style_height(&TextStyle::Body);
+        let lines = match self {
+            Shape::One => line,
+            Shape::Two => 2.0 * line + GAP.y,
+        };
+        lines + 2.0 * MARGIN.y
     }
 }
 
@@ -137,17 +122,16 @@ pub fn height(ui: &egui::Ui, width: f32) -> f32 {
 }
 
 /// The room a value takes, whatever its digits and whether it differs, so what's after it stays put.
-fn slot(ui: &egui::Ui, text: &str, style: &TextStyle) -> f32 {
-    let size = style.resolve(ui.style()).size;
+fn slot(ui: &egui::Ui, text: &str) -> f32 {
+    let size = TextStyle::Body.resolve(ui.style()).size;
     let fonts = [FontId::proportional(size), FontId::new(size, look::bold())];
     let [regular, bold] = fonts.map(|font| slots::fit(ui, text, &font));
     regular.max(bold).ceil()
 }
 
-/// The room for the widest exposure on a line, with `gap` between its values.
-fn widest_exposure(ui: &egui::Ui, gap: f32) -> f32 {
-    let widths = WIDEST.map(|text| slot(ui, text, &TextStyle::Body));
-    widths.iter().sum::<f32>() + 2.0 * gap
+/// The room for the widest exposure on one line with the rest.
+fn widest_exposure(ui: &egui::Ui) -> f32 {
+    WIDEST.map(|text| slot(ui, text)).iter().sum::<f32>() + 2.0 * GAP.x
 }
 
 /// A text laid out, and what's behind it or before it.
@@ -224,11 +208,10 @@ fn label(side: &str, caption: &Caption<'_>) -> String {
 /// The parts of the caption in `rect`, and the room each takes there.
 fn lay_out(ui: &egui::Ui, rect: egui::Rect, caption: &Caption<'_>) -> Vec<(Part, egui::Rect)> {
     let shape = Shape::new(ui, rect.width());
-    let style = shape.style();
-    let (margin, least_gap) = shape.least();
-    let inner = rect.shrink2(egui::vec2(margin, 0.0));
+    let least_gap = shape.least_gap();
+    let inner = rect.shrink2(egui::vec2(MARGIN.x, 0.0));
     let room = inner.width().max(0.0);
-    let font = style.resolve(ui.style());
+    let font = TextStyle::Body.resolve(ui.style());
     let bold = FontId::new(font.size, look::bold());
     let (text, dim) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
 
@@ -242,7 +225,7 @@ fn lay_out(ui: &egui::Ui, rect: egui::Rect, caption: &Caption<'_>) -> Vec<(Part,
             false => TextFormat::simple(font.clone(), dim),
         };
         Part {
-            width: slot(ui, &value.text, &style).min(room),
+            width: slot(ui, &value.text).min(room),
             galley: one_line(ui, &value.text, format, room),
             colour: dim,
             kind: PartKind::Text,
@@ -252,7 +235,10 @@ fn lay_out(ui: &egui::Ui, rect: egui::Rect, caption: &Caption<'_>) -> Vec<(Part,
     let values = |values: &[Option<Value>], mut room: f32| -> Vec<Part> {
         let mut parts = Vec::new();
         for it in values.iter().flatten() {
-            let part = value(it, room.max(0.0));
+            if room < VALUE_LEAST {
+                break;
+            }
+            let part = value(it, room);
             room -= part.width + least_gap;
             parts.push(part);
         }
@@ -261,7 +247,7 @@ fn lay_out(ui: &egui::Ui, rect: egui::Rect, caption: &Caption<'_>) -> Vec<(Part,
     let tag = |room: f32| {
         let tag = Tag::new(caption.mark?, caption.targets);
         let (fill, ink) = (tag.fill, tag.ink);
-        let galley = tag.text(ui, room, &style)?;
+        let galley = tag.text(ui, room, &TextStyle::Body)?;
         Some(Part {
             width: galley.size().x + 2.0 * TAG_PADDING.x,
             galley,
@@ -277,14 +263,14 @@ fn lay_out(ui: &egui::Ui, rect: egui::Rect, caption: &Caption<'_>) -> Vec<(Part,
         let format = TextFormat::simple(bold.clone(), colour);
         let room = (room - kind.indent()).max(0.0);
         Part {
-            width: slot(ui, caption.name, &style).min(room) + kind.indent(),
+            width: slot(ui, caption.name).min(room) + kind.indent(),
             galley: one_line(ui, caption.name, format, room),
             colour,
             kind,
         }
     };
 
-    let line_height = ui.text_style_height(&style);
+    let line_height = ui.text_style_height(&TextStyle::Body);
     let top = rect.center().y - shape.height(ui) / 2.0 + MARGIN.y;
     let mut placed = Vec::new();
     let mut place = |line: u8, mut left: f32, gap: f32, parts: Vec<Part>| {
@@ -303,8 +289,8 @@ fn lay_out(ui: &egui::Ui, rect: egui::Rect, caption: &Caption<'_>) -> Vec<(Part,
     let [shutter, aperture, iso] = caption.exposure.clone();
     match shape {
         Shape::One => {
-            let exposure = widest_exposure(ui, GAP.x);
-            let after = 2.0 * GAP.x + slot(ui, WIDEST_ZOOM, &style) + TAG_ROOM;
+            let exposure = widest_exposure(ui);
+            let after = 2.0 * GAP.x + slot(ui, WIDEST_ZOOM) + TAG_ROOM;
             // In the middle, as far as the name and what comes after it leave it there.
             let before = PartKind::Dotted.indent() + NAME_MIN_ON_ONE + GAP.x;
             let middle = rect.center().x - exposure / 2.0;
@@ -319,10 +305,14 @@ fn lay_out(ui: &egui::Ui, rect: egui::Rect, caption: &Caption<'_>) -> Vec<(Part,
             place(0, start, GAP.x, parts);
         }
         Shape::Two => {
-            // The name gives way to the zoom and the tag, and the tag to the least of the name.
+            // The name gives way to the zoom and the tag, and the tag to the least of the name. The tag's
+            // shortest text always has its room.
+            let least = PartKind::Dotted.indent() + NAME_LEAST + TAG_MIN + 2.0 * GAP.x;
+            let zoom = zoom.filter(|_| least + slot(ui, WIDEST_ZOOM) <= room);
             let zoom = values(&[zoom], room);
             let rest = room - width(&zoom, GAP.x) - GAP.x;
-            let tag = tag(rest - GAP.x - NAME_MIN - PartKind::Dotted.indent());
+            let beside_name = rest - GAP.x - NAME_MIN - PartKind::Dotted.indent();
+            let tag = tag(beside_name.max(TAG_MIN));
             let mut after: Vec<Part> = tag.into_iter().collect();
             after.extend(zoom);
             let mut first = vec![name(room - width(&after, GAP.x) - GAP.x)];
@@ -332,24 +322,6 @@ fn lay_out(ui: &egui::Ui, rect: egui::Rect, caption: &Caption<'_>) -> Vec<(Part,
             for (line, gap, parts) in [(0, GAP.x, first), (1, gap, second)] {
                 let start = rect.center().x - width(&parts, gap) / 2.0;
                 place(line, start, gap, parts);
-            }
-        }
-        Shape::Small => {
-            place(0, inner.left(), GAP.x, vec![name(room)]);
-            // The shutter gives way to the aperture, since its unit is what's cut first.
-            let aperture = values(&[aperture], room);
-            let kept = width(&aperture, 0.0) + least_gap;
-            let mut parts = values(&[shutter], room - kept);
-            parts.extend(aperture);
-            let gap = gap_in(&parts, room, least_gap);
-            place(1, inner.left(), gap, parts);
-            // The tag gives way to the ISO, which gives way to the tag's shortest text.
-            let beside = room - width(&values(std::slice::from_ref(&iso), room), 0.0);
-            let tag = tag((beside - least_gap).max(SMALL_TAG_ROOM));
-            let kept = tag.as_ref().map_or(0.0, |tag| tag.width + least_gap);
-            place(2, inner.left(), GAP.x, values(&[iso], room - kept));
-            if let Some(tag) = tag {
-                place(2, inner.right() - tag.width, GAP.x, vec![tag]);
             }
         }
     }
@@ -434,8 +406,9 @@ mod tests {
         (rect, lay_out(ui, rect, caption))
     }
 
-    /// The narrowest side in the grid layout, under a folder tree as narrow as it goes.
-    const NARROWEST: f32 = 83.0;
+    /// Each side's width in the smallest window, and beside a folder tree as wide as it goes there.
+    const SMALLEST_WINDOW: f32 = 244.0;
+    const NARROWEST: f32 = 105.0;
 
     #[test]
     fn nothing_overlaps_or_leaves_the_caption_at_any_width() {
@@ -475,8 +448,8 @@ mod tests {
                         let exposure_is_cut = parts
                             .iter()
                             .any(|it| is_cut(it) && !names.contains(&it.0.galley.text()));
-                        let is_small = Shape::new(ui, width) == Shape::Small;
-                        assert!(!exposure_is_cut || is_small, "{at}: the exposure is cut");
+                        let has_room = width >= SMALLEST_WINDOW;
+                        assert!(!exposure_is_cut || !has_room, "{at}: the exposure is cut");
                     }
                 }
             }
@@ -487,8 +460,8 @@ mod tests {
     fn a_dated_name_and_the_zoom_show_in_the_strip_of_a_window_as_small_as_it_goes() {
         in_a_window(|ui| {
             let mut shown = caption("2026-12-20_0022", ["1/8000 s", "f/2.8", "ISO 12800"], true);
-            // Each side's width in a window of 720 points, and of 1200 at the first start.
-            for width in [244.0, 483.0, 520.0] {
+            // The last two are for a window of 1200 points, as at the first start.
+            for width in [SMALLEST_WINDOW, 483.0, 520.0] {
                 shown.zoom = Some("100%".to_owned());
                 let (_, parts) = placed(ui, width, &shown);
                 let texts: Vec<_> = parts.iter().map(|(part, _)| part.galley.text()).collect();
@@ -514,9 +487,13 @@ mod tests {
                     let left = shown.map(|value| {
                         let mut of_value = parts.iter();
                         let found = of_value.find(|(part, _)| part.galley.text() == value.text);
-                        found.expect("a value").1.left()
+                        found.map(|(_, room)| room.left())
                     });
-                    (rect, left.collect::<Vec<_>>())
+                    let left: Vec<_> = left.collect();
+                    // The narrowest caption has no room for the last value.
+                    let all_show = left.iter().all(Option::is_some);
+                    assert_eq!(all_show, width > NARROWEST, "{width}: {left:?}");
+                    (rect, left)
                 };
                 assert_eq!(exposure(&one), exposure(&two), "{width}");
             }
