@@ -189,16 +189,17 @@ impl App {
     }
 
     /// Finds the folder's bursts again when its photos, their numbers or the setting for edited copies
-    /// changed (D-99, D-131).
+    /// changed (D-99, D-131). The ones from before stay until every photo has been read, so a burst
+    /// doesn't grow on screen.
     pub(super) fn update_bursts(&mut self) {
         let copies = self.settings.in_use.copies_in_bursts;
         let version = Some((self.details.version(), copies));
-        if self.bursts_found == version {
+        if self.bursts_found == version || self.stale || !self.details.are_all_done() {
             return;
         }
         if let Some(folder) = self.selected_folder() {
-            let frame = |key: &Path| self.details.frame(key);
-            self.bursts = Bursts::find(folder, &frame, copies, &self.bursts);
+            let frame = |key: &Path| self.details.get(key)?.frame;
+            self.bursts = Bursts::find(folder, &frame, copies);
             self.bursts_found = version;
         }
     }

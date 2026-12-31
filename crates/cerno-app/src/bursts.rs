@@ -1,5 +1,4 @@
-//! Each photo's place in its burst or bracket (D-99), kept up to date as the photos' numbers are read
-//! and as photos join and leave the folder. Kept apart from drawing, so it can be tested.
+//! Each photo's place in its burst or bracket (D-99). Kept apart from drawing, so it can be tested.
 //!
 //! The filter doesn't count here: a burst holds every frame that's in its folder, whether it shows or
 //! not.
@@ -46,69 +45,48 @@ pub struct Line {
 pub struct Bursts {
     /// By the photo's key. A whole folder is looked up at once, and whole strings hash faster than paths.
     places: HashMap<OsString, Place>,
-    /// The most frames that a burst with a place has.
+    /// The most frames that a burst has.
     most_frames: usize,
-    /// The last number given to a burst, or to photos that may be one. No two have the same.
+    /// How many there are, which is also the last one's number.
     count: u64,
 }
 
 impl Bursts {
-    /// Finds the bursts in `folder` and its subfolders. `frame_of` gives a photo's frame by its key,
-    /// as `Details::frame` does. While some haven't been read, the photos they decide on keep
-    /// the places they had `before`, so a burst shows whole or not at all. An edited copy has a place
-    /// only with `copies` on (D-131).
+    /// Finds the bursts in `folder` and its subfolders. `frame_of` gives a photo's frame by its key. An
+    /// edited copy has a place only with `copies` on (D-131).
     pub fn find(
         folder: &Folder,
-        frame_of: &impl Fn(&Path) -> Option<Option<Frame>>,
+        frame_of: &impl Fn(&Path) -> Option<Frame>,
         copies: bool,
-        before: &Bursts,
     ) -> Bursts {
-        let mut bursts = Bursts {
-            places: HashMap::new(),
-            most_frames: 0,
-            count: before.count,
-        };
-        bursts.add(folder, frame_of, copies, before);
-        bursts
+        let mut found = Bursts::default();
+        found.add(folder, frame_of, copies);
+        found
     }
 
-    fn add(
-        &mut self,
-        folder: &Folder,
-        frame_of: &impl Fn(&Path) -> Option<Option<Frame>>,
-        copies: bool,
-        before: &Bursts,
-    ) {
-        for mut run in bursts(folder.photos(), |photo| frame_of(photo.key()?)) {
+    fn add(&mut self, folder: &Folder, frame_of: &impl Fn(&Path) -> Option<Frame>, copies: bool) {
+        for mut burst in bursts(folder.photos(), |photo| frame_of(photo.key()?)) {
             self.count += 1;
-            run.photos.retain(|member| copies || !member.is_copy);
-            let frames = run.photos.len();
-            for (member, frame) in run.photos.iter().zip(1..) {
-                let Some(key) = member.photo.key() else {
-                    continue;
-                };
-                let place = if run.is_burst {
-                    Place {
+            burst.retain(|member| copies || !member.is_copy);
+            let frames = burst.len();
+            self.most_frames = self.most_frames.max(frames);
+            for (member, frame) in burst.iter().zip(1..) {
+                if let Some(key) = member.photo.key() {
+                    let place = Place {
                         burst: self.count,
                         frame,
                         frames,
-                    }
-                } else if let Some(place) = before.place(key) {
-                    place
-                } else {
-                    continue;
-                };
-                self.most_frames = self.most_frames.max(place.frames);
-                self.places.insert(key.into(), place);
+                    };
+                    self.places.insert(key.into(), place);
+                }
             }
         }
         for folder in folder.children() {
-            self.add(folder, frame_of, copies, before);
+            self.add(folder, frame_of, copies);
         }
     }
 
-    /// The photo's place in its burst, by its row's key. None when it isn't in one, or that isn't known
-    /// yet.
+    /// The photo's place in its burst, by its row's key. None when it isn't in one.
     pub fn place(&self, key: &Path) -> Option<Place> {
         self.places.get(key.as_os_str()).copied()
     }
@@ -140,7 +118,7 @@ mod tests {
     use super::*;
     use crate::marks::tests::rows;
 
-    /// A folder and the numbers of its photos, by their file names. One with none hasn't been read.
+    /// A folder and the numbers of its photos, by their file names.
     struct Shoot {
         tmp: tempfile::TempDir,
         numbers: HashMap<String, u32>,
@@ -181,13 +159,13 @@ mod tests {
             let frame = |key: &Path| {
                 let photo = key.strip_prefix(self.tmp.path()).unwrap();
                 let photo = photo.with_extension("");
-                let number = *self.numbers.get(photo.to_str().unwrap())?;
-                Some((number > 0).then_some(Frame {
+                let number = self.numbers[photo.to_str().unwrap()];
+                (number > 0).then_some(Frame {
                     number,
                     image_count: None,
-                }))
+                })
             };
-            self.bursts = Bursts::find(&folder, &frame, self.copies, &self.bursts);
+            self.bursts = Bursts::find(&folder, &frame, self.copies);
             photos.map(|photo| {
                 let place = self.bursts.place(&self.path(photo));
                 place.map_or("-".to_owned(), |place| place.label().replace("Burst ", ""))
@@ -211,42 +189,6 @@ mod tests {
         assert_eq!(shoot.update(all), ["1 of 3", "2 of 3", "-", "3 of 3"]);
         shoot.copies = true;
         assert_eq!(shoot.update(all), ["1 of 4", "2 of 4", "3 of 4", "4 of 4"]);
-        // While a number is unread, the others keep their places. The copy goes at once.
-        shoot.copies = false;
-        shoot.numbers.remove("c");
-        assert_eq!(shoot.update(all), ["1 of 4", "2 of 4", "-", "4 of 4"]);
-    }
-
-    #[test]
-    fn a_burst_shows_whole_once_its_numbers_are_read() {
-        let mut shoot = Shoot::new(&[("a", 1), ("b", 2), ("d", 0)]);
-        shoot.add("c");
-        let all = ["a", "b", "c", "d"];
-        assert_eq!(shoot.update(all), ["-"; 4]);
-        shoot.numbers.insert("c".into(), 3);
-        assert_eq!(shoot.update(all), ["1 of 3", "2 of 3", "3 of 3", "-"]);
-    }
-
-    #[test]
-    fn a_photo_that_joins_or_leaves_changes_its_burst_once_its_number_is_read() {
-        let mut shoot = Shoot::new(&[("a", 1), ("b", 2), ("d", 4)]);
-        let all = ["a", "b", "c", "d"];
-        assert_eq!(shoot.update(all), ["1 of 3", "2 of 3", "-", "3 of 3"]);
-        shoot.add("c");
-        assert_eq!(shoot.update(all), ["1 of 3", "2 of 3", "-", "3 of 3"]);
-        shoot.numbers.insert("c".into(), 3);
-        assert_eq!(shoot.update(all), ["1 of 4", "2 of 4", "3 of 4", "4 of 4"]);
-        std::fs::remove_file(shoot.path("b")).unwrap();
-        assert_eq!(shoot.update(all), ["1 of 3", "-", "2 of 3", "3 of 3"]);
-        for photo in ["c", "d"] {
-            std::fs::remove_file(shoot.path(photo)).unwrap();
-        }
-        assert_eq!(shoot.update(all), ["-"; 4], "one frame is left");
-        // They all have to be read again, as when the cache was emptied.
-        let mut shoot = Shoot::new(&[("a", 1), ("b", 2)]);
-        shoot.update([]);
-        shoot.numbers.clear();
-        assert_eq!(shoot.update(["a", "b"]), ["1 of 2", "2 of 2"]);
     }
 
     #[test]
