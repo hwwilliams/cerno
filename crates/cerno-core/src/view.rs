@@ -62,7 +62,7 @@ fn same_name(a: &OsStr, b: &OsStr) -> bool {
 }
 
 impl Folder {
-    /// The number of photos in this folder and every folder under it. The tree shows it (D-31).
+    /// The number of photos in this folder and every folder under it.
     pub fn total_photos(&self) -> usize {
         self.photos_in_view(&ExportFolder::None)
     }
