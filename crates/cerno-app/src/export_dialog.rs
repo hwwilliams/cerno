@@ -1437,6 +1437,28 @@ mod tests {
     }
 
     #[test]
+    fn with_a_filter_on_the_export_waits_until_every_mark_is_read() {
+        let mut shoot = shoot(&[Some(Mark::Delete), None]);
+        let rows = shoot.rows.clone();
+        let waiting = |shoot: &Shoot| {
+            let window = shoot.window();
+            let picked = Picked {
+                which: Some(Which::Shown),
+                ..Picked::new(&window)
+            };
+            Plan::new(&picked, &window, &mut NameCache::default()).waiting
+        };
+        shoot.marks.clear();
+        shoot.marks.read_now(&rows[0]);
+        assert_eq!(waiting(&shoot), None);
+        shoot.pick(Filter::Delete);
+        assert_eq!(waiting(&shoot), Some("Reading marks…"));
+        shoot.marks.read_now(&rows[1]);
+        shoot.show.update(&shoot.marks, &shoot.settings.targets);
+        assert_eq!(waiting(&shoot), None);
+    }
+
+    #[test]
     fn repeated_names_get_a_number_and_the_summary_says_so() {
         let shoot = shoot(&[None, None, None]);
         let window = shoot.window();
