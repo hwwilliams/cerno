@@ -159,7 +159,7 @@ pub(crate) fn list(dir: &Path) -> io::Result<Listing> {
 
 /// The photos directly in `dir`, sorted by base name. Subfolders are skipped. A link to a file
 /// counts as that file. A file that disappears during the scan, or a link to nothing, is skipped.
-/// An error on the folder itself, such as one that can be listed but not opened, is returned.
+/// An error on the folder itself is returned.
 pub fn scan_folder(dir: &Path) -> io::Result<Vec<Photo>> {
     Ok(pair(list(dir)?.files))
 }

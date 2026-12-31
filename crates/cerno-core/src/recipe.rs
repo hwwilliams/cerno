@@ -84,8 +84,8 @@ impl Listed for Recipe {
 
 /// The settings of a film recipe. Two photos have the same recipe when these are equal.
 ///
-/// A setting is None when the camera doesn't have it, as an older one has no clarity. Only the toning
-/// counts as 0 instead.
+/// A setting is None when the camera doesn't have it, as an older one has no clarity. The toning has
+/// its own rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecipeSettings {
     /// The film simulation, by the name `ShotDetails::film_simulation` gives it. None only when it's
@@ -386,7 +386,6 @@ impl RecipeSettings {
             // Written by hand, one may stand alone.
             white_balance_shift: (shift != [None; 2])
                 .then(|| shift.map(|steps| steps.unwrap_or(Steps(0)))),
-            // A recipe saved before Cerno read the toning has none.
             toning: (film.is_some_and(is_toned))
                 .then(|| toning.map(|steps| steps.unwrap_or(Steps(0)))),
         })
