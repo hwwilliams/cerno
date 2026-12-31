@@ -1,5 +1,6 @@
 //! A release on GitHub as its API describes it, and the files on it for each system.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{Error, Version, changes};
@@ -19,10 +20,11 @@ pub struct Release {
 }
 
 /// A file on a release.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Asset {
     pub name: String,
     /// Where the file downloads from.
+    #[serde(rename = "browser_download_url")]
     pub url: String,
     /// Its size in bytes, as GitHub gives it.
     pub size: u64,
@@ -68,6 +70,15 @@ pub struct Download<'a> {
     pub signature: &'a Asset,
 }
 
+/// What Cerno reads of a release as GitHub describes it.
+#[derive(Deserialize)]
+struct Described {
+    tag_name: String,
+    html_url: String,
+    body: Option<String>,
+    assets: Vec<Asset>,
+}
+
 impl Release {
     /// The release GitHub describes in `json`, the answer to a request for one release. A draft
     /// or a pre-release is an error, since neither is offered (D-78).
@@ -78,58 +89,31 @@ impl Release {
 
     pub(crate) fn from_value(value: &Value) -> Result<Release, Error> {
         let bad = |why: String| Error::Answer(why);
-        let text = |key: &str| value.get(key).and_then(Value::as_str);
         if !is_published(value) {
             return Err(bad("the release isn't a published one".into()));
         }
-        let tag = text("tag_name").ok_or_else(|| bad("the release has no tag".into()))?;
+        let told = Described::deserialize(value).map_err(|e| bad(e.to_string()))?;
+        let tag = told.tag_name;
         let version =
-            Version::parse(tag).ok_or_else(|| bad(format!("the tag {tag:?} isn't a version")))?;
-        let page = text("html_url").ok_or_else(|| bad("the release has no page".into()))?;
-        let files = value
-            .get("assets")
-            .and_then(Value::as_array)
-            .ok_or_else(|| bad("the release has no list of files".into()))?
-            .iter()
-            .map(|asset| {
-                let field = |key: &str| asset.get(key).and_then(Value::as_str).map(str::to_owned);
-                Some(Asset {
-                    name: field("name")?,
-                    url: field("browser_download_url")?,
-                    size: asset.get("size")?.as_u64()?,
-                })
-            })
-            .collect::<Option<_>>()
-            .ok_or_else(|| bad("a file on the release has no name, address or size".into()))?;
+            Version::parse(&tag).ok_or_else(|| bad(format!("the tag {tag:?} isn't a version")))?;
         Ok(Release {
             version,
-            page: page.to_owned(),
-            changes: changes::of_release(text("body").unwrap_or_default()),
-            files,
+            page: told.html_url,
+            changes: changes::of_release(&told.body.unwrap_or_default()),
+            files: told.assets,
         })
     }
 
     /// The release as GitHub would describe it, cut down to what `from_value` reads, so it can be
     /// kept and read back.
     pub(crate) fn to_value(&self) -> Value {
-        let assets: Vec<_> = self
-            .files
-            .iter()
-            .map(|file| {
-                serde_json::json!({
-                    "name": file.name,
-                    "browser_download_url": file.url,
-                    "size": file.size,
-                })
-            })
-            .collect();
         serde_json::json!({
             "tag_name": format!("v{}", self.version),
             "html_url": self.page,
             "draft": false,
             "prerelease": false,
             "body": self.changes,
-            "assets": assets,
+            "assets": self.files,
         })
     }
 
