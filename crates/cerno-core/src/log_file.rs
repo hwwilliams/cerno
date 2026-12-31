@@ -689,6 +689,9 @@ pub(crate) mod tests {
     #[test]
     fn a_log_that_cant_be_deleted_is_passed_over() {
         use std::os::unix::fs::PermissionsExt;
+        if crate::sidecar::tests::is_root() {
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let today = day("2027-01-20");
         let old = log_of(tmp.path(), day("2026-12-01"), 10);
