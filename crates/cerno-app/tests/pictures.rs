@@ -19,10 +19,14 @@ mod waits;
 /// The window's size. A set, modest size keeps the saved pictures small, since they stay in git.
 const SIZE: [f32; 2] = [800.0, 520.0];
 
-/// A photo of the shoot: its file name, its picture's colour and its mark.
+/// A photo of the shoot: its file name, its subfolder, its picture's colour, whether it's portrait and
+/// has a RAF, and its mark.
 struct Photo {
     name: &'static str,
+    subfolder: &'static str,
     rgb: [u8; 3],
+    portrait: bool,
+    raf: bool,
     mark: Option<cerno_core::Mark>,
     cropped: bool,
 }
@@ -30,7 +34,10 @@ struct Photo {
 const fn photo(name: &'static str, rgb: [u8; 3]) -> Photo {
     Photo {
         name,
+        subfolder: "",
         rgb,
+        portrait: false,
+        raf: false,
         mark: None,
         cropped: false,
     }
@@ -45,29 +52,42 @@ fn photos() -> Vec<Photo> {
             ..photo("DSCF0001", [196, 92, 60])
         },
         Photo {
+            portrait: true,
             mark: Some(cerno_core::Mark::Delete),
             ..photo("DSCF0002", [70, 130, 180])
         },
-        photo("DSCF0003", [110, 160, 90]),
+        Photo {
+            raf: true,
+            ..photo("DSCF0003", [110, 160, 90])
+        },
         Photo {
             mark: Some(cerno_core::Mark::Move("./picks".into())),
             cropped: true,
             ..photo("DSCF0004", [200, 170, 70])
         },
         photo("DSCF0005", [140, 100, 170]),
-        photo("DSCF0006", [90, 90, 90]),
+        Photo {
+            subfolder: "morning",
+            ..photo("DSCF0006", [90, 90, 90])
+        },
     ]
 }
 
-/// A 300 × 200 picture of `rgb`, with a white band across its middle for the clipped highlights.
-fn picture(rgb: [u8; 3]) -> Vec<u8> {
-    let (width, height) = (300, 200);
+/// The picture of `photo`, 300 × 200 or 200 × 300, with a white band across its middle for the clipped
+/// highlights.
+fn picture(photo: &Photo) -> Vec<u8> {
+    let (width, height) = if photo.portrait {
+        (200, 300)
+    } else {
+        (300, 200)
+    };
+    let band = height / 2 - 10..height / 2 + 10;
     let pixels: Vec<u8> = (0..height)
         .flat_map(|y| {
-            let colour = if (90..110).contains(&y) {
+            let colour = if band.contains(&y) {
                 [255; 3]
             } else {
-                rgb
+                photo.rgb
             };
             colour.repeat(width)
         })
@@ -81,10 +101,14 @@ fn shoot(view: &str, photos: &[Photo]) -> PathBuf {
     work_in_target();
     let folder = Path::new(view).join("shoot");
     fs::remove_dir_all(&folder).ok();
-    fs::create_dir_all(&folder).unwrap();
     for (minute, photo) in (1..).zip(photos) {
+        let folder = folder.join(photo.subfolder);
+        fs::create_dir_all(&folder).unwrap();
         let path = folder.join(format!("{}.jpg", photo.name));
-        fs::write(&path, picture(photo.rgb)).unwrap();
+        fs::write(&path, picture(photo)).unwrap();
+        if photo.raf {
+            fs::write(path.with_extension("raf"), "").unwrap();
+        }
         let when = std::time::UNIX_EPOCH + Duration::from_secs(60 * minute);
         let file = File::options().write(true).open(&path).unwrap();
         file.set_modified(when).unwrap();
@@ -314,7 +338,7 @@ fn settle_sides(harness: &mut Harness<'_, App>, photos: [&Photo; 2]) {
         let above = |photo: &Photo| {
             let label = format!("Picture of {}", photo.name);
             let side = harness.query_by_label(&label)?;
-            Some((side.rect().center() - egui::vec2(0.0, 40.0), photo.rgb))
+            Some((side.rect().center() - egui::vec2(0.0, 50.0), photo.rgb))
         };
         Some(vec![above(photos[0])?, above(photos[1])?])
     });
