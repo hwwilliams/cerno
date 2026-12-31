@@ -534,6 +534,13 @@ The settings file also has keys that Settings has no control for. `log_level` se
 log_level = "debug"
 ```
 
+`folder` under `[cache]` names another folder for the cache, with a full path that starts with `/`. Cerno uses it from its next start (D-115). The old folder keeps its cache until you delete it:
+
+```toml
+[cache]
+folder = "/mnt/ssd/cerno"
+```
+
 A move target's folder starts with `./` when it's inside the shoot. A full path starts with `~/` or `/`. Cerno makes a target's folder during a move when it isn't there (D-129). Two targets can't have the same folder, because a mark stores only the folder (D-41). A target with no name is called by its number, such as "Target 2".
 
 Size presets can be added, removed, and moved up or down. A preset with a long side of 0 keeps the photo's full size. An empty maximum file size means no limit.
