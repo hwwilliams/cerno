@@ -140,6 +140,23 @@ fn a_mark_in_full_view_goes_to_the_photo_shown_and_keeps_the_selection() {
 }
 
 #[test]
+fn the_strip_stays_where_its_scrolled_to_when_one_of_a_pair_leaves() {
+    // The first one shows the strip.
+    let (_tmp, mut harness) = found(200).next().unwrap();
+    let app = harness.state_mut();
+    app.current.pick(&app.rows, 0);
+    app.reveal = true;
+    assert!(on_screen(&mut harness));
+    harness.state_mut().compare_key();
+    harness.run_steps(5);
+    // The strip is still at the start.
+    harness.state_mut().go_to(199);
+    assert!(!on_screen(&mut harness));
+    harness.state_mut().stop_comparing();
+    assert!(!on_screen(&mut harness));
+}
+
+#[test]
 fn the_grid_comes_back_at_the_current_photo_when_one_of_a_pair_leaves() {
     // The second one shows the grid.
     let (_tmp, mut harness) = found(200).nth(1).unwrap();
