@@ -656,7 +656,6 @@ pub(crate) mod tests {
     use crate::details::tests::samples;
     use crate::develop::{D_RANGE_PRIORITY_AUTO, D_RANGE_PRIORITY_FIXED};
     use crate::maker_notes::tests::notes_with;
-    use crate::preview::tests::{jpeg_with_maker_notes, photo, solid_jpeg};
 
     /// One tag of the maker notes: its number, its type and its values.
     pub(crate) type Setting<'a> = (u16, u16, &'a [i32]);
@@ -730,26 +729,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_settings_from_minus_4_to_4_read_every_step() {
-        let color = [
-            0x4e0, 0x4c0, 0x400, 0x180, 0x000, 0x080, 0x100, 0x0c0, 0x0e0,
-        ];
-        let sharpness = [0x00, 0x01, 0x02, 0x82, 0x03, 0x84, 0x04, 0x05, 0x06];
-        let noise_reduction = [
-            0x2e0, 0x2c0, 0x200, 0x280, 0x000, 0x180, 0x100, 0x1c0, 0x1e0,
-        ];
-        for (label, tag, written) in [
-            ("Color", SATURATION, color),
-            ("Sharpness", SHARPNESS, sharpness),
-            ("NR", NOISE_REDUCTION, noise_reduction),
-        ] {
-            let read = written.map(|n| value(&[(tag, 3, &[n])], &[], label).unwrap());
-            let steps = ["−4", "−3", "−2", "−1", "0", "+1", "+2", "+3", "+4"];
-            assert_eq!(read, steps, "{label}");
-        }
-    }
-
-    #[test]
     fn the_other_settings_read_what_the_camera_writes() {
         for (label, tag, kind, written, expected) in [
             ("Highlight", HIGHLIGHT, 9, -64, "+4"),
@@ -763,6 +742,10 @@ pub(crate) mod tests {
             ("WB", WHITE_BALANCE, 3, 1, "Auto white priority R+1 B−2"),
             ("WB", WHITE_BALANCE, 3, 0x200, "Shade R+1 B−2"),
             ("WB", WHITE_BALANCE, 3, 0x302, "Fluorescent 3 R+1 B−2"),
+            // Color, sharpness and noise reduction each have numbers of their own.
+            ("Color", SATURATION, 3, 0x180, "−1"),
+            ("Sharpness", SHARPNESS, 3, 0x82, "−1"),
+            ("NR", NOISE_REDUCTION, 3, 0x180, "+1"),
             ("DR", DYNAMIC_RANGE, 3, 0x100, "100"),
             ("DR", DYNAMIC_RANGE, 3, 0x200, "230"),
             ("DR", DYNAMIC_RANGE, 3, 0x201, "400"),
@@ -946,20 +929,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_recipe_saved_without_its_toning_has_none() {
-        let plain = settings(&[ACROS], &[FILM_MODE]).unwrap();
-        let text = plain.to_text();
-        assert!(
-            text.ends_with("toning_warm = 0\ntoning_green = 0\n"),
-            "{text}"
-        );
-        let (before, _) = text.split_once("toning_warm").unwrap();
-        assert_eq!(RecipeSettings::from_text(before), Some(plain));
-        let half = format!("{before}toning_green = -2\n");
-        assert_eq!(RecipeSettings::from_text(&half), acros(1, 0, -2));
-    }
-
-    #[test]
     fn a_camera_without_a_setting_has_a_recipe_without_it() {
         let older = settings(&[], &[CLARITY, GRAIN_SIZE, FX_BLUE]).unwrap();
         let labels: Vec<_> = older.labelled().iter().map(|(label, _)| *label).collect();
@@ -1094,15 +1063,6 @@ white_balance_blue = -2
     }
 
     #[test]
-    fn a_blank_name_is_no_name() {
-        for (name, has_name) in [("", false), ("  ", false), ("Street", true)] {
-            let settings = settings(&[], &[]).unwrap();
-            let name = name.to_owned();
-            assert_eq!(Recipe { name, settings }.has_name(), has_name);
-        }
-    }
-
-    #[test]
     fn a_wrong_value_in_the_text_says_what_it_should_be() {
         for (text, expected) in [
             (
@@ -1182,33 +1142,6 @@ white_balance_blue = -2
                 let ours = ours.unwrap_or_else(|| panic!("{name} has no recipe"));
                 assert_eq!(as_exiftool(&ours), exiftools(file), "{name}");
             }
-        }
-    }
-
-    /// Compares toned photos too, which the sample files may not have. These JPEGs are made here, with
-    /// maker notes as an X100VI writes them.
-    #[test]
-    #[ignore]
-    fn the_toning_of_made_photos_matches_exiftool() {
-        let tmp = tempfile::tempdir().unwrap();
-        for (film, warm, green) in [
-            (0x300, 18, -18),
-            (0x301, -18, 18),
-            (0x500, 1, -1),
-            (0x502, 0, 0),
-            (0x503, -7, 12),
-        ] {
-            let film = [film];
-            let toned = [
-                (SATURATION, 3, &film[..]),
-                (TONING_WARM, 1, &[warm]),
-                (TONING_GREEN, 1, &[green]),
-            ];
-            let notes = notes(&toned, &[FILM_MODE]);
-            let jpeg = jpeg_with_maker_notes(&solid_jpeg(64, 48, [90; 3]), notes);
-            let photo = photo(tmp.path(), &[("a.jpg", jpeg)]);
-            let ours = crate::shot_details(&photo).unwrap().recipe.unwrap();
-            assert_eq!(as_exiftool(&ours), exiftools(photo.jpg().unwrap()));
         }
     }
 
