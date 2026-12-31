@@ -88,9 +88,6 @@ pub struct Settings {
     pub export_folder: String,
     /// The pattern export names files by, without the extension (D-46).
     pub name_pattern: String,
-    /// Whether export adds a number to the end when two photos would get the same name. When
-    /// it doesn't, the export is blocked (D-46).
-    pub number_repeated_names: bool,
     /// The metadata export leaves out of its files (D-12).
     pub remove_metadata: BTreeSet<Metadata>,
     /// The artist name export adds to its files. Empty for none (D-52).
@@ -125,7 +122,6 @@ impl Default for Settings {
             presets: Preset::defaults(),
             export_folder: "./export".to_owned(),
             name_pattern: "{name}_{preset}".to_owned(),
-            number_repeated_names: true,
             remove_metadata: BTreeSet::from([Metadata::Gps, Metadata::SerialNumbers]),
             artist: String::new(),
             copyright: String::new(),
@@ -231,7 +227,6 @@ impl Settings {
             presets,
             export_folder,
             name_pattern,
-            number_repeated_names,
             remove_metadata,
             artist,
             copyright,
@@ -270,11 +265,6 @@ impl Settings {
         copy_change(presets, &before.presets, &mut now.presets);
         copy_change(export_folder, &before.export_folder, &mut now.export_folder);
         copy_change(name_pattern, &before.name_pattern, &mut now.name_pattern);
-        copy_change(
-            number_repeated_names,
-            &before.number_repeated_names,
-            &mut now.number_repeated_names,
-        );
         copy_set_changes(
             remove_metadata,
             &before.remove_metadata,
@@ -399,7 +389,6 @@ impl Settings {
         let (export, inline_export) = section(doc.as_table_mut(), false, "export");
         set(export, "folder", self.export_folder.as_str());
         set(export, "name_pattern", self.name_pattern.as_str());
-        set(export, "number_repeated_names", self.number_repeated_names);
         write_list(export, "presets", &self.presets, inline_export);
 
         let (metadata, metadata_inline) = section(doc.as_table_mut(), false, "metadata");
@@ -595,9 +584,6 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
         }
         if let Some(pattern) = text("name_pattern")? {
             pattern.clone_into(&mut settings.name_pattern);
-        }
-        if let Some(on) = switch(export, "export.number_repeated_names")? {
-            settings.number_repeated_names = on;
         }
         if let Some(presets) = export.get("presets") {
             settings.presets = list_in(presets, "export.presets")?;
@@ -1495,7 +1481,6 @@ mod tests {
             ],
             export_folder: "~/Exports/été".into(),
             name_pattern: "{date}-{n} \"{name}\"".into(),
-            number_repeated_names: false,
             remove_metadata: BTreeSet::from([Metadata::Lens, Metadata::MakerNotes]),
             artist: "Ana \"AL\" Lima".into(),
             copyright: "© 2026 Ana Lima".into(),
@@ -1603,7 +1588,6 @@ capture_time = false
 [export]
 folder = "./export"
 name_pattern = "{name}_{preset}"
-number_repeated_names = true
 
 [[export.presets]]
 name = "24 MP"
@@ -2008,7 +1992,6 @@ limit_mb = 500
             r#"[export]
 folder = "./export"
 name_pattern = "{name}_{preset}"
-number_repeated_names = true
 
 # For the lab
 [[export.presets]]
@@ -2329,10 +2312,6 @@ presets = [ # mine
                 "viewing.overlay.lens should be true or false",
             ),
             ("[export]\nfolder = 1", "export.folder should be text"),
-            (
-                "[export]\nnumber_repeated_names = 1",
-                "export.number_repeated_names should be true or false",
-            ),
             (
                 "[[export.presets]]\nname = \"A\"\n[[export.presets]]\nquality = \"high\"",
                 "export.presets[2].quality should be a whole number from 0 to 4294967295",
