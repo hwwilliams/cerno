@@ -54,7 +54,6 @@ impl Open {
             .clamping(egui::SliderClamping::Edits)
             .show_value(false);
         look::slider(ui, slider).labelled_by(title.id);
-        ui.weak("0% shows the whole photo. 100% shows only the crop.");
 
         ui.add_space(16.0);
         ui.label(look::bold_text("Shot details"));
@@ -88,7 +87,6 @@ impl Open {
 
         ui.add_space(16.0);
         ui.label(look::bold_text("Last folder"));
-        ui.weak("While this is off, Cerno starts with no folder open.");
         ui.add_space(8.0);
         look::checkbox(ui, &mut self.draft.open_last_folder, LAST);
     }
