@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 mod socket;
 
 #[cfg(target_os = "linux")]
-pub use socket::{Claimed, Server, Start, claim, folder, start};
+pub use socket::{Claimed, Server, Start, folder, start};
 
 /// What a later start asks of the Cerno that runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
