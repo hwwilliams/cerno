@@ -121,8 +121,21 @@ fn a_photo_goes_to_the_place_of_its_own_time_once_its_file_can_be_read() {
         order(h) == "b a"
     });
 
+    // b's time was read in full, so its new one isn't looked for. Were it, b would go first again.
+    // macOS may tell of this as a write, which is a reason to look.
+    if cfg!(target_os = "linux") {
+        // As a backup tool does it. A new saved time alone counts as a write, and so does closing a
+        // file that was opened to write.
+        let time = std::time::UNIX_EPOCH + dec_30 - day(15);
+        let times = fs::FileTimes::new().set_accessed(time).set_modified(time);
+        File::open(&b).unwrap().set_times(times).unwrap();
+    }
     allow(&a, 0o600);
     waits::until(&mut harness, "a by the time it was taken", |h| {
         order(h) == "a b"
     });
+    // Each time comes by itself, so one that was read again may be a moment behind.
+    std::thread::sleep(Duration::from_millis(200));
+    harness.step();
+    assert_eq!(order(&mut harness), "a b");
 }

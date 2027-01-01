@@ -622,5 +622,5 @@ A signal that asks Cerno to quit closes the window (`a_signal_to_quit_closes_the
 These are transitions that Cerno gets wrong or lacks today:
 
 - After an undo on photos that weren't read yet, a mark key goes by marks that aren't known (#474).
-- A photo that is a link isn't loaded again when the file it leads to changes (#510).
+- A photo that is a link isn't loaded again when the file it leads to changes, or when its permissions do (#510).
 - A link to a drive that doesn't answer can hold up the news of every other photo (#511).
