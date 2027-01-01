@@ -67,6 +67,16 @@ impl Preview {
         let already = turned_already(photo, &self.header);
         self.turned_by(Some(rest_of_turn(already, shown)))
     }
+
+    /// The photo's whole JPEG, turned to show in `turned`, or the camera's way up when that's None.
+    /// Also gives that orientation, which a focus point counts on, and `turned_already`, which a
+    /// crop needs.
+    pub fn shown_as(self, photo: &Photo, turned: Option<u16>) -> (Preview, u16, u16) {
+        let (camera, already) = camera_and_already(photo, &self.header);
+        let shown = turned.unwrap_or(camera);
+        let jpeg = self.turned_by(Some(rest_of_turn(already, shown)));
+        (jpeg, shown, already)
+    }
 }
 
 /// The EXIF orientation that the pixels of the photo's JPEG have been turned by since the camera
@@ -142,7 +152,7 @@ pub(crate) fn preview(photo: &Photo) -> io::Result<Preview> {
             // have been turned, with or without a RAF to say so.
             let header = preview.header;
             let tall = header.size.is_some_and(|(width, height)| height > width);
-            let upright = tall && matches!(header.orientation, None | Some(1));
+            let upright = tall && may_be_turned(&header);
             if preview.shape.is_some() && (upright || turned_already(photo, &header) != 1) {
                 return whole_jpeg(jpg);
             }
@@ -160,17 +170,17 @@ pub(crate) fn exif_orientation(tiff: Vec<u8>) -> Option<u16> {
 }
 
 /// The orientation that one directory of an EXIF block gives: the picture's, or its thumbnail's.
-fn orientation_in(exif: &Exif, directory: In) -> Option<u16> {
+pub(crate) fn orientation_in(exif: &Exif, directory: In) -> Option<u16> {
     exif.get_field(Tag::Orientation, directory)
         .and_then(|f| f.value.get_uint(0))
         .and_then(|o| u16::try_from(o).ok())
         .filter(|o| (1..=8).contains(o))
 }
 
-/// The EXIF orientation the camera gave the photo, from 1 to 8: its JPEG's, or its RAF's when the
-/// JPEG has none, as for the picture (D-97). A photo with neither is upright. It counts on the
-/// picture as the camera stored it, and so do the turn and the crop in the sidecar. The pixels of a
-/// JPEG may already be turned (`turned_already`), and then it's the RAF's.
+/// The EXIF orientation the camera gave the photo, from 1 to 8. It counts on the picture as the
+/// camera stored it, and so do the turn and the crop in the sidecar. It's the JPEG's own, or the
+/// RAF's when the JPEG has none or its pixels were already turned (D-97). A JPEG whose header can't
+/// be read gives way to the RAF. A photo that gives no orientation is upright.
 pub(crate) fn camera_orientation(photo: &Photo) -> io::Result<u16> {
     let jpg = match photo.jpg().map(jpeg_header) {
         Some(Ok(header)) => return Ok(camera_and_already(photo, &header).0),
@@ -476,13 +486,7 @@ impl Headers {
 
     /// The EXIF orientation, or 1 (upright) when there is none.
     fn orientation(&self) -> u16 {
-        self.read_orientation().unwrap_or(1)
-    }
-
-    /// The EXIF orientation, or None when there's no EXIF, it won't parse, or its orientation is
-    /// missing or out of range.
-    fn read_orientation(&self) -> Option<u16> {
-        exif_orientation(self.exif.clone()?)
+        self.exif.clone().and_then(exif_orientation).unwrap_or(1)
     }
 
     /// The JPEG in the FlashPix stream `/FUJIFILM/Preview`, or `None` when there's none.

@@ -187,7 +187,13 @@ pub fn camera_jpeg_of(width: usize, height: usize, preview: Option<(usize, usize
 /// `picture_jpeg` with EXIF from an X-T5 that holds the shot details Cerno shows and the maker
 /// notes it reads. The EXIF leaves the picture upright.
 pub fn upright_camera_jpeg(width: usize, height: usize, pixels: &[u8]) -> Vec<u8> {
-    let fields = camera_fields(u32_of(width), u32_of(height), 1);
+    turned_camera_jpeg(width, height, pixels, 1)
+}
+
+/// `upright_camera_jpeg` whose EXIF asks for `orientation`. A camera stores a portrait wider than
+/// tall and asks for the turn this way.
+pub fn turned_camera_jpeg(width: usize, height: usize, pixels: &[u8], orientation: u16) -> Vec<u8> {
+    let fields = camera_fields(u32_of(width), u32_of(height), orientation);
     with_blocks(&picture_jpeg(width, height, pixels), |out| {
         segment(out, 0xE1, &exif_block(&fields));
     })
