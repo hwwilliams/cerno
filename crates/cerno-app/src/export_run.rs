@@ -12,7 +12,9 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::SystemTime;
 
-use cerno_core::export::{Export, Exported, Found, IfTaken, OutputFolder, export_photo};
+use cerno_core::export::{
+    Export, Exported, Found, IfTaken, OutputFolder, export_photo, is_own_file_error,
+};
 use cerno_core::names::{Named, Names, file_name};
 use cerno_core::{ExportFolder, MetadataChoices, Photo, Scanned};
 use eframe::egui;
@@ -446,7 +448,9 @@ fn export_one(
             (_, None) => {}
             (IfExists::Number, Some(Err(e))) if taken(&e) => {}
             (IfExists::Skip, Some(Err(e))) if taken(&e) => return Ok(Done::Skipped),
-            (IfExists::Replace, Some(Err(e))) if taken(&e) => return Err(came_since()),
+            (IfExists::Replace, Some(Err(e))) if taken(&e) && !is_own_file_error(&e) => {
+                return Err(came_since());
+            }
             (_, Some(done)) => {
                 if done.is_ok() {
                     folders.saved.insert(saved);
@@ -789,6 +793,28 @@ mod tests {
             Some("Exported 2 photos to each photo's own folder.")
         );
         assert_eq!(files(&shoot), ["a.jpg", "a_2.jpg", "b.jpg", "b_2.jpg"]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_to_the_photo_itself_under_the_exports_name_gives_that_reason() {
+        let (_tmp, shoot, photos, mut scan) = shoot(&["a"]);
+        let out = shoot.join("export");
+        fs::create_dir(&out).unwrap();
+        std::os::unix::fs::symlink(shoot.join("a.jpg"), out.join("a.jpg")).unwrap();
+        let before = fs::read(shoot.join("a.jpg")).unwrap();
+        let why = "Can't export a: that's the name of one of the photo's own files";
+        // The link is there when Export is pressed, or it comes after.
+        for came_after in [false, true] {
+            let mut replace = order(&mut scan, &shoot, &photos, "./export", "{name}");
+            replace.if_exists = IfExists::Replace;
+            if came_after {
+                replace.pressed = SystemTime::UNIX_EPOCH;
+            }
+            assert_eq!(run(replace).problems(), [why], "{came_after}");
+        }
+        assert_eq!(fs::read(shoot.join("a.jpg")).unwrap(), before);
+        assert!(out.join("a.jpg").symlink_metadata().unwrap().is_symlink());
     }
 
     #[test]
