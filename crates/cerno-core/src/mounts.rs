@@ -46,9 +46,13 @@ pub(crate) fn real(folder: &Path) -> Option<PathBuf> {
 /// has no links in it.
 #[cfg(target_os = "linux")]
 pub(crate) fn top_of(folder: &Path, mounted: &[u8]) -> Option<PathBuf> {
-    places(mounted, 4)
-        .filter(|place| folder.starts_with(place))
-        .max_by_key(|place| place.components().count())
+    deepest(places(mounted, 4), folder)
+}
+
+/// The deepest of the `places` that holds `path`.
+pub(crate) fn deepest(places: impl Iterator<Item = PathBuf>, path: &Path) -> Option<PathBuf> {
+    let holds = places.filter(|place| path.starts_with(place));
+    holds.max_by_key(|place| place.components().count())
 }
 
 /// Does what `missing_disk` does, from the text of the two files. `folder` and `from` have no links in

@@ -190,15 +190,25 @@ impl Watching {
         listing
     }
 
-    /// The stamp of the file at `path`, or of the one it links to. None when there's no file, or the
-    /// drive of the link doesn't answer.
-    fn stamp(&mut self, path: &Path) -> Option<Stamp> {
-        let own = std::fs::symlink_metadata(path).ok()?;
-        if !own.is_symlink() {
-            return Some(Stamp::of_meta(&own));
-        }
-        let (_, file) = self.links.ask(&[path.to_path_buf()]).pop()?;
-        file.as_ref().map(Stamp::of_meta)
+    /// The stamp of each file, or of the one it links to, in the same order. None when there's no
+    /// file, or the drive of the link doesn't answer.
+    fn stamps(&mut self, paths: &[PathBuf]) -> Vec<Option<Stamp>> {
+        let mut links = Vec::new();
+        // None for a link, until all of them are followed at once.
+        let own: Vec<Option<Option<Stamp>>> = (paths.iter())
+            .map(|path| match std::fs::symlink_metadata(path) {
+                Ok(meta) if meta.is_symlink() => {
+                    links.push(path.clone());
+                    None
+                }
+                meta => Some(meta.ok().map(|meta| Stamp::of_meta(&meta))),
+            })
+            .collect();
+        let mut followed = self.links.ask(&links).into_iter();
+        let mut next = || followed.next()?.1.as_ref().map(Stamp::of_meta);
+        own.into_iter()
+            .map(|stamp| stamp.unwrap_or_else(&mut next))
+            .collect()
     }
 
     /// Watches `folder`, and gives whether another folder had its place when it was last listed. One
@@ -460,12 +470,12 @@ struct Files {
 
 impl Files {
     /// Whether the new file at `path` has to wait until it's whole.
-    fn holds(&mut self, path: &Path, stamp: Option<Stamp>) -> bool {
+    fn holds(&mut self, path: &Path, stamp: impl FnOnce() -> Option<Stamp>) -> bool {
         if self.held.contains_key(path) {
             return true;
         }
         // Written so lately that word of it may still be on its way.
-        let file = Unsettled::new(stamp, false, true);
+        let file = Unsettled::new(stamp(), false, true);
         let recent = file.stamp.is_some_and(|stamp| stamp.is_recent(SETTLE));
         if recent {
             self.held.insert(path.to_path_buf(), file);
@@ -478,12 +488,11 @@ impl Files {
         if !Stamp::of(folder).is_some_and(|stamp| stamp.is_recent(FILLED_LATELY)) {
             return;
         }
-        let stamps = Stamps::of(listing);
         // Side by side, since a network drive answers slowly.
         let files = listing.files.par_iter();
         let files = files.filter(|path| file_type(path).is_some());
         let recent = files.filter_map(|path| {
-            let file = Unsettled::new(stamps.get(path), false, false);
+            let file = Unsettled::new(listing.stamp(path), false, false);
             let recent = file.stamp.is_some_and(|stamp| stamp.is_recent(SETTLE));
             recent.then(|| (path.clone(), file))
         });
@@ -499,25 +508,6 @@ impl Files {
         }
         self.sent = self.held.keys().cloned().collect();
         out.send(Update::Unsettled(self.sent.clone()))
-    }
-}
-
-/// The stamps of a listing's files. Those of links are as they were followed, so that no link is
-/// followed here.
-struct Stamps<'a>(HashMap<&'a Path, Option<Stamp>>);
-
-impl<'a> Stamps<'a> {
-    fn of(listing: &'a Listing) -> Stamps<'a> {
-        let links = listing.links.iter();
-        let stamp = |(link, file): &'a (PathBuf, Option<std::fs::Metadata>)| {
-            (link.as_path(), file.as_ref().map(Stamp::of_meta))
-        };
-        Stamps(links.map(stamp).collect())
-    }
-
-    fn get(&self, path: &Path) -> Option<Stamp> {
-        let link = self.0.get(path).copied();
-        link.unwrap_or_else(|| Stamp::of(path))
     }
 }
 
@@ -754,8 +744,11 @@ impl<'a> Follower<'a> {
             return false;
         }
         self.sort_seen();
-        for (path, file) in &mut self.files.held {
-            file.look(self.watching.stamp(path));
+        let held: Vec<PathBuf> = self.files.held.keys().cloned().collect();
+        for (path, stamp) in held.iter().zip(self.watching.stamps(&held)) {
+            if let Some(file) = self.files.held.get_mut(path) {
+                file.look(stamp);
+            }
         }
         let folders = std::mem::take(&mut self.again);
         let is_whole =
@@ -864,6 +857,7 @@ impl<'a> Follower<'a> {
     /// Sorts what was heard into files to look at and folders to read again.
     fn sort_seen(&mut self) {
         self.find_unheard();
+        let mut files = Vec::new();
         for (path, whole) in std::mem::take(&mut self.seen) {
             if self.folders.contains_key(&path) {
                 // It may be another folder by the same name, and then those under it are too.
@@ -873,9 +867,22 @@ impl<'a> Follower<'a> {
             } else if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
                 self.dirty.extend(self.known(&path));
             } else if file_type(&path).is_some() {
-                // Its folder is read again once it has settled.
-                let new = || Unsettled::new(self.watching.stamp(&path), whole, true);
-                let file = self.files.held.entry(path.clone()).or_insert_with(new);
+                files.push((path, whole));
+            }
+        }
+        // Their folders are read again once they have settled. Those not held yet are stamped
+        // together.
+        let new: Vec<PathBuf> = (files.iter().map(|(path, _)| path))
+            .filter(|path| !self.files.held.contains_key(*path))
+            .cloned()
+            .collect();
+        let stamps = self.watching.stamps(&new);
+        for (path, stamp) in new.into_iter().zip(stamps) {
+            let file = Unsettled::new(stamp, false, true);
+            self.files.held.insert(path, file);
+        }
+        for (path, whole) in files {
+            if let Some(file) = self.files.held.get_mut(&path) {
                 file.whole = whole;
                 file.changed = true;
             }
@@ -1171,16 +1178,15 @@ fn named<'a>(photos: &'a [Photo], base: &OsStr) -> &'a [Photo] {
 fn taken_in(files: &mut Files, old: &[Photo], mut listing: Listing, whole: &Whole) -> Vec<PathBuf> {
     let mut old: HashSet<&Path> = old.iter().flat_map(Photo::files).collect();
     let mut listed = std::mem::take(&mut listing.files);
-    let stamps = Stamps::of(&listing);
     listed.retain(|path| {
         // Taken out of the old ones, which leaves those that went missing.
         let is_old = old.remove(path.as_path());
         file_type(path).is_some()
-            && (is_old || whole.has(path) || !files.holds(path, stamps.get(path)))
+            && (is_old || whole.has(path) || !files.holds(path, || listing.stamp(path)))
     });
     for path in old.into_iter().filter(|path| !whole.has(path)) {
         // It may have gone too lately to be heard of.
-        let new = || Unsettled::new(stamps.get(path), false, true);
+        let new = || Unsettled::new(listing.stamp(path), false, true);
         files.held.entry(path.to_path_buf()).or_insert_with(new);
         listed.push(path.to_path_buf());
     }
@@ -1206,7 +1212,7 @@ pub(crate) mod tests {
     use crate::stream::{Scan, Scanned};
 
     /// A folder holding these files, saved long enough ago to count as whole.
-    fn shoot(files: &[&str]) -> tempfile::TempDir {
+    pub(crate) fn shoot(files: &[&str]) -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
         for file in files {
             add(tmp.path(), file);
