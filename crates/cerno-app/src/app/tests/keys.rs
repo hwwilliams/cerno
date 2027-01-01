@@ -4,8 +4,7 @@ use super::*;
 
 #[test]
 fn the_key_list_opened_with_space_stays_open_while_space_is_held() {
-    let app = App::new(&egui::Context::default(), None, None);
-    let mut harness = crate::one_device::builder().build_eframe(|cc| styled(cc, app));
+    let mut harness = empty_window([800.0, 600.0]);
     harness.run();
     harness.get_by_label("Keys").focus();
     harness.run();

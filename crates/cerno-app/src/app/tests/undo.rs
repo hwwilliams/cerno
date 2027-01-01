@@ -145,27 +145,6 @@ fn goes_to_the_last_one_left(folder: &str, there: &str) {
     assert_eq!(app.selected.as_deref(), Some(day1.as_path()));
 }
 
-/// Marks `gone` for delete in the folder shown, deletes its file, goes to the photo at `to`, and
-/// undoes that.
-fn undo_for_a_photo_that_is_gone(tmp: &Path, app: &mut App, gone: &str, to: usize) {
-    let gone = tmp.join(gone);
-    let i = app.rows.iter().position(|row| row.key == gone).unwrap();
-    app.current.pick(&app.rows, i);
-    app.mark(MarkKey::Delete);
-    wait_until_written(app);
-    app.poll_marks();
-    fs::remove_file(&gone).unwrap();
-    waits::until_true("the list without the photo", || {
-        app.refresh();
-        app.update_rows();
-        app.rows.iter().all(|row| row.key != gone)
-    });
-    app.current.pick(&app.rows, to);
-    app.undo();
-    app.refresh();
-    app.update_rows();
-}
-
 #[test]
 fn undo_for_a_photo_that_is_gone_keeps_the_current_photo() {
     // In the folder shown, and in one of its subfolders.
@@ -173,7 +152,22 @@ fn undo_for_a_photo_that_is_gone_keeps_the_current_photo() {
         let tmp = shoot(&[gone, "b.jpg", "c.jpg", "d.jpg"]);
         let mut app = with_picks(tmp.path());
         read_marks(&mut app);
-        undo_for_a_photo_that_is_gone(tmp.path(), &mut app, gone, 1);
+        let path = tmp.path().join(gone);
+        let i = app.rows.iter().position(|row| row.key == path).unwrap();
+        app.current.pick(&app.rows, i);
+        app.mark(MarkKey::Delete);
+        wait_until_written(&app);
+        app.poll_marks();
+        fs::remove_file(&path).unwrap();
+        waits::until_true("the list without the photo", || {
+            app.refresh();
+            app.update_rows();
+            app.rows.iter().all(|row| row.key != path)
+        });
+        app.current.pick(&app.rows, 1);
+        app.undo();
+        app.refresh();
+        app.update_rows();
         assert_eq!(shown(&app), "bCd", "{gone}");
         assert_eq!(app.selected.as_deref(), Some(tmp.path()), "{gone}");
     }

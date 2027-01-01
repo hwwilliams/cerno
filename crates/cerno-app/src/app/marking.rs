@@ -9,7 +9,7 @@ use super::{App, display_name};
 use crate::browse::{self, Move};
 use crate::list::{self, Row};
 use crate::marks::{self, Finished, Given, MarkKey, Marks, ToUndo};
-use crate::show::{Filter, Show};
+use crate::show::Filter;
 
 /// How long a mark key or U may hold up the window, to read sidecars or to wait for them to be written.
 pub(super) const MARKS_READ_FOR: Duration = Duration::from_millis(100);
@@ -296,18 +296,18 @@ impl App {
     /// the filter hides. Gives the row it has now, when it's still there.
     fn go_back_to(&mut self, row: &Row, group: &[Row]) -> Option<Row> {
         // It may have got, lost or changed its JPEG since, and then its row has another key.
-        let row_now = |show: &Show| {
-            let photos = show.photos();
+        let row_now = |photos: &[Row]| {
             let found = browse::find_again(photos, row);
             Some(photos[found.or_else(|| browse::row_of(photos, &row.key))?].clone())
         };
-        let mut now = row_now(&self.show);
+        let mut now = row_now(self.show.photos());
         if now.is_none()
             && let Some(folder) = row.key.parent()
             // With its folder open, a photo that's gone leaves the view where it is. One that's still
             // there is in an export folder, which the folders above leave out (D-31).
             && (!self.selected.as_deref().is_some_and(|open| folder.starts_with(open))
-                || browse::FindAgain::new(&self.every_row()).row(row).is_some())
+                || (self.scan.as_ref())
+                    .is_some_and(|scan| row_now(&list::rows(scan.scanned(), folder)).is_some()))
         {
             // One picked earlier in this frame is still the last viewed in the folder it leaves.
             self.keep_viewed();
@@ -318,7 +318,7 @@ impl App {
             // Takes in the folder's photos now, for the next key and for scrolling to this one.
             self.picked_folder = true;
             self.refresh();
-            now = row_now(&self.show);
+            now = row_now(self.show.photos());
         }
         if let Some(now) = &now {
             self.show.keep(&now.key);
