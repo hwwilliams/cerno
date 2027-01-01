@@ -1453,6 +1453,10 @@ impl Marks {
                     break;
                 }
                 drop(queue);
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a thread has no join with a deadline"
+                )]
                 thread::sleep(Duration::from_millis(10));
             }
         }
