@@ -2037,6 +2037,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_hidden_folder_or_file_that_goes_meanwhile_isnt_told() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut stays = Vec::new();
+        assert!(!bring_back(&[tmp.path().join("gone")], &mut stays));
+        assert!(stays.is_empty());
+
+        let room = hidden_folder(tmp.path()).unwrap();
+        let hidden = room.join("a");
+        fs::write(&hidden, "mine").unwrap();
+        // The file goes once its name is taken for it.
+        hooks::NO_SAFE_RENAME.set(true);
+        hooks::on_claim(move |_| fs::remove_file(&hidden).unwrap());
+        assert!(!bring_back(std::slice::from_ref(&room), &mut stays));
+        assert!(stays.is_empty());
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn a_hidden_folder_in_use_is_left_alone() {
         let tmp = tempfile::tempdir().unwrap();
         // An empty one may be about to get a file.
