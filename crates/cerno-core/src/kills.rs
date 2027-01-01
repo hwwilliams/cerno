@@ -430,13 +430,13 @@ impl States {
 /// puts in it before the file gets its name, and such a folder holds a file on its way to be deleted.
 /// `file::TempFile::name` gives them their names.
 fn temp(path: &Path) -> Option<&'static str> {
-    use crate::file::is_temp_name as is_temp;
+    use crate::file::is_temp_name;
     let mut names = path.iter().rev();
-    if names.next().is_some_and(is_temp) {
+    if names.next().is_some_and(is_temp_name) {
         return Some("a hidden temp file or folder");
     }
     names
-        .any(is_temp)
+        .any(is_temp_name)
         .then_some("a file in a hidden folder, on its way to be deleted")
 }
 

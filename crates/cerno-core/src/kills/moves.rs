@@ -7,10 +7,11 @@ use std::path::Path;
 
 use super::{Write, kill_tests, tiny_jpeg};
 use crate::crash::{child_folder, run_child};
-use crate::file::hooks;
+use crate::file::{hooks, is_temp_name};
 use crate::preview::tests::raf_with;
-use crate::sidecar::tests::photo;
-use crate::{Mark, Scan, Turn, move_photo, scan_folder, turn_photo, write_mark};
+use crate::sidecar::tests::{names, photo};
+use crate::watch::tests::watch;
+use crate::{Mark, Turn, move_photo, scan_folder, turn_photo, write_mark};
 
 /// The photos that are moved, by their base names.
 const PHOTOS: [&str; 3] = ["a", "b", "c"];
@@ -21,6 +22,13 @@ const PICKS: &str = "picks";
 
 /// What is added to each file, so a move that copies it takes long enough to be killed partway.
 const LARGE: usize = 4 << 20;
+
+/// The base name and extension of each file of the photos.
+fn files() -> impl Iterator<Item = (&'static str, &'static str)> {
+    PHOTOS
+        .into_iter()
+        .flat_map(|base| ["raf", "jpg"].map(|ext| (base, ext)))
+}
 
 /// The contents of a photo's file, each unlike the others'.
 fn contents(base: &str, ext: &str) -> Vec<u8> {
@@ -38,10 +46,10 @@ fn contents(base: &str, ext: &str) -> Vec<u8> {
 fn shoot(run: &Path, to: &str) {
     let shoot = run.join(SHOOT);
     fs::create_dir(&shoot).unwrap();
+    for (base, ext) in files() {
+        fs::write(shoot.join(format!("{base}.{ext}")), contents(base, ext)).unwrap();
+    }
     for base in PHOTOS {
-        for ext in ["raf", "jpg"] {
-            fs::write(shoot.join(format!("{base}.{ext}")), contents(base, ext)).unwrap();
-        }
         write_mark(&photo(&shoot, base), Some(&Mark::Move(to.to_owned()))).unwrap();
     }
     // Its sidecar holds the turn too, so one is written where it goes.
@@ -74,14 +82,12 @@ impl Write for PlainRenames {
     }
 
     fn check(&self, run: &Path) -> Vec<&'static str> {
-        for base in PHOTOS {
-            for ext in ["raf", "jpg"] {
-                let name = format!("{base}.{ext}");
-                let whole = [SHOOT, PICKS].iter().any(|folder| {
-                    fs::read(run.join(folder).join(&name)).ok() == Some(contents(base, ext))
-                });
-                assert!(whole, "{name} isn't whole anywhere");
-            }
+        for (base, ext) in files() {
+            let name = format!("{base}.{ext}");
+            let whole = [SHOOT, PICKS].iter().any(|folder| {
+                fs::read(run.join(folder).join(&name)).ok() == Some(contents(base, ext))
+            });
+            assert!(whole, "{name} isn't whole anywhere");
         }
         Vec::new()
     }
@@ -121,27 +127,21 @@ fn a_photo_left_in_a_hidden_folder_comes_back_at_the_next_scan() {
     assert_eq!(ended.signal, Some(9), "{}", ended.stderr);
     let shoot = run.join(SHOOT);
     let gone = |shoot: &Path| {
-        let names = PHOTOS.map(|base| ["raf", "jpg"].map(|ext| (base, ext)));
-        (names.as_flattened().iter())
+        files()
             .filter(|(base, ext)| !shoot.join(format!("{base}.{ext}")).exists())
             .count()
     };
     assert_eq!(gone(&shoot), 1, "the kill left one file hidden");
 
-    let mut scan = Scan::watch(shoot.clone(), || {});
-    while scan.wait() {}
+    let mut scan = watch(&shoot);
 
     assert_eq!(gone(&shoot), 0, "the scan didn't bring it back");
-    for base in PHOTOS {
-        for ext in ["raf", "jpg"] {
-            let bytes = fs::read(shoot.join(format!("{base}.{ext}"))).unwrap();
-            assert_eq!(bytes, contents(base, ext), "{base}.{ext}");
-        }
+    for (base, ext) in files() {
+        let bytes = fs::read(shoot.join(format!("{base}.{ext}"))).unwrap();
+        assert_eq!(bytes, contents(base, ext), "{base}.{ext}");
     }
-    let hidden = fs::read_dir(&shoot)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .filter(|name| name.to_string_lossy().starts_with(".cerno-"))
+    let hidden = (names(&shoot).iter())
+        .filter(|name| is_temp_name(name.as_ref()))
         .count();
     assert_eq!(hidden, 0, "the hidden folder is still there");
     let photos = scan.scanned().tree().unwrap().photos().len();

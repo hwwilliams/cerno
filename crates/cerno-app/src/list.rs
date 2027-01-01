@@ -54,7 +54,7 @@ pub fn unwatched(why: &Unwatched) -> String {
 }
 
 /// What to say when `files` files are still in hidden folders, the first of them at `path`. Cerno was
-/// killed while it moved or deleted them, and something else has their names by now.
+/// killed while it moved or deleted them, and couldn't give them their names back since.
 pub fn left_hidden(files: usize, path: &Path) -> String {
     let path = path.display();
     match files {

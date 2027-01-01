@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use super::{DISK, Write, kill_tests, tiny_jpeg};
 use crate::preview::tests::raf_with;
 use crate::sidecar::tests::photo;
+use crate::watch::tests::watch;
 use crate::{
-    Mark, Scan, Trash, Turn, move_photo, read_mark, scan_folder, trash_photo, turn_photo,
-    write_mark,
+    Mark, Trash, Turn, move_photo, read_mark, scan_folder, trash_photo, turn_photo, write_mark,
 };
 
 /// The photos that are moved, those sent to the trash, and one with no mark, by their base names.
@@ -224,8 +224,7 @@ impl Write for Apply {
             }
         }
         // The next scan brings back what the kill left hidden (#548).
-        let mut scan = Scan::watch(run.join(SHOOT), || {});
-        while scan.wait() {}
+        let mut scan = watch(&run.join(SHOOT));
         assert_eq!(scan.take_left_hidden(), Vec::<PathBuf>::new());
         self.find_all(run);
         // Applying again loses no file, whatever the kill left. Each photo that the kill left whole in
