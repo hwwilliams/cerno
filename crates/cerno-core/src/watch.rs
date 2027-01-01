@@ -20,7 +20,7 @@ use notify::{Event, EventKind, EventKindMask, RecommendedWatcher, RecursiveMode,
 use rayon::prelude::*;
 
 use crate::export::Found;
-use crate::file::{Id, Stamp, touched_since};
+use crate::file::{Id, Stamp, bring_back, touched_since};
 use crate::network::is_network;
 use crate::pairing::{FileType, Photo, file_type, pair};
 use crate::scan::{Folder, Listing, is_hidden, list, walk_files};
@@ -725,9 +725,17 @@ impl<'a> Follower<'a> {
         let out = self.out;
         let (watching, folders, held) = (&mut self.watching, &mut self.folders, &mut self.files);
         let unread = &mut self.unread;
+        let mut left_hidden = Vec::new();
         let walked = walk_files(
             self.root,
-            |folder| watching.list(folder),
+            |folder| {
+                let listing = watching.list(folder)?;
+                // Before the folder is shown, so it shows with what a kill left hidden in it (#548).
+                match bring_back(&listing.hidden_rooms, &mut left_hidden) {
+                    true => watching.list_watched(folder),
+                    false => Ok(listing),
+                }
+            },
             |path, files| {
                 if let Ok(files) = &files {
                     held.note(&path, files);
@@ -746,7 +754,8 @@ impl<'a> Follower<'a> {
             out.send(Update::Failed(e));
             return false;
         }
-        out.send(Update::Listed)
+        (left_hidden.is_empty() || out.send(Update::LeftHidden(left_hidden)))
+            && out.send(Update::Listed)
             && self.say_unwatched()
             && self.send_times()
             && out.send(Update::Done)
@@ -1327,6 +1336,21 @@ pub(crate) mod tests {
             let mut changes = scan.take_changes().into_iter();
             changes.find(|c| c.photo.base() == base)
         })
+    }
+
+    #[test]
+    fn a_file_that_cant_have_its_name_back_is_told() {
+        let tmp = shoot(&["a.jpg"]);
+        let room = tmp.path().join(".cerno-1-2.tmp");
+        fs::create_dir(&room).unwrap();
+        fs::write(room.join("a.jpg"), "left").unwrap();
+        let mut scan = watch(tmp.path());
+        assert_eq!(scan.take_left_hidden(), [room.join("a.jpg")]);
+        assert_eq!(
+            scan.take_left_hidden(),
+            Vec::<PathBuf>::new(),
+            "it's told once"
+        );
     }
 
     #[test]

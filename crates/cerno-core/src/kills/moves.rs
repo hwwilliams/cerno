@@ -1,14 +1,16 @@
-//! Kills during a move on a disk that can neither rename without replacing nor give a file a
-//! second name, where a move takes more than one step (#549).
+//! Kills during a move that takes more than one rename: on a disk that can neither rename without
+//! replacing nor give a file a second name (#549), and to another disk, where the original goes
+//! through a hidden folder to be deleted (#548).
 
 use std::fs;
 use std::path::Path;
 
 use super::{Write, kill_tests, tiny_jpeg};
+use crate::crash::{child_folder, run_child};
 use crate::file::hooks;
 use crate::preview::tests::raf_with;
 use crate::sidecar::tests::photo;
-use crate::{Mark, Turn, move_photo, scan_folder, turn_photo, write_mark};
+use crate::{Mark, Scan, Turn, move_photo, scan_folder, turn_photo, write_mark};
 
 /// The photos that are moved, by their base names.
 const PHOTOS: [&str; 3] = ["a", "b", "c"];
@@ -91,3 +93,57 @@ kill_tests!(
     many_killed_moves_with_no_safe_rename,
     "kills a move with no safe rename as many times as CERNO_KILLS says"
 );
+
+/// Kills Cerno just as an original that it copied to another disk is hidden, to be deleted (#548).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_photo_left_in_a_hidden_folder_comes_back_at_the_next_scan() {
+    if let Some(run) = child_folder() {
+        hooks::on_hide(|_| {
+            // As `kill -9` does, with nothing run on the way out.
+            let me = rustix::process::getpid();
+            rustix::process::kill_process(me, rustix::process::Signal::KILL).unwrap();
+        });
+        let photos = scan_folder(&run.join(SHOOT)).unwrap();
+        let moved = move_photo(&photos[0], "~/disk/picks", Some(&run));
+        panic!("the move wasn't killed: {moved:?}");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let run = tmp.path();
+    let disk = crate::file::tests::folder_on_another_disk();
+    std::os::unix::fs::symlink(disk.path(), run.join(super::DISK)).unwrap();
+    shoot(run, "~/disk/picks");
+    let ended = run_child(
+        module_path!(),
+        "a_photo_left_in_a_hidden_folder_comes_back_at_the_next_scan",
+        run,
+    );
+    assert_eq!(ended.signal, Some(9), "{}", ended.stderr);
+    let shoot = run.join(SHOOT);
+    let gone = |shoot: &Path| {
+        let names = PHOTOS.map(|base| ["raf", "jpg"].map(|ext| (base, ext)));
+        (names.as_flattened().iter())
+            .filter(|(base, ext)| !shoot.join(format!("{base}.{ext}")).exists())
+            .count()
+    };
+    assert_eq!(gone(&shoot), 1, "the kill left one file hidden");
+
+    let mut scan = Scan::watch(shoot.clone(), || {});
+    while scan.wait() {}
+
+    assert_eq!(gone(&shoot), 0, "the scan didn't bring it back");
+    for base in PHOTOS {
+        for ext in ["raf", "jpg"] {
+            let bytes = fs::read(shoot.join(format!("{base}.{ext}"))).unwrap();
+            assert_eq!(bytes, contents(base, ext), "{base}.{ext}");
+        }
+    }
+    let hidden = fs::read_dir(&shoot)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with(".cerno-"))
+        .count();
+    assert_eq!(hidden, 0, "the hidden folder is still there");
+    let photos = scan.scanned().tree().unwrap().photos().len();
+    assert_eq!(photos, PHOTOS.len(), "the scan shows every photo");
+}
