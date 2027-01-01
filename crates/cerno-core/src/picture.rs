@@ -492,6 +492,34 @@ mod tests {
         assert!(all(&picture, [200, 0, 0]));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn only_a_file_of_a_pair_that_cerno_may_not_read_is_stood_in_for() {
+        use crate::file::tests::set_mode;
+        // Root can read any file.
+        if crate::sidecar::tests::is_root() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let jpg = solid_jpeg(600, 400, [0, 0, 200]);
+        let raf = raf_with(&solid_jpeg(300, 200, [200, 0, 0]));
+        let pair = photo(tmp.path(), &[("a.raf", raf), ("a.jpg", jpg.clone())]);
+        let stood_in = |p: &Photo| load_picture(p, px(300)).unwrap().stood_in;
+        for file in pair.images() {
+            assert!(!stood_in(&pair));
+            set_mode(file, 0o000);
+            assert!(stood_in(&pair), "{}", file.display());
+            set_mode(file, 0o600);
+        }
+        // A photo of one file has none to stand in.
+        let gif = cerno_test_files::gif(6, 4, &[[200, 0, 0]]);
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="6" height="4"/>"#.to_vec();
+        for file in [("b.jpg", jpg), ("c.gif", gif), ("d.svg", svg)] {
+            let name = file.0;
+            assert!(!stood_in(&photo(tmp.path(), &[file])), "{name}");
+        }
+    }
+
     #[test]
     fn a_pair_is_turned_by_its_jpegs_orientation() {
         let tmp = tempfile::tempdir().unwrap();
@@ -891,6 +919,7 @@ mod tests {
         let most = load_picture(&p, px(7728)).unwrap().rgb;
         assert_eq!(most.width.max(most.height), 4416);
         let whole = develop_picture(&p, px(7728), true).unwrap();
+        assert!(!whole.stood_in);
         assert_eq!((whole.rgb.width, whole.rgb.height), fit.full);
         assert_eq!(whole.full, fit.full);
         let soft = develop_picture(&p, px(7728), false).unwrap();

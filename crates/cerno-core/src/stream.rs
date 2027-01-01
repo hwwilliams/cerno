@@ -615,6 +615,26 @@ mod tests {
     }
 
     #[test]
+    fn once_the_scan_is_done_only_a_photo_that_moves_counts_as_a_change() {
+        let mut scanned = Scanned::default();
+        let mut takes = |times: &[(&str, i64)], done: bool| {
+            let times = times.iter().map(|&(key, minute)| (key.into(), at(minute)));
+            let changed = scanned.apply(Update::Times(times.collect()));
+            if done {
+                scanned.apply(Update::Done);
+            }
+            changed
+        };
+        assert!(takes(&[("a", 1), ("b", 2)], false));
+        // The first scan's times all count, also one that's the same as before.
+        assert!(takes(&[("a", 1)], true));
+        assert!(!takes(&[("a", 1), ("b", 2)], true));
+        // A photo that comes later shows with the update that brings it.
+        assert!(!takes(&[("c", 3)], true));
+        assert!(takes(&[("a", 4), ("b", 2)], true));
+    }
+
+    #[test]
     fn photos_without_a_time_yet_go_at_the_end() {
         let tmp = shoot(&[("a/z.jpg", 1), ("b/y.jpg", 2), ("b/x.jpg", 3)]);
         let mut scanned = Scanned::default();

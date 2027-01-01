@@ -1564,6 +1564,47 @@ pub(crate) mod tests {
         told("x", 0o700, &["x/b.jpg", "x/y/c.jpg"]);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_sort_time_is_read_again_once_its_file_can_be() {
+        use crate::file::tests::set_mode;
+        // Root can read any file.
+        if is_root() {
+            return;
+        }
+        let tmp = shoot(&["sub/b.jpg"]);
+        let root = tmp.path();
+        // Both were taken on 2026-12-20, and saved after b, which has no time of its own.
+        let [a, c] = ["a.jpg", "sub/c.jpg"].map(|name| root.join(name));
+        for path in [&a, &c] {
+            fs::write(path, cerno_test_files::camera_jpeg()).unwrap();
+            let file = File::options().write(true).open(path).unwrap();
+            let half_a_day = Duration::from_secs(43_200);
+            file.set_modified(SystemTime::now() - half_a_day).unwrap();
+        }
+        let b = root.join("sub/b.jpg");
+        for path in [&a, &b, &c] {
+            set_mode(path, 0o000);
+        }
+        let mut scan = watch(root);
+        let mut order = |names: [&str; 3]| until(&mut scan, |s| photos(s, root) == names);
+        order(["sub/b Jpg", "a Jpg", "sub/c Jpg"]);
+
+        set_mode(&b, 0o600);
+        set_mode(&a, 0o600);
+        order(["a Jpg", "sub/b Jpg", "sub/c Jpg"]);
+        // b's time is read in full now, so a new one isn't looked for. macOS may tell of this as a
+        // write, which is a reason to look.
+        if cfg!(target_os = "linux") {
+            let time = SystemTime::now() - Duration::from_secs(365 * 86_400);
+            let times = fs::FileTimes::new().set_accessed(time).set_modified(time);
+            File::open(&b).unwrap().set_times(times).unwrap();
+        }
+        // c comes after b's news, so b has been heard of once c has moved.
+        set_mode(&c, 0o600);
+        order(["a Jpg", "sub/c Jpg", "sub/b Jpg"]);
+    }
+
     #[test]
     fn view_only_files_and_the_photo_with_their_name_change_apart() {
         let tmp = shoot(&["a.jpg", "a.gif", "a.png"]);
@@ -1628,6 +1669,28 @@ pub(crate) mod tests {
             assert_eq!(moved.len(), 1);
             assert!(moved[0].sidecar().is_some(), "it isn't held back");
             assert!(!sent.try_iter().any(|update| said(&update)));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_change_of_permissions_has_the_sort_time_read_at_once() {
+        use crate::file::tests::set_mode;
+        // Root can read any file.
+        if is_root() {
+            return;
+        }
+        let tmp = shoot(&["a.jpg", "sub/b.jpg"]);
+        let root = tmp.path();
+        let a = root.join("a.jpg");
+        set_mode(&a, 0o000);
+        unwatched(root, |follower, sent| {
+            sent.try_iter().for_each(drop);
+            set_mode(&a, 0o600);
+            follower.hear(Message::Attributes(a.clone()));
+            assert!(follower.send_attributes());
+            let read = |update| matches!(update, Update::Times(times) if times[0].0 == a);
+            assert!(sent.try_iter().any(read));
         });
     }
 
