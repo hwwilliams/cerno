@@ -121,7 +121,7 @@ expiry_notified=""
 check_token() {
     local headers status expires days token
     if ! read_token; then
-        warn keychain "Couldn't read the runner's token from the login keychain. Check that it's unlocked and has the cerno-mac-runner item."
+        warn keychain "Couldn't read the runner's token from the login keychain. Check that it's unlocked and has the cerno-mac-runner item, which tools/mac-runner/README.md says how to add."
         return
     fi
     clear_warning keychain
@@ -167,11 +167,13 @@ build_limit=$((3 * 3600))
 # recorded runner version. The jobs wait while it builds. A failed build leaves the old image.
 # Returns 1 when it couldn't tell, so the check comes again sooner.
 update_image() {
-    local latest current built=0 started
+    local latest current built=0 started token
     if live_pid "$build_lock" build-image.sh >/dev/null; then
         log "build-image.sh is running already, so the image check waits."
         return 1
     fi
+    # check_token has already said why.
+    read_token || return 1
     latest=$(github GET /repos/actions/runner/releases/latest 2>/dev/null | jq -r .tag_name) || true
     if [[ ! $latest =~ ^v[0-9.]+$ ]]; then
         log "Couldn't get the runner's newest release from GitHub."
