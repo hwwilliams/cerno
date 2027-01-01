@@ -376,7 +376,7 @@ The border bar takes the place of the strip, or of the grid, while border mode i
 
 When the bar is too narrow for one row, its buttons wrap onto more rows. In a low window, the settings in the bar scroll, so the picture keeps its room and the three buttons at the end always show.
 
-- **With photos selected, Save gives all of them and the current photo the same border.** Each photo gets its own shot details as text. The bar says how many photos Save changes. Photos that can't have a border are left out, and a message says how many.
+- **With photos selected, Save gives all of them and the current photo the same border.** Each photo gets its own shot details as text. The bar says how many photos Save changes. Photos that can't have a border are left out, and a message says how many. That includes a selected photo whose picture can't be shown. Cerno finds that out in the background as it saves, so the number in the bar can still count such a photo.
 - **A new border starts from the last one saved**, also after Cerno is closed and opened again. The first one is a white border of 4% with Tiers.
 - **Nothing is drawn over the photo.** The shot details, the focus point, the clipped highlights and full view's buttons are hidden until border mode ends. Messages show over the border bar.
 - **Only the border's own keys act on the photo.** Marking, Clear all, turning, undo, zooming, cropping and moving to another photo wait until border mode ends. Settings, the key list, Export and Apply marks still open.
