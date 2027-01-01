@@ -128,7 +128,7 @@ A link can lead to a drive that stops answering, as a network drive does. So eac
 
 `Marks` in `crates/cerno-app/src/marks.rs` keeps each photo's mark, crop, border and turn. One worker thread reads and writes the sidecars, and it does every write before the next read. This is implicit in `asked`, `marks` and the numbers of the writes.
 
-A photo with a link to another drive has a worker of that drive instead, because such a drive can stop answering (#587). The first worker hands each of its reads and writes on, so each photo's keep their order (`undo_goes_back_past_the_link_that_a_sidecar_got`). Writes to other photos don't wait for it (`other_photos_are_marked_while_the_drive_of_a_linked_sidecar_doesnt_answer`).
+A photo with a link to another drive has a worker of that drive instead, because such a drive can stop answering (#587). The first worker hands each of its reads and writes on, so each photo's keep their order (`undo_goes_back_past_the_link_that_a_sidecar_got`). When a photo's links change, it leaves the old drive's worker once no change to it waits there (`a_photo_whose_link_has_gone_is_marked_while_its_old_drive_doesnt_answer`). Writes to other photos don't wait for it (`other_photos_are_marked_while_the_drive_of_a_linked_sidecar_doesnt_answer`).
 
 | From | Event | To |
 |---|---|---|

@@ -16,7 +16,7 @@ use std::fmt;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
@@ -292,6 +292,7 @@ impl Shared {
         queue.stop = true;
         queue.reads.clear();
         queue.photos.clear();
+        queue.soon.clear();
         drop(queue);
         self.wake.notify_one();
     }
@@ -311,6 +312,8 @@ struct Queue {
     reads: VecDeque<PathBuf>,
     /// The photos to read, by those keys, as last heard of, with the numbers they were asked for by.
     photos: HashMap<OsString, (u64, Photo)>,
+    /// The keys of those to read again before the others (`renew`).
+    soon: HashSet<OsString>,
     /// The generation that `reads` belongs to.
     generation: u64,
     /// Set when the window closes. The writes are still finished then.
@@ -353,8 +356,6 @@ enum Edit {
     },
     /// Says when every edit queued before it is done.
     Tell(mpsc::Sender<()>),
-    /// What the sidecar of a photo held before the writes that another worker made.
-    Before(Vec<(u64, (PathBuf, Before))>),
 }
 
 /// A mark to write to a photo's sidecar.
@@ -410,6 +411,8 @@ enum Job {
         ask: u64,
         photo: Photo,
         generation: u64,
+        /// It was asked to be read again, before the others.
+        soon: bool,
     },
 }
 
@@ -540,13 +543,10 @@ impl Marks {
     pub(crate) fn with_patience(ctx: &egui::Context, patience: Duration) -> Marks {
         let (mut marks, send) = Marks::without_worker();
         let (shared, ctx) = (marks.shared.clone(), ctx.clone());
-        let router = Router {
-            of: HashMap::new(),
-            patience,
-        };
+        let router = Router { of: HashMap::new() };
         let worker = thread::Builder::new()
             .name("marks".into())
-            .spawn(move || work(&shared, &send, &ctx, Some(router), patience))
+            .spawn(move || work(&shared, &send, &ctx, Some(router), &Writer::default()))
             .expect("a thread for marks");
         marks.patience = patience;
         marks.worker = Some(worker);
@@ -818,6 +818,7 @@ impl Marks {
         // Before the photos not read yet, which can be a whole tree.
         let mut queue = lock(&self.shared);
         queue.reads.push_front(key.clone());
+        queue.soon.insert(key.clone().into());
         queue.photos.insert(key.into(), (ask, photo));
         self.shared.wake.notify_one();
     }
@@ -1309,7 +1310,7 @@ impl Marks {
     }
 
     /// Gives what to wait on, off the window's thread, until every mark, turn, crop and border made so
-    /// far has been written or has failed. One whose linked drive doesn't answer isn't waited for. `recv`
+    /// far has been written or has failed, also those that a linked drive keeps waiting. `recv`
     /// gives an error when the window has closed, and they're done then too.
     pub fn when_written(&self) -> mpsc::Receiver<()> {
         let (tell, written) = mpsc::channel();
@@ -1318,15 +1319,20 @@ impl Marks {
     }
 
     /// The name of a photo whose write has waited too long for its linked drive, once each time the
-    /// drive keeps one waiting.
-    pub fn take_stalled(&mut self) -> Option<OsString> {
+    /// drive keeps one waiting. Until a drive has had that long, this asks for a frame when it will
+    /// have, so it's called in every frame.
+    pub fn take_stalled(&mut self, ctx: &egui::Context) -> Option<OsString> {
         let lanes = self.shared.lanes();
         lanes.values().find_map(|lane| {
             let mut queue = lock(&lane.shared);
-            let waited = |busy: &&Busy| !busy.told && busy.since.elapsed() >= self.patience;
-            queue.at.as_ref().filter(waited)?;
+            let since = queue.at.as_ref().filter(|busy| !busy.told)?.since;
             // A read in hand keeps the writes behind it waiting, so the first of those is named then.
             let name = queue.unwritten().next()?;
+            let left = self.patience.saturating_sub(since.elapsed());
+            if !left.is_zero() {
+                ctx.request_repaint_after(left);
+                return None;
+            }
             queue.at.as_mut()?.told = true;
             Some(name)
         })
@@ -1357,6 +1363,7 @@ impl Marks {
         let mut queue = lock(&self.shared);
         queue.reads.clear();
         queue.photos.clear();
+        queue.soon.clear();
         queue.generation = self.generation;
     }
 }
@@ -1460,7 +1467,7 @@ impl Edit {
             | Edit::Turn { key, photo, .. }
             | Edit::Crop { key, photo, .. }
             | Edit::Border { key, photo, .. } => Some((key, photo)),
-            Edit::Tell(_) | Edit::Before(_) => None,
+            Edit::Tell(_) => None,
         }
     }
 
@@ -1492,6 +1499,7 @@ impl Queue {
         while let Some(key) = self.reads.pop_front() {
             if let Some((ask, photo)) = self.photos.remove(key.as_os_str()) {
                 return Some(Job::Read {
+                    soon: self.soon.remove(key.as_os_str()),
                     key,
                     ask,
                     photo,
@@ -1505,10 +1513,8 @@ impl Queue {
 
 /// Hands what's for a photo with a link to another drive to a worker of that drive.
 struct Router {
-    /// The worker that each such photo goes to, by its base path. The photo stays with it, so its edits
-    /// are made in order, and undo finds what its sidecar held.
-    of: HashMap<PathBuf, Arc<Shared>>,
-    patience: Duration,
+    /// For each such photo, by its base path: the drives its links led to, and the worker it went to.
+    of: HashMap<PathBuf, (Vec<PathBuf>, Arc<Shared>)>,
 }
 
 impl Router {
@@ -1517,7 +1523,7 @@ impl Router {
         &mut self,
         first: &Shared,
         job: Job,
-        writer: &mut Writer,
+        writer: &Writer,
         send: &mpsc::Sender<Done>,
         ctx: &egui::Context,
     ) -> Option<Job> {
@@ -1534,8 +1540,8 @@ impl Router {
         let mut queue = lock(&lane);
         match job {
             Job::Edit(edit) => {
-                // The window says so when the drive takes too long over it.
-                ctx.request_repaint_after(self.patience);
+                // A frame then sees how long the drive has had, by `take_stalled`.
+                ctx.request_repaint();
                 queue.edits.push_back(edit);
             }
             Job::Read {
@@ -1543,13 +1549,19 @@ impl Router {
                 ask,
                 photo,
                 generation,
+                soon,
             } => {
                 if queue.generation != generation {
                     queue.reads.clear();
                     queue.photos.clear();
+                    queue.soon.clear();
                     queue.generation = generation;
                 }
-                queue.reads.push_back(key.clone());
+                if soon {
+                    queue.reads.push_front(key.clone());
+                } else {
+                    queue.reads.push_back(key.clone());
+                }
                 queue.photos.insert(key.into(), (ask, photo));
             }
         }
@@ -1557,22 +1569,27 @@ impl Router {
         None
     }
 
-    /// The worker for the photo, if it has one of its own.
+    /// The worker for the photo, if it's to have one of its own.
     fn lane(
         &mut self,
         first: &Shared,
         key: &Path,
         photo: &Photo,
-        writer: &mut Writer,
+        writer: &Writer,
         send: &mpsc::Sender<Done>,
         ctx: &egui::Context,
     ) -> Option<Arc<Shared>> {
         let base = base(key);
-        if let Some(lane) = self.of.get(&base) {
-            return Some(lane.clone());
-        }
         let drives = linked_drives(photo);
+        if let Some((of, lane)) = self.of.get(&base) {
+            // Its links may lead elsewhere now. It stays while a change to it waits there, so its
+            // changes are made in order.
+            if *of == drives || lock(lane).unwritten().any(|name| name == photo.base()) {
+                return Some(lane.clone());
+            }
+        }
         if drives.is_empty() {
+            self.of.remove(&base);
             return None;
         }
         let mut lanes = first.lanes();
@@ -1581,10 +1598,10 @@ impl Router {
             None => {
                 let shared = Arc::new(Shared::default());
                 let (own, send, ctx) = (shared.clone(), send.clone(), ctx.clone());
-                let patience = self.patience;
+                let writer = writer.clone();
                 let worker = thread::Builder::new()
                     .name("marks-linked".into())
-                    .spawn(move || work(&own, &send, &ctx, None, patience));
+                    .spawn(move || work(&own, &send, &ctx, None, &writer));
                 let worker = worker
                     .inspect_err(|error| log::warn!("No thread for a linked drive: {error}"))
                     .ok()?;
@@ -1592,22 +1609,16 @@ impl Router {
                     shared: shared.clone(),
                     worker,
                 };
-                lanes.insert(drives, lane);
+                lanes.insert(drives.clone(), lane);
                 shared
             }
         };
-        drop(lanes);
-        // What the sidecar held before the photo got its link.
-        let before = writer.take(&base);
-        if !before.is_empty() {
-            lock(&lane).edits.push_back(Edit::Before(before));
-        }
-        self.of.insert(base, lane.clone());
+        self.of.insert(base, (drives, lane.clone()));
         Some(lane)
     }
 
     /// Hands `tell` on to every worker with edits to make. A thread of its own says when they're all
-    /// done, or don't answer. False when there are none.
+    /// done. False when there are none.
     fn tell(&mut self, first: &Shared, tell: &mpsc::Sender<()>) -> bool {
         let pending = |lane: &&Lane| lock(&lane.shared).unwritten().next().is_some();
         let waits: Vec<_> = (first.lanes().values())
@@ -1616,20 +1627,15 @@ impl Router {
                 let (done, waits) = mpsc::channel();
                 lock(&lane.shared).edits.push_back(Edit::Tell(done));
                 lane.shared.wake.notify_one();
-                (lane.shared.clone(), waits)
+                waits
             })
             .collect();
         if waits.is_empty() {
             return false;
         }
-        let (tell, patience) = (tell.clone(), self.patience);
+        let tell = tell.clone();
         thread::spawn(move || {
-            let step = patience / 20;
-            for (lane, done) in waits {
-                while !lock(&lane).is_silent(patience)
-                    && done.recv_timeout(step) == Err(RecvTimeoutError::Timeout)
-                {}
-            }
+            waits.iter().for_each(|done| _ = done.recv());
             let _ = tell.send(());
         });
         true
@@ -1642,7 +1648,7 @@ fn work(
     send: &mpsc::Sender<Done>,
     ctx: &egui::Context,
     mut router: Option<Router>,
-    patience: Duration,
+    writer: &Writer,
 ) {
     // The marks read and not sent yet, the generation they were read for, and since when.
     let (mut marks, mut read_for, mut since) = (Vec::new(), 0, Instant::now());
@@ -1652,7 +1658,6 @@ fn work(
         // Even for photos with no mark, since one of them may still show an old one.
         ctx.request_repaint();
     };
-    let mut writer = Writer::default();
     loop {
         let mut queue = lock(shared);
         queue.at = None;
@@ -1673,7 +1678,7 @@ fn work(
             Job::Read { .. } => None,
         };
         if router.is_none() && edit.is_some() {
-            ctx.request_repaint_after(patience);
+            ctx.request_repaint();
         }
         queue.at = Some(Busy {
             since: Instant::now(),
@@ -1682,7 +1687,7 @@ fn work(
         });
         drop(queue);
         let job = match &mut router {
-            Some(router) => router.hand_over(shared, job, &mut writer, send, ctx),
+            Some(router) => router.hand_over(shared, job, writer, send, ctx),
             None => Some(job),
         };
         let Some(job) = job else {
@@ -1695,10 +1700,6 @@ fn work(
                     send_marks(&mut marks, read_for);
                 }
                 let _ = send.send(match edit {
-                    Edit::Before(before) => {
-                        writer.before.extend(before);
-                        continue;
-                    }
                     Edit::Tell(tell) => {
                         let _ = tell.send(());
                         continue;
@@ -1763,6 +1764,7 @@ fn work(
                 ask,
                 photo,
                 generation,
+                ..
             } => {
                 if read_for != generation {
                     marks.clear();
@@ -1780,9 +1782,23 @@ fn work(
     }
 }
 
-/// Loads a small picture of each of these photos, on every core and in this order, and says whether
-/// it could. The marks thread waits for each answer only as it comes to that photo's border.
+/// Loads a small picture of each of these photos and says whether it could. A marks thread waits for
+/// each answer only as it comes to that photo's border. Photos with links to other drives are checked
+/// on threads of their own, so a drive that has stopped answering keeps no other check waiting.
 fn check_pictures(photos: Vec<(Photo, mpsc::Sender<bool>)>) {
+    // Which drives they're on is looked up off the window's thread.
+    thread::spawn(move || {
+        let mut sets: BTreeMap<Vec<PathBuf>, Vec<_>> = BTreeMap::new();
+        for (photo, tell) in photos {
+            let drives = linked_drives(&photo);
+            sets.entry(drives).or_default().push((photo, tell));
+        }
+        sets.into_values().for_each(check_on_every_core);
+    });
+}
+
+/// Checks the pictures on every core and in this order.
+fn check_on_every_core(photos: Vec<(Photo, mpsc::Sender<bool>)>) {
     let cores = thread::available_parallelism().map_or(4, |n| n.get());
     let threads = cores.min(photos.len());
     let photos = Arc::new(Mutex::new(photos.into_iter()));
@@ -1817,29 +1833,30 @@ fn can_show(photo: &Photo) -> bool {
     }
 }
 
+/// By the number of the write that changed it: the photo's base path, and what its sidecar held
+/// before.
+type History = BTreeMap<u64, (PathBuf, Before)>;
+
 /// Writes marks, and keeps what each sidecar held before, so undo goes back to that whichever of the
-/// writes failed.
-#[derive(Default)]
+/// writes failed. Every worker shares that, since a photo may move from one to another.
+#[derive(Default, Clone)]
 struct Writer {
-    /// By the number of the write that changed it: the photo's base path, and what its sidecar held
-    /// before.
-    before: BTreeMap<u64, (PathBuf, Before)>,
+    before: Arc<Mutex<History>>,
 }
 
 impl Writer {
-    /// Takes out what the photo with this base path held before.
-    fn take(&mut self, base: &Path) -> Vec<(u64, (PathBuf, Before))> {
-        let of_photo =
-            |_: &u64, (of, _): &mut (PathBuf, Before)| of.as_os_str() == base.as_os_str();
-        self.before.extract_if(.., of_photo).collect()
+    fn before(&self) -> MutexGuard<'_, History> {
+        self.before.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn write(&mut self, write: Write) -> Done {
-        while let Some(oldest) = self.before.first_entry()
+    fn write(&self, write: Write) -> Done {
+        let mut before = self.before();
+        while let Some(oldest) = before.first_entry()
             && *oldest.key() <= write.old_writes
         {
             oldest.remove();
         }
+        drop(before);
         let result = match &write.what {
             What::Mark(mark) => self.mark(&write, mark.as_ref()),
             What::Undo(number) => self.undo(&write, *number),
@@ -1856,7 +1873,7 @@ impl Writer {
     }
 
     /// Gives what came of it, and the mark the photo has now.
-    fn mark(&mut self, write: &Write, mark: Option<&Mark>) -> io::Result<(Written, Reading)> {
+    fn mark(&self, write: &Write, mark: Option<&Mark>) -> io::Result<(Written, Reading)> {
         let before = guarded("edit", || {
             write_mark_keeping_unless(&write.photo, mark, list::is_mark)
         })?;
@@ -1864,27 +1881,33 @@ impl Writer {
         if list::is_mark(had.as_ref(), mark) {
             return Ok((Written::Same, Ok(had)));
         }
-        self.before.insert(write.number, (write.base(), before));
+        self.before().insert(write.number, (write.base(), before));
         Ok((Written::Changed(had), Ok(mark.cloned())))
     }
 
     /// Gives what came of it, and the mark the photo has now.
-    fn undo(&mut self, write: &Write, number: u64) -> io::Result<(Written, Reading)> {
+    fn undo(&self, write: &Write, number: u64) -> io::Result<(Written, Reading)> {
         let base = write.base();
+        let of_photo = |(of, _): &&(PathBuf, Before)| of.as_os_str() == base.as_os_str();
         // When that one was never written, a later one still can be, if its own undo failed.
-        let mut since = self.before.range(number..).map(|(_, before)| before);
-        let Some((_, before)) = since.find(|(of, _)| of.as_os_str() == base.as_os_str()) else {
+        let before = self
+            .before()
+            .range(number..)
+            .map(|(_, before)| before)
+            .find(of_photo)
+            .cloned();
+        let Some((_, before)) = before else {
             return Ok((Written::Undone, read(&write.photo).mark));
         };
-        let before = before.clone();
         // Every byte comes back, unless another app has changed the sidecar since.
         guarded("edit", || put_back(&write.photo, &before))?;
         // The photo's later changes went with it.
-        let later = self.before.range(number..);
-        let later = later.filter(|(_, (of, _))| of.as_os_str() == base.as_os_str());
+        let mut history = self.before();
+        let later = history.range(number..);
+        let later = later.filter(|(_, before)| of_photo(before));
         let later: Vec<u64> = later.map(|(&write, _)| write).collect();
         for write in later {
-            self.before.remove(&write);
+            history.remove(&write);
         }
         Ok((Written::Undone, Ok(before.mark().cloned())))
     }
@@ -1955,6 +1978,7 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Queue> {
 pub(crate) mod tests {
     use super::*;
     use cerno_core::{write_mark, write_mark_keeping};
+    use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
 
     /// One empty JPEG per name under `root`, as rows.
     pub fn rows(root: &Path, names: &[&str]) -> Vec<Row> {
@@ -2066,9 +2090,30 @@ pub(crate) mod tests {
         });
     }
 
+    /// Polls until the window has a photo to name, whose write a linked drive keeps waiting.
+    #[track_caller]
+    fn until_stalled(marks: &mut Marks, ctx: &egui::Context) -> OsString {
+        let mut stalled = None;
+        crate::waits::until_true("the notice", || {
+            stalled = marks.take_stalled(ctx);
+            stalled.is_some()
+        });
+        stalled.unwrap()
+    }
+
+    /// Runs frames until egui asks for no other.
+    fn draw(ctx: &egui::Context) {
+        for _ in 0..3 {
+            ctx.run_ui(Default::default(), |_| {})
+                .textures_delta
+                .clear();
+        }
+    }
+
     #[test]
     fn other_photos_are_marked_while_the_drive_of_a_linked_sidecar_doesnt_answer() {
-        let mut marks = Marks::with_patience(&egui::Context::default(), SHORT);
+        let ctx = egui::Context::default();
+        let mut marks = Marks::with_patience(&ctx, SHORT);
         let (nas, _tmp, rows) = linked();
         nas.stop();
         marks.want(&rows[..1]);
@@ -2083,13 +2128,53 @@ pub(crate) mod tests {
         marks.set(&rows[0], None);
         marks.set(&rows[1], Some(Mark::Delete));
         until_written(&mut marks, &rows[1], Some(Mark::Delete));
-        // Nor does what waits for the writes, and the window says what is still to be written.
+        // What waits for the writes waits for the drive too, and the window says what is still to be
+        // written.
         let written = marks.when_written();
-        written.recv_timeout(crate::waits::PATIENCE).unwrap();
-        assert_eq!(marks.take_stalled(), Some("a".into()));
-        assert_eq!(marks.take_stalled(), None);
+        assert_eq!(until_stalled(&mut marks, &ctx), "a");
+        assert_eq!(marks.take_stalled(&ctx), None);
+        assert_eq!(written.try_recv(), Err(TryRecvError::Empty));
         nas.start();
-        until_written(&mut marks, &rows[0], None);
+        written.recv_timeout(crate::waits::PATIENCE).unwrap();
+        assert_eq!(cerno_core::read_mark(&rows[0].photo).unwrap(), None);
+    }
+
+    /// Without one, nothing would draw the window again to say that the drive doesn't answer.
+    #[test]
+    fn the_window_asks_for_a_frame_when_a_linked_drive_will_have_had_long_enough() {
+        let ctx = egui::Context::default();
+        let mut marks = Marks::new(&ctx);
+        let (nas, _tmp, rows) = linked();
+        nas.stop();
+        marks.set(&rows[0], None);
+        crate::waits::until_true("the write of the linked sidecar", || nas.waiting() > 0);
+        draw(&ctx);
+        let mut output = ctx.run_ui(Default::default(), |_| {
+            assert_eq!(marks.take_stalled(&ctx), None);
+        });
+        output.textures_delta.clear();
+        let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(!delay.is_zero() && delay <= SILENT, "{delay:?}");
+        nas.start();
+    }
+
+    #[test]
+    fn a_mark_that_goes_behind_a_stuck_read_wakes_the_window() {
+        let ctx = egui::Context::default();
+        let (woke, wakes) = mpsc::channel();
+        ctx.set_request_repaint_callback(move |_| {
+            let _ = woke.send(());
+        });
+        let mut marks = Marks::with_patience(&ctx, SHORT);
+        let (nas, _tmp, rows) = linked();
+        nas.stop();
+        marks.want(&rows[..1]);
+        crate::waits::until_true("the read of the linked sidecar", || nas.waiting() > 0);
+        draw(&ctx);
+        while wakes.try_recv().is_ok() {}
+        marks.set(&rows[0], None);
+        wakes.recv_timeout(crate::waits::PATIENCE).unwrap();
+        nas.start();
     }
 
     #[test]
@@ -2128,7 +2213,7 @@ pub(crate) mod tests {
         let written = marks.when_written();
         assert_eq!(written.recv_timeout(SHORT), Err(RecvTimeoutError::Timeout));
         // Nor does the window say yet that the drive doesn't answer.
-        assert_eq!(marks.take_stalled(), None);
+        assert_eq!(marks.take_stalled(&egui::Context::default()), None);
         nas.start();
         written.recv_timeout(crate::waits::PATIENCE).unwrap();
         assert_eq!(cerno_core::read_mark(&rows[0].photo).unwrap(), None);
@@ -2151,6 +2236,93 @@ pub(crate) mod tests {
         closed
             .recv_timeout(crate::waits::PATIENCE)
             .expect("it waits for the drive");
+    }
+
+    /// The photos `a` and `c`, both with sidecars that are links into one drive, and `b` with none.
+    fn two_linked() -> (cerno_core::test_drives::Drive, tempfile::TempDir, Vec<Row>) {
+        let (nas, tmp, mut all) = linked();
+        let mut more = rows(&tmp.path().join("here"), &["c", "d"]);
+        for row in &mut more {
+            write_mark(&row.photo, Some(&Mark::Delete)).unwrap();
+            link_away(row, &tmp.path().join("away"));
+        }
+        all.extend(more);
+        (nas, tmp, all)
+    }
+
+    #[test]
+    fn a_linked_photo_to_be_read_again_goes_before_the_others_on_its_drive() {
+        let mut marks = Marks::with_patience(&egui::Context::default(), SHORT);
+        let (nas, _tmp, rows) = two_linked();
+        nas.stop();
+        marks.want(&rows);
+        let lane = || {
+            let lanes = marks.shared.lanes();
+            lanes.values().next().map(|lane| lane.shared.clone())
+        };
+        let waiting = || lane().map_or(0, |lane| lock(&lane).reads.len());
+        crate::waits::until_true("the reads of the linked sidecars", || {
+            nas.waiting() > 0 && waiting() == 2
+        });
+        let last = &rows[3];
+        marks.renew(last.key.clone(), last.photo.clone());
+        let lane = marks.shared.lanes().values().next().unwrap().shared.clone();
+        crate::waits::until_true("the read that was asked for again", || {
+            lock(&lane).reads.front() == Some(&last.key)
+        });
+        nas.start();
+    }
+
+    #[test]
+    fn a_photo_whose_link_has_gone_is_marked_while_its_old_drive_doesnt_answer() {
+        let mut marks = Marks::with_patience(&egui::Context::default(), SHORT);
+        let (nas, _tmp, rows) = two_linked();
+        let other = &rows[2];
+        nas.stop();
+        // The read of `a` keeps the drive's worker, so `other` only waits its turn there.
+        marks.want(&rows);
+        crate::waits::until_true("the read of a linked sidecar", || nas.waiting() > 0);
+        std::fs::remove_file(other.key.with_extension("xmp")).unwrap();
+        write_mark(&other.photo, Some(&Mark::Delete)).unwrap();
+        marks.set(other, None);
+        until_written(&mut marks, other, None);
+        nas.start();
+    }
+
+    /// A check of a picture on a drive that has stopped never ends, and there can be as many of them
+    /// as there are threads for checks.
+    #[test]
+    fn a_border_is_written_while_pictures_on_a_linked_drive_cant_be_checked() {
+        let mut marks = Marks::with_patience(&egui::Context::default(), SHORT);
+        let tmp = tempfile::tempdir().unwrap();
+        let (here, away) = (tmp.path().join("here"), tmp.path().join("away"));
+        std::fs::create_dir(&here).unwrap();
+        std::fs::create_dir(&away).unwrap();
+        let linked = thread::available_parallelism().map_or(4, |n| n.get());
+        let mut names: Vec<String> = (0..linked).map(|n| format!("linked{n}")).collect();
+        names.push("local".into());
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut rows = rows(&here, &names);
+        let jpeg = crate::thumbs::tests::jpeg(64, 48);
+        for row in &mut rows[..linked] {
+            let target = away.join(row.key.file_name().unwrap());
+            std::fs::write(&target, &jpeg).unwrap();
+            std::fs::remove_file(&row.key).unwrap();
+            std::os::unix::fs::symlink(target, &row.key).unwrap();
+            row.photo = cerno_core::pair([row.key.clone()]).remove(0);
+        }
+        let local = &rows[linked];
+        std::fs::write(&local.key, &jpeg).unwrap();
+        let nas = cerno_core::test_drives::Drive::at(&away);
+        nas.stop();
+        let border = black_border().unwrap();
+        // The photo on screen isn't checked, and here it's none of these.
+        marks.set_selected_borders(&rows, border, 0, &here);
+        crate::waits::until_true("the border of the local photo", || {
+            marks.poll();
+            read_sidecar(&local.photo).is_ok_and(|fields| fields.border == Some(border))
+        });
+        nas.start();
     }
 
     #[test]
@@ -2277,9 +2449,9 @@ pub(crate) mod tests {
         marks.set_selected(&rows, None, 0);
         marks.undo(Row::clone);
         // Both writes are back, and what was queued after them isn't done.
-        let mut writer = Writer::default();
-        write_next(&marks, &mut writer, false);
-        write_next(&marks, &mut writer, false);
+        let writer = Writer::default();
+        write_next(&marks, &writer, false);
+        write_next(&marks, &writer, false);
         marks.wait_for_guessed(&rows, Instant::now());
         assert_eq!(marks.known(&rows[0].key), Some(Ok(delete().as_ref())));
     }
@@ -2886,7 +3058,7 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a", "b"]);
         let (mut marks, _send) = Marks::without_worker();
-        let mut writer = Writer::default();
+        let writer = Writer::default();
         let mut version = marks.version();
         let mut changed = |marks: &Marks| {
             let before = std::mem::replace(&mut version, marks.version());
@@ -2911,7 +3083,7 @@ pub(crate) mod tests {
         marks.set(&rows[0], delete());
         assert_eq!(marks.known(&rows[0].key), Some(Ok(delete().as_ref())));
         assert!(changed(&marks));
-        write_next(&marks, &mut writer, false);
+        write_next(&marks, &writer, false);
         marks.poll();
         assert!(!changed(&marks), "the sidecar holds what already shows");
         // One on its way still shows in a folder opened again, but its sidecar may have changed since.
@@ -2920,7 +3092,7 @@ pub(crate) mod tests {
         assert_eq!(marks.get(&rows[0].key), move_to("a").as_ref());
         assert_eq!(marks.known(&rows[0].key), None);
         assert!(changed(&marks));
-        write_next(&marks, &mut writer, false);
+        write_next(&marks, &writer, false);
         marks.poll();
         assert_eq!(
             marks.known(&rows[0].key),
@@ -2940,7 +3112,7 @@ pub(crate) mod tests {
         let rows = rows(tmp.path(), &["a"]);
         let (mut marks, _send) = Marks::without_worker();
         marks.set(&rows[0], delete());
-        write_next(&marks, &mut Writer::default(), false);
+        write_next(&marks, &Writer::default(), false);
         marks.poll();
         // Another app takes it away.
         write_mark(&rows[0].photo, None).unwrap();
@@ -2957,7 +3129,7 @@ pub(crate) mod tests {
         let (mut marks, _send) = Marks::without_worker();
         marks.set(&row, delete());
         let version = marks.version();
-        write_next(&marks, &mut Writer::default(), true);
+        write_next(&marks, &Writer::default(), true);
         assert_eq!(marks.poll().len(), 1);
         assert_eq!(marks.known(&row.key), Some(Ok(None)));
         assert!(marks.version() > version);
@@ -3624,7 +3796,7 @@ pub(crate) mod tests {
     }
 
     /// Does the oldest write still waiting. With `fails`, the photo's sidecar is read-only then.
-    fn write_next(marks: &Marks, writer: &mut Writer, fails: bool) {
+    fn write_next(marks: &Marks, writer: &Writer, fails: bool) {
         let write = next_write(marks);
         let sidecar = write.key.with_extension("xmp");
         let set = |readonly| {
@@ -3648,7 +3820,7 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a", "b", "c"]);
         let (mut marks, _send) = Marks::without_worker();
-        let mut writer = Writer::default();
+        let writer = Writer::default();
         let target = move_to("./picks");
         marks.set_selected(&rows[..2], delete(), 0);
         marks.set_selected(&rows[1..], target, 1);
@@ -3666,13 +3838,13 @@ pub(crate) mod tests {
         assert!(sidecars(&[tmp.path()]).is_empty());
 
         for _ in 0..8 {
-            write_next(&marks, &mut writer, false);
+            write_next(&marks, &writer, false);
             assert!(marks.poll().is_empty());
         }
         // "Marks undone." stays on screen.
         assert!(marks.take_finished().is_empty());
         assert!(lock(&marks.shared).edits.is_empty());
-        assert!(writer.before.is_empty());
+        assert!(writer.before().is_empty());
         assert!(
             rows.iter()
                 .all(|row| marks.known(&row.key) == Some(Ok(None)) && holds(row, None))
@@ -3685,9 +3857,9 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a", "b"]);
         let (mut marks, _send) = Marks::without_worker();
-        let mut writer = Writer::default();
+        let writer = Writer::default();
         marks.set_selected(&rows, delete(), 0);
-        write_next(&marks, &mut writer, false);
+        write_next(&marks, &writer, false);
         assert!(marks.poll().is_empty());
         assert!(marks.take_finished().is_empty());
         assert!(holds(&rows[0], Some(&Mark::Delete)));
@@ -3696,7 +3868,7 @@ pub(crate) mod tests {
         marks.undo(Row::clone);
         assert!(rows.iter().all(|row| marks.get(&row.key).is_none()));
         for _ in 0..3 {
-            write_next(&marks, &mut writer, false);
+            write_next(&marks, &writer, false);
             assert!(marks.poll().is_empty());
         }
         assert!(marks.take_finished().is_empty());
@@ -3721,7 +3893,7 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let row = photo_that_can_fail(tmp.path());
         let (mut marks, _send) = Marks::without_worker();
-        let mut writer = Writer::default();
+        let writer = Writer::default();
         let count = keys.len();
         for key in keys {
             match key {
@@ -3730,7 +3902,7 @@ pub(crate) mod tests {
             }
         }
         for number in 1..=count {
-            write_next(&marks, &mut writer, fails.contains(&number));
+            write_next(&marks, &writer, fails.contains(&number));
         }
         assert_eq!(marks.poll().len(), fails.len());
         let mark = marks.get(&row.key).cloned();
@@ -3739,7 +3911,7 @@ pub(crate) mod tests {
         while undo(&mut marks).is_some() {
             // Right from the start, for a key pressed before it's written.
             let shown = marks.get(&row.key).cloned();
-            write_next(&marks, &mut writer, false);
+            write_next(&marks, &writer, false);
             assert!(marks.poll().is_empty());
             assert_eq!(marks.get(&row.key), shown.as_ref());
             undone += 1;
@@ -3806,19 +3978,19 @@ pub(crate) mod tests {
             ..pair.clone()
         };
         let (mut marks, _send) = Marks::without_worker();
-        let mut writer = Writer::default();
+        let writer = Writer::default();
         marks.set(&raf, delete());
         marks.set(&pair, move_to("a"));
         marks.undo(|_| pair.clone());
         marks.undo(|_| pair.clone());
         // The undo of the later mark fails.
         for number in 1..=4 {
-            write_next(&marks, &mut writer, number == 3);
+            write_next(&marks, &writer, number == 3);
         }
         assert_eq!(marks.poll().len(), 1);
         assert!(holds(&pair, None));
         assert!(marks.to_undo().is_none());
-        assert!(writer.before.is_empty());
+        assert!(writer.before().is_empty());
     }
 
     #[test]
@@ -3826,7 +3998,7 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a", "b", "c"]);
         let (mut marks, _send) = Marks::without_worker();
-        let mut writer = Writer::default();
+        let writer = Writer::default();
         for i in [0, 1, 0, 2] {
             let mark = move_to(&format!("{}", marks.writes));
             marks.set(&rows[i], mark);
@@ -3835,13 +4007,13 @@ pub(crate) mod tests {
         while let Some(row) = undo(&mut marks) {
             names.push(row.name);
             while !lock(&marks.shared).edits.is_empty() {
-                write_next(&marks, &mut writer, false);
+                write_next(&marks, &writer, false);
             }
             assert!(marks.poll().is_empty());
         }
         assert_eq!(names, ["c", "a", "b", "a"]);
         assert!(rows.iter().all(|row| holds(row, None)));
-        assert!(writer.before.is_empty());
+        assert!(writer.before().is_empty());
     }
 
     #[test]
@@ -3849,7 +4021,7 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a"]);
         let (mut marks, _send) = Marks::without_worker();
-        let mut writer = Writer::default();
+        let writer = Writer::default();
         marks.set(&rows[0], delete());
         undo(&mut marks);
         marks.set(&rows[0], delete());
@@ -3857,14 +4029,14 @@ pub(crate) mod tests {
         marks.clear();
         assert!(undo(&mut marks).is_none());
         for _ in 0..3 {
-            write_next(&marks, &mut writer, false);
+            write_next(&marks, &writer, false);
         }
         assert!(holds(&rows[0], delete().as_ref()));
         // The worker keeps nothing from before.
-        assert_eq!(writer.before.len(), 1);
+        assert_eq!(writer.before().len(), 1);
         marks.set(&rows[0], None);
-        write_next(&marks, &mut writer, false);
-        assert_eq!(writer.before.keys().collect::<Vec<_>>(), [&4]);
+        write_next(&marks, &writer, false);
+        assert_eq!(writer.before().keys().collect::<Vec<_>>(), [&4]);
     }
 
     /// Polls until `count` writes have failed.
@@ -3931,7 +4103,7 @@ pub(crate) mod tests {
         assert_eq!(marks.read_now(&rows[0]), Some(Mark::Delete));
         marks.want(&rows);
         // Read once it was written, and another app changed it since.
-        write_next(&marks, &mut Writer::default(), false);
+        write_next(&marks, &Writer::default(), false);
         let read = Done::Read {
             generation: marks.generation,
             marks: vec![late(&marks, &rows[0], None)],
@@ -4000,7 +4172,7 @@ pub(crate) mod tests {
         marks.renew(key.clone(), photo.clone());
         read_all(&mut marks);
         assert_eq!(marks.get(key), move_to("a").as_ref());
-        write_next(&marks, &mut Writer::default(), false);
+        write_next(&marks, &Writer::default(), false);
         marks.poll();
         // Now that it's written, another app has the last word again.
         write_mark(photo, None).unwrap();
@@ -4097,7 +4269,7 @@ pub(crate) mod tests {
         marks.forget(&keys(&rows));
         assert!(rows.iter().all(|row| marks.known(&row.key).is_none()));
         assert!(marks.version() > version);
-        write_next(&marks, &mut Writer::default(), false);
+        write_next(&marks, &Writer::default(), false);
         assert!(marks.poll().is_empty());
         assert!(holds(&rows[1], delete().as_ref()));
         assert_eq!(marks.known(&rows[1].key), None);
@@ -4117,7 +4289,7 @@ pub(crate) mod tests {
         marks.want(&rows);
         assert_eq!(marks.read_now(&rows[0]), None);
         let version = marks.version();
-        write_next(&marks, &mut Writer::default(), false);
+        write_next(&marks, &Writer::default(), false);
         assert!(marks.poll().is_empty());
         assert!(holds(&rows[0], delete().as_ref()));
         assert_eq!(marks.get(&rows[0].key), Some(&Mark::Delete));
@@ -4135,12 +4307,12 @@ pub(crate) mod tests {
         marks.forget(&keys(&rows));
         marks.want(&rows);
         assert_eq!(marks.read_now(&rows[0]), None);
-        let mut writer = Writer::default();
-        write_next(&marks, &mut writer, false);
+        let writer = Writer::default();
+        write_next(&marks, &writer, false);
         assert!(marks.poll().is_empty());
         assert!(holds(&rows[0], delete().as_ref()));
         assert_eq!(marks.get(&rows[0].key), None, "the user cleared it since");
-        write_next(&marks, &mut writer, false);
+        write_next(&marks, &writer, false);
         assert!(marks.poll().is_empty());
         assert_eq!(marks.known(&rows[0].key), Some(Ok(None)));
         assert!(marks.newest_writes.is_empty());
@@ -4184,6 +4356,7 @@ pub(crate) mod tests {
             ask,
             photo,
             generation,
+            ..
         }) = next
         else {
             panic!("nothing to read");
@@ -4250,7 +4423,7 @@ pub(crate) mod tests {
             Job::Edit(Edit::Turn { key, .. }) => (key, "turn"),
             Job::Edit(Edit::Crop { key, .. }) => (key, "crop"),
             Job::Edit(Edit::Border { key, .. }) => (key, "border"),
-            Job::Edit(Edit::Tell(_) | Edit::Before(_)) => unreachable!("nothing waits"),
+            Job::Edit(Edit::Tell(_)) => unreachable!("nothing waits"),
             Job::Read { key, .. } => (key, "read"),
         };
         assert_eq!(next(), (rows[1].key.clone(), "write"));
