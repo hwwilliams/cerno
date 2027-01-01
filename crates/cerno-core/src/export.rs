@@ -6,7 +6,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::apply::{make_folder, missing_folder};
 use crate::border::{BorderFrame, BorderWords, WordChoices};
@@ -447,9 +447,16 @@ impl Found {
         }
     }
 
-    /// Whether it changed, or got its name, after `time`.
+    /// Whether it changed, or got its name, after `time`, or so shortly before that its time can't
+    /// tell.
     pub fn is_since(&self, time: SystemTime) -> bool {
+        // A file's time can be earlier than the clock that `time` is read from. Linux stamps files
+        // from a clock that's up to a tick behind, 10 ms at most. A disk also rounds the time down:
+        // exFAT to 10 ms, HFS+ to a second and FAT to two. A time in whole seconds is taken to be
+        // from one of the last two.
+        let behind = Duration::from_millis(if self.touched.1 == 0 { 2100 } else { 100 });
         let time = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let time = time.saturating_sub(behind);
         self.touched > (time.as_secs() as i64, i64::from(time.subsec_nanos()))
     }
 }
@@ -1560,10 +1567,32 @@ mod tests {
         assert_eq!(export().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&to).unwrap(), b"new");
         let found = Found::at(&to).unwrap().unwrap();
-        assert!(!found.is_since(SystemTime::now()));
+        assert!(!found.is_since(SystemTime::now() + Duration::from_secs(3)));
         assert!(found.is_since(UNIX_EPOCH));
         export_to(&p, &sized(None, false), &to, IfTaken::ReplaceThis(found)).unwrap();
         assert_eq!(decoded_size(&fs::read(&to).unwrap()), (60, 40));
+    }
+
+    #[test]
+    fn a_file_saved_right_after_a_time_counts_as_since_it_though_its_stamp_is_earlier() {
+        let is_since = |touched: (i64, i64), millis| {
+            let found = Found {
+                bytes: 1,
+                modified: touched,
+                touched,
+            };
+            found.is_since(UNIX_EPOCH + Duration::from_millis(millis))
+        };
+        // Linux stamps a file from a clock that's up to a tick behind.
+        assert!(is_since((1000, 1_000_000), 1_000_005));
+        // exFAT keeps 10 ms, and rounds down.
+        assert!(is_since((1000, 10_000_000), 1_000_019));
+        // HFS+ keeps whole seconds, and FAT every other one.
+        assert!(is_since((1000, 0), 1_000_900));
+        assert!(is_since((1000, 0), 1_002_000));
+        // Older than any of those can make it.
+        assert!(!is_since((1000, 500_000_000), 1_001_000));
+        assert!(!is_since((1000, 0), 1_003_000));
     }
 
     #[test]

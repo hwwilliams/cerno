@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use cerno_core::{ExportFolder, Folder, Mark, Scan, Settings, scan_tree, write_mark};
 use proptest::prelude::*;
@@ -279,7 +280,9 @@ fn export_keeps_off_the_photos_names(case: &Case) -> Result<(), TestCaseError> {
     let tmp = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(tmp.path()).unwrap();
     make(case, &root);
-    let (rows, order) = export_order(case, &root);
+    let (rows, mut order) = export_order(case, &root);
+    // As a press well after the case's files were made, so that Replace may take their places.
+    order.pressed = SystemTime::now() + Duration::from_secs(3);
     let jobs = order.jobs.len();
     let before = files(&root);
     let photos_before = photos(&root);

@@ -643,6 +643,11 @@ mod tests {
         assert_eq!(run.wait().unwrap().unwrap().exported, 1);
     }
 
+    /// A press well after the files written so far, which Replace may then take the place of.
+    fn well_after_now() -> SystemTime {
+        SystemTime::now() + Duration::from_secs(3)
+    }
+
     fn run(order: Order) -> Outcome {
         let mut run = ExportRun::start(&egui::Context::default(), order);
         let outcome = run.wait().unwrap().unwrap();
@@ -702,6 +707,7 @@ mod tests {
 
         let mut replace = order(&mut scan, &shoot, &photos, "./export", "{name}");
         replace.if_exists = IfExists::Replace;
+        replace.pressed = well_after_now();
         assert_eq!(
             run(replace).done().as_deref(),
             Some("Exported 2 photos to ./export.")
@@ -718,14 +724,11 @@ mod tests {
         for old in ["a.jpg", "c.jpg", "d.jpg"] {
             fs::write(out.join(old), b"old").unwrap();
         }
+        #[expect(clippy::disallowed_methods, reason = "the press has to be later")]
+        thread::sleep(Duration::from_millis(200));
         let mut replace = order(&mut scan, &shoot, &photos, "./export", "{name}");
         replace.if_exists = IfExists::Replace;
         // After Export was pressed, and before the run lists the folder.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the file has to have a later time"
-        )]
-        thread::sleep(Duration::from_millis(50));
         fs::write(out.join("d.jpg"), b"new").unwrap();
         let export = |photo: &Photo, how: &Export, what: &MetadataChoices, to: &Path, if_taken| {
             if photo.base() == OsStr::new("a") {
@@ -747,12 +750,32 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn a_file_saved_right_after_the_press_is_never_replaced() {
+        use std::os::unix::fs::MetadataExt;
+        let (_tmp, shoot, photos, mut scan) = shoot(&["a"]);
+        let out = shoot.join("export");
+        fs::create_dir(&out).unwrap();
+        let mut replace = order(&mut scan, &shoot, &photos, "./export", "{name}");
+        replace.if_exists = IfExists::Replace;
+        fs::write(out.join("a.jpg"), b"new").unwrap();
+        // Linux stamps a file from a clock that's behind the one the press is read from, so the
+        // file's time can be a few milliseconds before the press.
+        let meta = fs::metadata(out.join("a.jpg")).unwrap();
+        let stamp = Duration::new(meta.ctime() as u64, meta.ctime_nsec() as u32);
+        replace.pressed = SystemTime::UNIX_EPOCH + stamp + Duration::from_millis(4);
+        let why = "Can't export a: a new file in the folder has that name";
+        assert_eq!(run(replace).problems(), [why]);
+        assert_eq!(fs::read(out.join("a.jpg")).unwrap(), b"new");
+    }
+
+    #[test]
     fn a_photo_that_isnt_in_the_view_yet_is_never_replaced() {
         let (_tmp, shoot, photos, mut scan) = shoot(&["a"]);
         let mut replace = order(&mut scan, &shoot, &photos, "./", "{name}_x");
         replace.if_exists = IfExists::Replace;
         fs::write(shoot.join("a_x.jpg"), b"new").unwrap();
-        replace.pressed = SystemTime::now() + Duration::from_secs(1);
+        replace.pressed = well_after_now();
         assert_eq!(run(replace).problems().len(), 1);
         assert_eq!(fs::read(shoot.join("a_x.jpg")).unwrap(), b"new");
     }
