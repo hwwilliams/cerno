@@ -430,18 +430,7 @@ impl States {
 /// puts in it before the file gets its name, and such a folder holds a file on its way to be deleted.
 /// `file::TempFile::name` gives them their names.
 fn temp(path: &Path) -> Option<&'static str> {
-    let is_temp = |name: &std::ffi::OsStr| {
-        let name = name.to_string_lossy();
-        let Some(middle) =
-            (name.strip_prefix(".cerno-")).and_then(|name| name.strip_suffix(".tmp"))
-        else {
-            return false;
-        };
-        let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-        middle
-            .split_once('-')
-            .is_some_and(|(id, n)| digits(id) && digits(n))
-    };
+    use crate::file::is_temp_name as is_temp;
     let mut names = path.iter().rev();
     if names.next().is_some_and(is_temp) {
         return Some("a hidden temp file or folder");

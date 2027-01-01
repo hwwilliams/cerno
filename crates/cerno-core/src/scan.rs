@@ -6,6 +6,7 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use crate::export::Found;
+use crate::file::is_temp_name;
 use crate::pairing::{FileType, Photo, file_type, pair};
 
 /// A folder in the tree, with its own photos and its subfolders.
@@ -108,6 +109,9 @@ pub(crate) struct Listing {
     /// The sidecars that are links, those to nothing included, and the file each one leads to as it
     /// was then.
     pub(crate) linked_sidecars: Vec<(PathBuf, Option<Found>)>,
+    /// The hidden folders that a file goes into to be deleted. One that is still there may hold a
+    /// file that a kill left (#548).
+    pub(crate) hidden_rooms: Vec<PathBuf>,
 }
 
 pub(crate) fn is_hidden(name: &OsStr) -> bool {
@@ -127,6 +131,7 @@ pub(crate) fn list(dir: &Path) -> io::Result<Listing> {
         files: Vec::new(),
         dirs: Vec::new(),
         linked_sidecars: Vec::new(),
+        hidden_rooms: Vec::new(),
     };
     for entry in entries {
         let entry = entry?;
@@ -138,6 +143,8 @@ pub(crate) fn list(dir: &Path) -> io::Result<Listing> {
         if kind.is_dir() {
             if !is_hidden(&entry.file_name()) {
                 listing.dirs.push(path);
+            } else if is_temp_name(&entry.file_name()) {
+                listing.hidden_rooms.push(path);
             }
         } else if kind.is_file() {
             listing.files.push(path);

@@ -88,6 +88,8 @@ The tests cover these writes:
 
 For "another disk", the test uses a folder in `/dev/shm`, which the system holds in memory. It needs no root. The test is skipped when no folder can be made in `/dev/shm` on another disk than the temp folders, as on a Mac.
 
+One more test kills Cerno while a file is in its hidden folder, and checks that the next scan gives it its name back (D-211). The child ends itself at that moment, so the test needs no random delay.
+
 `cargo test` runs six kills of each write in temp folders. The ignored `many_killed_*` tests run as many as `CERNO_KILLS` says, with their temp folders under `target/kills`, since `/tmp` may be held in memory. Run them one write at a time, such as:
 
 ```
@@ -99,7 +101,7 @@ Each test prints its seed and its window, which `CERNO_KILL_SEED` and `CERNO_KIL
 A kill can leave these behind. None of them loses a photo or stops the next scan:
 
 - **A hidden temp file:** a write puts its contents in a hidden file in the same folder before the file gets its name (D-73).
-- **A file in a hidden folder:** a file Cerno deletes first goes into a hidden folder, where it's checked before it goes.
+- **A file in a hidden folder:** a file Cerno deletes first goes into a hidden folder, where it's checked before it goes. The next scan gives it its name back.
 - **An empty file under a new name:** on a disk with no safe rename, an empty file takes the new name before the file is moved there. The file stays whole under its old name. The next Apply refuses to move that photo, since the target has a file with its name.
 - **A pair split between two folders, or a file in both:** a move to another folder takes one file at a time. A move to another disk copies each file before it deletes the original. The next Apply refuses to move that photo, since the target already has some of its files.
 - **A sidecar without its photo:** the old sidecar goes last, so its mark stays with whatever files are left. The new one comes first, so a moved file never arrives without its turn. While that new sidecar is in the move target alone, the next Apply refuses to move the photo there.

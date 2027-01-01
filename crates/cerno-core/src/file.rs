@@ -2,7 +2,8 @@
 //! and settings share this. Files that change folders are renamed or copied here too, and never over
 //! another file.
 
-use std::fs::{self, File, OpenOptions};
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::hash::{DefaultHasher, Hasher};
 use std::io::{self, BufReader, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -12,6 +13,8 @@ use std::time::{Duration, SystemTime};
 
 use rustix::fs::{CWD, OFlags, RenameFlags, renameat_with};
 use rustix::io::Errno;
+
+use crate::lock::Locked;
 
 /// The folder that holds `path`. A bare file name is in the current folder.
 pub(crate) fn folder_of(path: &Path) -> &Path {
@@ -372,6 +375,15 @@ pub(crate) struct TempFile {
     renamed: bool,
 }
 
+/// Whether `name` is one that `TempFile::name` gives, to this run of Cerno or another.
+pub(crate) fn is_temp_name(name: &OsStr) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let middle = (name.to_str())
+        .and_then(|name| name.strip_prefix(".cerno-")?.strip_suffix(".tmp"))
+        .and_then(|middle| middle.split_once('-'));
+    middle.is_some_and(|(run, n)| digits(run) && digits(n))
+}
+
 /// Counts the temp files this run has made, so each gets a name of its own.
 static TEMP_FILES: AtomicU64 = AtomicU64::new(0);
 
@@ -397,7 +409,7 @@ impl TempFile {
         }
     }
 
-    /// A hidden name in `folder` that this run hasn't used yet.
+    /// A hidden name in `folder` that this run hasn't used yet. `is_temp_name` knows it again.
     fn name(folder: &Path) -> PathBuf {
         let n = TEMP_FILES.fetch_add(1, Ordering::Relaxed);
         folder.join(format!(".cerno-{}-{n}.tmp", std::process::id()))
@@ -953,6 +965,11 @@ pub(crate) fn remove_if(
 ) -> io::Result<bool> {
     let room = hidden_folder(folder_of(path))?;
     let hidden = room.join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+    // Held while the file is in there, so `bring_back` leaves it to this. Some disks can't lock a
+    // folder.
+    let lock = File::open(&room)
+        .ok()
+        .and_then(|room| Locked::new(room).ok());
     match fs::rename(path, &hidden) {
         // A share that dropped for a moment can say this of a rename it has done.
         Err(e) if e.kind() == io::ErrorKind::NotFound && exists(&hidden).unwrap_or(false) => {}
@@ -978,8 +995,58 @@ pub(crate) fn remove_if(
         let why = format!("{why}, and it's now {}: {e}", hidden.display());
         return Err(io::Error::other(why));
     }
+    // A network disk may keep a folder that is open.
+    drop(lock);
     let _ = fs::remove_dir(&room);
     removed
+}
+
+/// Gives each file left in the hidden folders `rooms` its name back, beside its room. A Cerno that
+/// is killed while it deletes a file leaves it in one (#548). A file that can't have its name back,
+/// since something else has it by now, stays where it is and is added to `stays`. No file is ever
+/// deleted here. Gives whether any came back.
+pub(crate) fn bring_back(rooms: &[PathBuf], stays: &mut Vec<PathBuf>) -> bool {
+    let mut back = false;
+    for room in rooms {
+        // An empty one may be about to get a file.
+        if files_in(room).is_empty() {
+            continue;
+        }
+        let _lock = match File::open(room).map(Locked::new) {
+            // A Cerno is still at work on it.
+            Ok(Err(TryLockError::WouldBlock)) => continue,
+            lock => lock,
+        };
+        for hidden in files_in(room) {
+            let Some(name) = hidden.file_name() else {
+                continue;
+            };
+            let path = folder_of(room).join(name);
+            match rename_new(&hidden, &path) {
+                Ok(_) => {
+                    sync_folder(&path);
+                    log::info!("Brought back {}, which was left hidden", path.display());
+                    back = true;
+                }
+                Err(e) if !exists(&hidden).unwrap_or(true) => {
+                    log::info!("{} went by itself: {e}", hidden.display());
+                }
+                Err(e) => {
+                    log::warn!("{} stays hidden: {e}", hidden.display());
+                    stays.push(hidden);
+                }
+            }
+        }
+        let _ = fs::remove_dir(room);
+    }
+    back
+}
+
+/// The files and links in the folder `room`. None when it can't be read.
+fn files_in(room: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(room).into_iter().flatten().flatten();
+    let files = entries.filter(|entry| entry.file_type().is_ok_and(|kind| !kind.is_dir()));
+    files.map(|entry| entry.path()).collect()
 }
 
 /// Makes a new hidden folder in `folder`, which only the user can look into.
@@ -1861,6 +1928,40 @@ pub(crate) mod tests {
         hooks::on_claim(move |_| fs::remove_file(&gone).unwrap());
         let error = claim_then_rename(&from, &to).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_file_left_hidden_gets_its_name_back_once_it_is_free() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (file, room) = (tmp.path().join("a"), hidden_folder(tmp.path()).unwrap());
+        fs::write(room.join("a"), "mine").unwrap();
+        // Saved since the kill.
+        fs::write(&file, "another").unwrap();
+        let mut stays = Vec::new();
+        assert!(!bring_back(std::slice::from_ref(&room), &mut stays));
+        assert_eq!(stays, [room.join("a")]);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "another");
+        assert_eq!(fs::read_to_string(room.join("a")).unwrap(), "mine");
+
+        fs::remove_file(&file).unwrap();
+        assert!(bring_back(std::slice::from_ref(&room), &mut Vec::new()));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "mine");
+        assert!(!exists(&room).unwrap());
+    }
+
+    #[test]
+    fn a_hidden_folder_in_use_is_left_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a");
+        fs::write(&file, "mine").unwrap();
+        let removed = remove_if(&file, |hidden| {
+            let room = folder_of(hidden).to_owned();
+            assert!(!bring_back(&[room], &mut Vec::new()));
+            assert_eq!(fs::read_to_string(hidden).unwrap(), "mine");
+            Ok(true)
+        });
+        assert!(removed.unwrap());
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
 

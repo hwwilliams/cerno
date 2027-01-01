@@ -53,6 +53,19 @@ pub fn unwatched(why: &Unwatched) -> String {
     }
 }
 
+/// What to say when `files` files are still in hidden folders, the first of them at `path`. Cerno was
+/// killed while it moved or deleted them, and something else has their names by now.
+pub fn left_hidden(files: usize, path: &Path) -> String {
+    let path = path.display();
+    match files {
+        1 => format!("Cerno was stopped partway, and couldn't put a file back. It's at {path}"),
+        n => format!(
+            "Cerno was stopped partway, and couldn't put {n} files back. The first is at {path}, and \
+             the log names them all."
+        ),
+    }
+}
+
 /// The rows for the folder at `folder`, in view order (D-32). Empty until the scan has read it.
 pub fn rows(scanned: &Scanned, folder: &Path) -> Vec<Row> {
     rows_leaving_out(scanned, folder, &ExportFolder::None)
@@ -382,6 +395,21 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn a_file_that_stays_hidden_is_said_with_where_it_is() {
+        let path = Path::new("/shoot/.cerno-1-2.tmp/a.raf");
+        let (one, three) = (left_hidden(1, path), left_hidden(3, path));
+        assert!(
+            one.ends_with("a file back. It's at /shoot/.cerno-1-2.tmp/a.raf"),
+            "{one}"
+        );
+        assert!(
+            three.contains("3 files back. The first is at /shoot/"),
+            "{three}"
+        );
+        assert!(!three.contains("  "), "{three}");
     }
 
     #[test]

@@ -8,7 +8,8 @@ use super::{DISK, Write, kill_tests, tiny_jpeg};
 use crate::preview::tests::raf_with;
 use crate::sidecar::tests::photo;
 use crate::{
-    Mark, Trash, Turn, move_photo, read_mark, scan_folder, trash_photo, turn_photo, write_mark,
+    Mark, Scan, Trash, Turn, move_photo, read_mark, scan_folder, trash_photo, turn_photo,
+    write_mark,
 };
 
 /// The photos that are moved, those sent to the trash, and one with no mark, by their base names.
@@ -222,6 +223,11 @@ impl Write for Apply {
                 left.push("a note in the trash without its file");
             }
         }
+        // The next scan brings back what the kill left hidden (#548).
+        let mut scan = Scan::watch(run.join(SHOOT), || {});
+        while scan.wait() {}
+        assert_eq!(scan.take_left_hidden(), Vec::<PathBuf>::new());
+        self.find_all(run);
         // Applying again loses no file, whatever the kill left. Each photo that the kill left whole in
         // its folder goes, and only one that it left in two places may stay.
         let picks = &self.places(run)[1];

@@ -18,7 +18,7 @@ mod signals;
 
 /// The child copies of the test binary that the crash tests run in. Other tests use them too.
 #[cfg(test)]
-pub(crate) use hook::tests::{child_command, child_folder};
+pub(crate) use hook::tests::{child_command, child_folder, run_child};
 pub use hook::{Reports, WAIT};
 pub use marker::{Ending, Marker, last_ending};
 pub use signals::finish_on_signals;

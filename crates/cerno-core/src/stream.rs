@@ -51,6 +51,8 @@ pub(crate) enum Update {
     Unsettled(HashSet<PathBuf>),
     /// Not every change can be seen. Sent once for each reason.
     Unwatched(Unwatched),
+    /// The files that are still in hidden folders, as their paths there.
+    LeftHidden(Vec<PathBuf>),
 }
 
 /// A scan running on a background thread, and what it has found so far. Dropping it cancels the
@@ -149,6 +151,12 @@ impl Scan {
     /// Why not every change can be seen, once for each reason.
     pub fn take_unwatched(&mut self) -> Option<Unwatched> {
         self.scanned.unwatched.take()
+    }
+
+    /// The files that a Cerno that was killed left in hidden folders, and that can't have their names
+    /// back, as their paths there. Each is given once.
+    pub fn take_left_hidden(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.scanned.left_hidden)
     }
 
     /// Waits for the scan's next update and takes it in. Returns false once the tree has been read,
@@ -311,6 +319,7 @@ pub struct Scanned {
     changes: Vec<Change>,
     attributes: HashSet<PathBuf>,
     unwatched: Option<Unwatched>,
+    left_hidden: Vec<PathBuf>,
 }
 
 impl Scanned {
@@ -353,6 +362,10 @@ impl Scanned {
             }
             Update::Unwatched(why) => {
                 self.unwatched = Some(why);
+                return false;
+            }
+            Update::LeftHidden(files) => {
+                self.left_hidden = files;
                 return false;
             }
         }

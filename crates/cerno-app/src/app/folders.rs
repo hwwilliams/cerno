@@ -128,6 +128,10 @@ impl App {
             let text = list::unwatched(&why);
             self.notice.warn_again(&mut self.unwatched, text);
         }
+        let hidden = scan.take_left_hidden();
+        if let Some(first) = hidden.first() {
+            self.notice.warn(list::left_hidden(hidden.len(), first));
+        }
         if !self.stale && !self.picked_folder {
             return;
         }
