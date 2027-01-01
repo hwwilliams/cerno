@@ -31,7 +31,7 @@ Cerno runs on x86_64 computers with glibc 2.35 or later, as on Ubuntu 22.04. Pic
 | Arch | `.pkg.tar.zst` | `sudo pacman -U ./Cerno-<version>-x86_64.pkg.tar.zst` |
 | Any other | `.AppImage` | `chmod +x Cerno-<version>-x86_64.AppImage`, then `./Cerno-<version>-x86_64.AppImage` |
 
-The AppImage uses your system's display and graphics libraries. To open photos in Cerno from your file manager, install one of the packages. An AppImage isn't installed, so your system doesn't offer it as an app for photos. If the AppImage won't start on a system without FUSE, run it with `--appimage-extract-and-run`.
+The AppImage uses your system's display and graphics libraries. A package lets your file manager offer Cerno for your photos. The AppImage isn't installed, so your system offers it only once you click "Make Cerno the default" in Settings, under About. If the AppImage won't start on a system without FUSE, run it with `--appimage-extract-and-run`.
 
 ### macOS
 

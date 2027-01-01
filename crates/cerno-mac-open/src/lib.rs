@@ -64,7 +64,7 @@ pub fn listen(on_open: impl Fn(Vec<PathBuf>) + 'static) {
     std::mem::forget(opener);
 }
 
-/// Makes the app with the identifier `bundle` the default viewer of each type in `types`. The error
+/// Makes the app with the identifier `bundle` the default app for each type in `types`. The error
 /// is the system's code for the first type it refused.
 ///
 /// `NSWorkspace` has a newer call, which needs macOS 12. Cerno runs on macOS 11.
@@ -75,7 +75,7 @@ pub fn make_default(bundle: &str, types: &[&str]) -> Result<(), i32> {
         let name = CFString::from_str(name);
         // SAFETY: both strings live until the call returns, and it keeps neither of them.
         let code =
-            unsafe { LSSetDefaultRoleHandlerForContentType(&name, LSRolesMask::Viewer, &bundle) };
+            unsafe { LSSetDefaultRoleHandlerForContentType(&name, LSRolesMask::All, &bundle) };
         if code != 0 {
             return Err(code);
         }
