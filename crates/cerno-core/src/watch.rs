@@ -9,22 +9,20 @@ use std::ffi::OsStr;
 use std::io;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use jiff::Timestamp;
 use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
 use notify::{Event, EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use rayon::prelude::*;
 
-use crate::export::Found;
 use crate::file::{Id, Stamp, bring_back, touched_since};
+use crate::links::Links;
 use crate::network::is_network;
 use crate::pairing::{FileType, Photo, file_type, pair};
-use crate::scan::{Folder, Listing, is_hidden, list, walk_files};
-use crate::stream::{Out, Update, send_times};
+use crate::scan::{Folder, Listing, is_hidden, list_with, readable, walk_files};
+use crate::stream::{BATCH, Out, Update, send_times};
 
 /// How long changes are gathered before the folders are read again. After a read that took long, as
 /// of a huge folder, it's longer, so a copy into it doesn't keep a core busy.
@@ -50,10 +48,6 @@ const RETRY_MOST: Duration = Duration::from_secs(30);
 /// How long until Cerno looks again whether the open folder's path still leads to the same folder.
 /// It's longer after a look that took long, as on a network drive that stopped answering.
 const CHECK: Duration = Duration::from_secs(5);
-
-/// How long until Cerno looks again at the files that photos and sidecars link to. It's longer after a look that
-/// took long, too.
-const LOOK: Duration = Duration::from_secs(5);
 
 /// How far the clock of a file system may be behind, for telling what changed since the scan began.
 const CLOCK_SLACK: Duration = Duration::from_secs(2);
@@ -99,8 +93,8 @@ pub(crate) enum Message {
     Lost,
     /// Cerno itself changed what these folders hold, and is done.
     ReadAgain(Vec<PathBuf>),
-    /// The files that photos and sidecars link to have been looked at.
-    Looked(Looked),
+    /// Drives have said more about the files that photos and sidecars link to.
+    Answered,
     Stop,
 }
 
@@ -177,7 +171,7 @@ impl Watching {
             ids: HashMap::new(),
             root_saved: None,
             drives: HashMap::new(),
-            links: Links::new(send),
+            links: Links::new(move || _ = send.send(Message::Answered)),
         }
     }
 
@@ -189,10 +183,22 @@ impl Watching {
 
     /// Lists `folder`, which `add` has seen to.
     fn list_watched(&mut self, folder: &Path) -> io::Result<Listing> {
-        let mut listing = list(folder);
-        let linked = listing.as_mut().map(|l| std::mem::take(&mut l.links));
-        self.links.note(folder, linked.unwrap_or_default());
+        let listing = list_with(folder, |links| self.links.follow(folder, links));
+        if listing.is_err() {
+            self.links.remove(folder);
+        }
         listing
+    }
+
+    /// The stamp of the file at `path`, or of the one it links to. None when there's no file, or the
+    /// drive of the link doesn't answer.
+    fn stamp(&mut self, path: &Path) -> Option<Stamp> {
+        let own = std::fs::symlink_metadata(path).ok()?;
+        if !own.is_symlink() {
+            return Some(Stamp::of_meta(&own));
+        }
+        let (_, file) = self.links.ask(&[path.to_path_buf()]).pop()?;
+        file.as_ref().map(Stamp::of_meta)
     }
 
     /// Watches `folder`, and gives whether another folder had its place when it was last listed. One
@@ -239,7 +245,7 @@ impl Watching {
         };
         let Some(why) = failure(&error) else {
             // One that's back already has to be tried again.
-            let is_back = list(folder).is_ok();
+            let is_back = readable(folder).is_ok();
             match is_back {
                 true => self.unwatched.insert(folder, error.to_string()),
                 false => self.unwatched.remove(folder),
@@ -285,7 +291,7 @@ impl Watching {
     fn remove(&mut self, folder: &Path) {
         self.ids.remove(folder);
         self.unwatched.remove(folder);
-        self.links.folders.remove(folder);
+        self.links.remove(folder);
         self.unwatch(folder);
     }
 
@@ -304,7 +310,7 @@ impl Watching {
         folders.for_each(|folder| self.unwatch(folder));
         self.ids.clear();
         self.drives.clear();
-        self.links.folders.clear();
+        self.links.clear();
         self.unwatched = Failing::new();
         // Its watches are free again, but without a watcher there are none.
         if self.watcher.is_some() {
@@ -329,115 +335,6 @@ impl Watching {
         let is_network = self.drives.get(&now.drive).is_some_and(|&network| network);
         let is_same = is_network || meta.modified().ok() == self.root_saved;
         old.drive != now.drive || *old != now && !is_same
-    }
-}
-
-/// The photo files and sidecars that are links. The system tells of a change to a link, and not of one
-/// to the file it leads to, which can be anywhere. Watching those files' folders could reach the system's
-/// limit on watched folders, so Cerno looks at the files now and then.
-struct Links {
-    /// Those of each folder that has any, and the file each one leads to as last looked at. None when
-    /// there was no file, or it couldn't be looked at.
-    folders: HashMap<PathBuf, HashMap<PathBuf, Option<Found>>>,
-    /// When to look next.
-    at: Instant,
-    /// A thread is looking now.
-    looking: bool,
-    /// Where that thread says what it found.
-    send: Sender<Message>,
-}
-
-/// What a look at the files that links lead to found.
-#[derive(Debug)]
-pub(crate) struct Looked {
-    /// The links that lead to another file than before, to a changed one, or to none any more. Those
-    /// whose file couldn't be looked at too.
-    changed: Vec<(PathBuf, io::Result<Option<Found>>)>,
-    took: Duration,
-}
-
-impl Links {
-    fn new(send: Sender<Message>) -> Links {
-        Links {
-            folders: HashMap::new(),
-            at: Instant::now() + LOOK,
-            looking: false,
-            send,
-        }
-    }
-
-    /// Takes in the links that `folder` holds now.
-    fn note(&mut self, folder: &Path, linked: Vec<(PathBuf, Option<Found>)>) {
-        let old = self.folders.remove(folder).unwrap_or_default();
-        if linked.is_empty() {
-            return;
-        }
-        // One known already keeps what it had. If its file changed since, the next look finds that. One
-        // that leads nowhere now has its file left out, so that is news again once it's back.
-        let linked = linked.into_iter().map(|(path, now)| {
-            let file = old.get(&path).map_or(now, |old| now.and(*old));
-            (path, file)
-        });
-        self.folders.insert(folder.to_path_buf(), linked.collect());
-    }
-
-    /// When to look next. None when there are no links, or a look is still going on.
-    fn due(&self) -> Option<Instant> {
-        (!self.folders.is_empty() && !self.looking).then_some(self.at)
-    }
-
-    /// Looks at the files, when it's time, on a thread of its own. They may be on a network drive that
-    /// stopped answering, and that doesn't keep other changes from showing.
-    fn look(&mut self, cancel: Arc<AtomicBool>) {
-        if self.due().is_none_or(|at| at > Instant::now()) {
-            return;
-        }
-        let links = self.folders.values().flatten();
-        let links: Vec<_> = links.map(|(path, old)| (path.clone(), *old)).collect();
-        let send = self.send.clone();
-        let look = move || {
-            let began = Instant::now();
-            let changed = links
-                .into_iter()
-                .take_while(|_| !cancel.load(Ordering::Relaxed))
-                .filter_map(|(path, old)| {
-                    let now = linked_file(&path);
-                    (now.as_ref().ok() != Some(&old)).then_some((path, now))
-                })
-                .collect();
-            let took = began.elapsed();
-            let _ = send.send(Message::Looked(Looked { changed, took }));
-        };
-        let started = thread::Builder::new().name("links".into()).spawn(look);
-        self.looking = started.is_ok();
-        self.at = Instant::now() + LOOK;
-    }
-
-    /// Takes in what a look found. Gives the links that are still there and lead to something else now.
-    /// An error is no news, as when a network drive doesn't answer. The file is news once it can be
-    /// looked at again, since it may have been read meanwhile.
-    fn take_in(&mut self, looked: Looked) -> Vec<PathBuf> {
-        self.looking = false;
-        self.at = Instant::now() + LOOK.max(4 * looked.took);
-        let changed = looked.changed.into_iter().filter_map(|(path, now)| {
-            let links = self.folders.get_mut(path.parent()?)?;
-            let file = links.get_mut(&path)?;
-            let is_news = now.is_ok();
-            *file = now.unwrap_or(None);
-            is_news.then_some(path)
-        });
-        changed.collect()
-    }
-}
-
-/// The file that the link at `path` leads to. None when there's none.
-fn linked_file(path: &Path) -> io::Result<Option<Found>> {
-    match std::fs::metadata(path) {
-        Ok(meta) => Ok(Some(Found::new(&meta))),
-        Err(e) => match e.kind() {
-            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => Ok(None),
-            _ => Err(e),
-        },
     }
 }
 
@@ -502,18 +399,17 @@ struct Unsettled {
 }
 
 impl Unsettled {
-    fn new(path: &Path, whole: bool, changed: bool) -> Unsettled {
+    fn new(stamp: Option<Stamp>, whole: bool, changed: bool) -> Unsettled {
         Unsettled {
-            stamp: Stamp::of(path),
+            stamp,
             since: Instant::now(),
             whole,
             changed,
         }
     }
 
-    /// Looks at the file again.
-    fn look(&mut self, path: &Path) {
-        let stamp = Stamp::of(path);
+    /// Takes in the file as it is now.
+    fn look(&mut self, stamp: Option<Stamp>) {
         if stamp != self.stamp {
             self.stamp = stamp;
             self.since = Instant::now();
@@ -564,12 +460,12 @@ struct Files {
 
 impl Files {
     /// Whether the new file at `path` has to wait until it's whole.
-    fn holds(&mut self, path: &Path) -> bool {
+    fn holds(&mut self, path: &Path, stamp: Option<Stamp>) -> bool {
         if self.held.contains_key(path) {
             return true;
         }
         // Written so lately that word of it may still be on its way.
-        let file = Unsettled::new(path, false, true);
+        let file = Unsettled::new(stamp, false, true);
         let recent = file.stamp.is_some_and(|stamp| stamp.is_recent(SETTLE));
         if recent {
             self.held.insert(path.to_path_buf(), file);
@@ -578,14 +474,16 @@ impl Files {
     }
 
     /// Keeps an eye on those of a scanned folder's files that were written just now.
-    fn note(&mut self, folder: &Path, files: &[PathBuf]) {
+    fn note(&mut self, folder: &Path, listing: &Listing) {
         if !Stamp::of(folder).is_some_and(|stamp| stamp.is_recent(FILLED_LATELY)) {
             return;
         }
+        let stamps = Stamps::of(listing);
         // Side by side, since a network drive answers slowly.
-        let files = files.par_iter().filter(|path| file_type(path).is_some());
+        let files = listing.files.par_iter();
+        let files = files.filter(|path| file_type(path).is_some());
         let recent = files.filter_map(|path| {
-            let file = Unsettled::new(path, false, false);
+            let file = Unsettled::new(stamps.get(path), false, false);
             let recent = file.stamp.is_some_and(|stamp| stamp.is_recent(SETTLE));
             recent.then(|| (path.clone(), file))
         });
@@ -601,6 +499,25 @@ impl Files {
         }
         self.sent = self.held.keys().cloned().collect();
         out.send(Update::Unsettled(self.sent.clone()))
+    }
+}
+
+/// The stamps of a listing's files. Those of links are as they were followed, so that no link is
+/// followed here.
+struct Stamps<'a>(HashMap<&'a Path, Option<Stamp>>);
+
+impl<'a> Stamps<'a> {
+    fn of(listing: &'a Listing) -> Stamps<'a> {
+        let links = listing.links.iter();
+        let stamp = |(link, file): &'a (PathBuf, Option<std::fs::Metadata>)| {
+            (link.as_path(), file.as_ref().map(Stamp::of_meta))
+        };
+        Stamps(links.map(stamp).collect())
+    }
+
+    fn get(&self, path: &Path) -> Option<Stamp> {
+        let link = self.0.get(path).copied();
+        link.unwrap_or_else(|| Stamp::of(path))
     }
 }
 
@@ -738,11 +655,11 @@ impl<'a> Follower<'a> {
                     false => Ok(listing),
                 }
             },
-            |path, files| {
-                if let Ok(files) = &files {
-                    held.note(&path, files);
+            |path, listing| {
+                if let Ok(listing) = &listing {
+                    held.note(&path, listing);
                 }
-                let folder = Folder::read(path, files.map(pair));
+                let folder = Folder::read(path, listing.map(|listing| pair(listing.files)));
                 folders.insert(folder.path().to_path_buf(), folder.photos().to_vec());
                 unread.note(&folder);
                 // The unsettled files before the photos, so none is taken for damaged.
@@ -818,12 +735,8 @@ impl<'a> Follower<'a> {
             Message::Attributes(path) => _ = self.attributes.insert(path),
             Message::Lost => self.lost = true,
             Message::ReadAgain(folders) => self.again.extend(folders),
-            Message::Looked(looked) => {
-                // As if the links themselves had changed.
-                for link in self.watching.links.take_in(looked) {
-                    self.seen.entry(link).or_insert(false);
-                }
-            }
+            // `pass` takes in what they said.
+            Message::Answered => {}
             Message::Stop => return false,
         }
         true
@@ -832,10 +745,17 @@ impl<'a> Follower<'a> {
     /// Looks at what was heard of, and sends what changed. Returns false when the scan was cancelled.
     fn pass(&mut self) -> bool {
         self.check_root();
-        self.watching.links.look(self.out.cancel_flag());
+        self.watching.links.look();
+        // As if the links themselves had changed.
+        for link in self.watching.links.take_changed() {
+            self.seen.entry(link).or_insert(false);
+        }
+        if !self.send_linked_times(Update::LateTimes) {
+            return false;
+        }
         self.sort_seen();
         for (path, file) in &mut self.files.held {
-            file.look(path);
+            file.look(self.watching.stamp(path));
         }
         let folders = std::mem::take(&mut self.again);
         let is_whole =
@@ -954,7 +874,7 @@ impl<'a> Follower<'a> {
                 self.dirty.extend(self.known(&path));
             } else if file_type(&path).is_some() {
                 // Its folder is read again once it has settled.
-                let new = || Unsettled::new(&path, whole, true);
+                let new = || Unsettled::new(self.watching.stamp(&path), whole, true);
                 let file = self.files.held.entry(path.clone()).or_insert_with(new);
                 file.whole = whole;
                 file.changed = true;
@@ -983,20 +903,21 @@ impl<'a> Follower<'a> {
             }
             // Tried before it's watched. One unlocked between the two would never be watched.
             if let Some(why) = self.unread.folders.get(&folder)
-                && list(&folder).is_err_and(|e| e.to_string() == *why)
+                && readable(&folder).is_err_and(|e| e.to_string() == *why)
             {
                 continue;
             }
             let known = self.subfolders(&folder);
             let other = self.watching.add(&folder) || all_other;
             let photos = match self.watching.list_watched(&folder) {
-                Ok(listing) => {
-                    let now: HashSet<PathBuf> = listing.dirs.into_iter().collect();
+                Ok(mut listing) => {
+                    let dirs = std::mem::take(&mut listing.dirs);
+                    let now: HashSet<PathBuf> = dirs.into_iter().collect();
                     read.gone.extend(known.difference(&now).cloned());
                     read.new.extend(now.difference(&known).cloned());
                     let old = &self.folders[&folder];
                     let before = if other { &[][..] } else { old };
-                    let photos = pair(taken_in(&mut self.files, before, listing.files, whole));
+                    let photos = pair(taken_in(&mut self.files, before, listing, whole));
                     // An empty one may have been unreadable before.
                     if photos == *old && !old.is_empty() && !other {
                         continue;
@@ -1065,8 +986,8 @@ impl<'a> Follower<'a> {
         let walked = walk_files(
             folder,
             |folder| watching.list(folder),
-            |path, files| {
-                let photos = files.map(|files| pair(taken_in(held, &[], files, whole)));
+            |path, listing| {
+                let photos = listing.map(|listing| pair(taken_in(held, &[], listing, whole)));
                 added.push((Folder::read(path, photos), false));
                 match out.cancelled() {
                     true => ControlFlow::Break(()),
@@ -1161,6 +1082,14 @@ impl<'a> Follower<'a> {
             && (!again || self.send_times())
     }
 
+    /// Sends the sort times that drives have given for linked photos, as this kind of `update`.
+    /// Returns false when the scan was cancelled.
+    fn send_linked_times(&mut self, update: fn(Vec<(PathBuf, Timestamp)>) -> Update) -> bool {
+        let (times, refused) = self.watching.links.take_times();
+        self.untimed.extend(refused);
+        times.is_empty() || self.out.send(update(times))
+    }
+
     /// Sends the sort times that haven't been sent. A tree of one folder needs none (D-32). Returns
     /// false when the scan was cancelled.
     fn send_times(&mut self) -> bool {
@@ -1168,18 +1097,32 @@ impl<'a> Follower<'a> {
             return !self.out.cancelled();
         }
         let mut photos = Vec::new();
+        // Those with a linked file, which its drive reads.
+        let mut linked = Vec::new();
         for photo in self.folders.values().flatten() {
             if let Some(key) = photo.key().filter(|key| !self.timed.contains(*key)) {
                 self.timed.insert(key.to_path_buf());
                 self.untimed.remove(key);
-                photos.push(photo.clone());
+                match self.watching.links.link_of(photo) {
+                    Some(link) => linked.push((link, photo.clone())),
+                    None => photos.push(photo.clone()),
+                }
             }
         }
         let Some(refused) = send_times(&photos, self.out) else {
             return false;
         };
         self.untimed.extend(refused);
-        true
+        for batch in linked.chunks(BATCH) {
+            if self.out.cancelled() {
+                return false;
+            }
+            self.watching.links.read_times(batch);
+            if !self.send_linked_times(Update::Times) {
+                return false;
+            }
+        }
+        !self.out.cancelled()
     }
 
     /// Says that not every change can be seen, once for each reason to say so. That a folder will be
@@ -1225,21 +1168,19 @@ fn named<'a>(photos: &'a [Photo], base: &OsStr) -> &'a [Photo] {
 
 /// The files of a folder that make up its photos now. A new file that may be only half there is left
 /// out, and one that went missing just now is still in.
-fn taken_in(
-    files: &mut Files,
-    old: &[Photo],
-    mut listed: Vec<PathBuf>,
-    whole: &Whole,
-) -> Vec<PathBuf> {
+fn taken_in(files: &mut Files, old: &[Photo], mut listing: Listing, whole: &Whole) -> Vec<PathBuf> {
     let mut old: HashSet<&Path> = old.iter().flat_map(Photo::files).collect();
+    let mut listed = std::mem::take(&mut listing.files);
+    let stamps = Stamps::of(&listing);
     listed.retain(|path| {
         // Taken out of the old ones, which leaves those that went missing.
         let is_old = old.remove(path.as_path());
-        file_type(path).is_some() && (is_old || whole.has(path) || !files.holds(path))
+        file_type(path).is_some()
+            && (is_old || whole.has(path) || !files.holds(path, stamps.get(path)))
     });
     for path in old.into_iter().filter(|path| !whole.has(path)) {
         // It may have gone too lately to be heard of.
-        let new = || Unsettled::new(path, false, true);
+        let new = || Unsettled::new(stamps.get(path), false, true);
         files.held.entry(path.to_path_buf()).or_insert_with(new);
         listed.push(path.to_path_buf());
     }
@@ -1251,11 +1192,15 @@ pub(crate) mod tests {
     use std::fs::{self, File};
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::{Mutex, mpsc};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::thread;
 
     use jiff::Timestamp;
 
     use super::*;
+    use crate::export::Found;
+    use crate::links::test_drives::Drive;
     use crate::pairing::Kind;
     use crate::sidecar::tests::is_root;
     use crate::stream::{Scan, Scanned};
@@ -2066,6 +2011,71 @@ pub(crate) mod tests {
         assert!(change(&mut scan, "a").files);
     }
 
+    /// A link from `root/name` to the file of that name in `to`.
+    fn link(root: &Path, name: &str, to: &Path) {
+        std::os::unix::fs::symlink(to.join(name), root.join(name)).unwrap();
+    }
+
+    /// The names of the photos under `root`, by name.
+    fn names(scanned: &Scanned, root: &Path) -> Vec<String> {
+        let mut names = photos(scanned, root);
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_drive_that_doesnt_answer_holds_up_no_other_news() {
+        let tmp = shoot(&["shoot/a.raf", "shoot/sub/c.jpg", "away/a.jpg", "away/d.jpg"]);
+        let (root, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
+        link(&root, "a.jpg", &away);
+        let drive = Drive::at(&away);
+        let mut scan = watch(&root);
+        let_late_news_pass(&mut scan);
+        drive.stop();
+        // A new photo in the folder that holds the link, which has that folder read again.
+        add(&root, "b.jpg");
+        until(&mut scan, |s| {
+            names(s, &root) == ["a RafJpg", "b Jpg", "sub/c Jpg"]
+        });
+        // A new link to that drive, and a new time for the pair whose JPEG is there.
+        link(&root, "d.jpg", &away);
+        fs::write(root.join("a.raf"), b"other").unwrap();
+        assert!(change(&mut scan, "a").files);
+        fs::write(root.join("sub/c.jpg"), b"other").unwrap();
+        assert!(change(&mut scan, "c").files);
+        drive.start();
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 4);
+    }
+
+    #[test]
+    fn a_folder_opens_while_the_drive_of_a_link_doesnt_answer() {
+        let tmp = shoot(&["shoot/b.jpg", "away/a.jpg"]);
+        let (root, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
+        link(&root, "a.jpg", &away);
+        let drive = Drive::at(&away);
+        drive.stop();
+        let mut scan = Scan::watch(root.clone(), || {});
+        until(&mut scan, Scanned::is_done);
+        assert_eq!(names(scan.scanned(), &root), ["b Jpg"]);
+        drive.start();
+        until(&mut scan, |s| names(s, &root) == ["a Jpg", "b Jpg"]);
+    }
+
+    #[test]
+    fn linked_files_on_other_drives_are_still_looked_at() {
+        let tmp = shoot(&["shoot/a.jpg", "shoot/b.jpg", "one/a.xmp", "two/b.xmp"]);
+        let path = |name| tmp.path().join(name);
+        let (root, one, two) = (path("shoot"), path("one"), path("two"));
+        link(&root, "a.xmp", &one);
+        link(&root, "b.xmp", &two);
+        let (one, _two) = (Drive::at(&one), Drive::at(&two));
+        let mut scan = watch(&root);
+        let_late_news_pass(&mut scan);
+        one.stop();
+        fs::write(path("two/b.xmp"), b"other").unwrap();
+        assert!(!change(&mut scan, "b").files);
+    }
+
     #[test]
     fn a_sidecar_that_is_a_link_to_nothing_shows_as_a_change() {
         let tmp = shoot(&["a.jpg", "b.jpg"]);
@@ -2109,13 +2119,13 @@ pub(crate) mod tests {
         // By an app that keeps the time it was saved. The clock of a file system moves in steps of a few
         // milliseconds, so this goes on until the change is in a later step than the file.
         let f = away.join("f.xmp");
-        let before = linked_file(&f).unwrap();
+        let before = Found::at(&f).unwrap();
         let saved = fs::metadata(&f).unwrap().modified().unwrap();
         wait_for(|| {
             let mut kept = File::options().write(true).open(&f).unwrap();
             kept.write_all(b"other").unwrap();
             kept.set_modified(saved).unwrap();
-            (linked_file(&f).unwrap() != before).then_some(())
+            (Found::at(&f).unwrap() != before).then_some(())
         });
         for file in ["a.xmp", "b.xmp", "c.xmp"] {
             fs::write(away.join(file), b"other").unwrap();
@@ -2150,97 +2160,6 @@ pub(crate) mod tests {
             changed,
             expected.map(|(base, has)| (base.to_owned(), has)).into()
         );
-    }
-
-    #[test]
-    fn a_linked_sidecar_is_news_once_its_file_can_be_read_again() {
-        use std::os::unix::fs::symlink;
-
-        let tmp = shoot(&["shoot/a.jpg", "away/a.xmp"]);
-        let (root, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
-        let (link, between) = (root.join("a.xmp"), tmp.path().join("between"));
-        symlink(between.join("a.xmp"), &link).unwrap();
-        // The sidecar's file stays as it is all along. Only the way there changes.
-        let lead_to = |to: &Path| {
-            _ = fs::remove_file(&between);
-            symlink(to, &between).unwrap();
-        };
-        lead_to(&away);
-        let (send, heard) = mpsc::channel();
-        let mut links = Links::new(send);
-        links.note(&root, list(&root).unwrap().links);
-        let look = |links: &mut Links| {
-            links.at = Instant::now();
-            links.look(Arc::new(AtomicBool::new(false)));
-            let Ok(Message::Looked(looked)) = heard.recv_timeout(Duration::from_secs(20)) else {
-                panic!("the look never ended");
-            };
-            links.take_in(looked)
-        };
-        let nothing = [""; 0].map(PathBuf::from);
-        assert_eq!(look(&mut links), nothing);
-
-        // A link to itself gives an error, as a drive that doesn't answer does.
-        lead_to(&between);
-        assert_eq!(look(&mut links), nothing);
-        assert_eq!(look(&mut links), nothing);
-        lead_to(&away);
-        assert_eq!(look(&mut links), [link.as_path()]);
-        assert_eq!(look(&mut links), nothing);
-
-        // Its folder is read again meanwhile, which leaves the sidecar out.
-        lead_to(&tmp.path().join("none"));
-        links.note(&root, list(&root).unwrap().links);
-        lead_to(&away);
-        links.note(&root, list(&root).unwrap().links);
-        assert_eq!(look(&mut links), [link.as_path()]);
-
-        // A file in the place of a folder on the way.
-        lead_to(&away.join("a.xmp"));
-        assert_eq!(look(&mut links), [link]);
-    }
-
-    #[test]
-    fn only_folders_with_links_are_looked_at_and_one_look_at_a_time() {
-        let tmp = shoot(&["a.jpg", "a.xmp", "sub/b.jpg", ".away/b.xmp"]);
-        let root = tmp.path();
-        let link = root.join("sub/b.xmp");
-        // A link whose name is no photo's or sidecar's isn't looked at.
-        std::os::unix::fs::symlink("a.jpg", root.join("c.txt")).unwrap();
-        unwatched(root, |follower, _| {
-            let links = &mut follower.watching.links;
-            assert_eq!(links.due(), None);
-            std::os::unix::fs::symlink("../.away/b.xmp", &link).unwrap();
-            let again = |folder: &Path| Message::ReadAgain(vec![folder.to_path_buf()]);
-            follower.hear(again(&root.join("sub")));
-            assert!(follower.pass());
-            let links = &mut follower.watching.links;
-            let due = links.due().unwrap();
-            assert_eq!(links.folders.len(), 1);
-            // Reading the folder again doesn't put the next look off.
-            follower.hear(again(&root.join("sub")));
-            assert!(follower.pass());
-            assert_eq!(follower.watching.links.due(), Some(due));
-
-            follower.watching.links.at = Instant::now();
-            assert!(follower.pass());
-            assert_eq!(follower.watching.links.due(), None, "it's looking");
-            // The drive took a minute to answer.
-            let looked = |path: &Path| Looked {
-                changed: vec![(path.to_path_buf(), Ok(None))],
-                took: Duration::from_secs(60),
-            };
-            let links = &mut follower.watching.links;
-            assert_eq!(links.take_in(looked(&link)), [link.as_path()]);
-            assert!(links.due().unwrap() > Instant::now() + Duration::from_secs(200));
-            // What was found of a link that's gone by then doesn't count.
-            fs::rename(root.join("sub"), root.join(".sub")).unwrap();
-            follower.hear(again(root));
-            assert!(follower.pass());
-            let links = &mut follower.watching.links;
-            assert_eq!(links.due(), None);
-            assert_eq!(links.take_in(looked(&link)), [""; 0].map(PathBuf::from));
-        });
     }
 
     /// The photos that the updates sent so far say changed, by their base names.

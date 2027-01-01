@@ -96,7 +96,7 @@ Update this page in the same pull request as a change to one of these states or 
 
 ### A link
 
-A photo file or a sidecar can be a link. The system tells of a change to the link, and not of one to the file it leads to. So `Links` in `crates/cerno-core/src/watch.rs` looks at those files every five seconds.
+A photo file or a sidecar can be a link. The system tells of a change to the link, and not of one to the file it leads to. So `Links` in `crates/cerno-core/src/links.rs` looks at those files every five seconds.
 
 | From | Event | To |
 |---|---|---|
@@ -108,6 +108,17 @@ A photo file or a sidecar can be a link. The system tells of a change to the lin
 - A link that counts as changed is held like a [file being written](#a-file-being-written), and then its folder is read again.
 - A photo file that is a link to nothing is left out of its folder. A sidecar that is one stays, as a sidecar that can't be read (D-91).
 - A change of permissions behind a link counts as a change to the photo's files, so it is loaded again (`a_change_of_the_permissions_behind_a_photo_link_is_found`).
+
+A link can lead to a drive that stops answering, as a network drive does. So each drive has threads of its own that follow its links, and the watch thread waits for them only so long. A drive is a mount point that links lead to (`a_link_leads_to_the_deepest_drive_on_its_way`). Whether it answers is implicit in `stuck`.
+
+| From | Event | To |
+|---|---|---|
+| Answering | Something waits for it, and it says nothing for two seconds | Not answering |
+| Not answering | An answer comes | Answering |
+
+- While a drive doesn't answer, nothing waits for it. Changes elsewhere still show, and so do changes to linked files on other drives (`a_drive_that_doesnt_answer_holds_up_no_other_news`, `linked_files_on_other_drives_are_still_looked_at`).
+- A link on that drive keeps the file it led to before. One that was never followed is left out until the drive answers (`a_folder_opens_while_the_drive_of_a_link_doesnt_answer`).
+- A sort time that the drive gives late moves its photo to its place then.
 
 ## What Cerno knows of a photo
 
@@ -637,4 +648,3 @@ A signal that asks Cerno to quit closes the window (`a_signal_to_quit_closes_the
 These are transitions that Cerno gets wrong or lacks today:
 
 - After an undo on photos that weren't read yet, a mark key goes by marks that aren't known (#474).
-- A link to a drive that doesn't answer can hold up the news of every other photo (#511).
