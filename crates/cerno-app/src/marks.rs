@@ -161,6 +161,8 @@ pub struct Marks {
     bordering: HashMap<OsString, Bordering>,
     /// The batches written since `take_finished` last gave them.
     finished: Vec<Finished>,
+    /// The writes that failed while `wait_for_guessed` waited, for `poll` to give.
+    failures: Vec<Failed>,
     /// The last write before the window last started over. Undo doesn't go back past it.
     old_writes: u64,
     /// Goes up each time the window starts over, so marks asked for before are left out.
@@ -184,6 +186,8 @@ struct Held {
     mark: Reading,
     /// The number of its last write, until the worker says what came of it.
     writing: Option<u64>,
+    /// `mark` is only a guess until that write is back: it undoes a change made before the photo was read.
+    guessed: bool,
     /// The orientation in its sidecar, if there is one.
     orientation: Option<u16>,
     /// The crop in its sidecar, if there is one.
@@ -202,6 +206,7 @@ impl Held {
         Held {
             mark: Ok(None),
             writing: None,
+            guessed: false,
             orientation: None,
             crop: None,
             cropping: None,
@@ -228,6 +233,8 @@ struct Change {
     step: Step,
     /// The mark the photo showed before. It shows again until the worker says what the sidecar holds.
     before: Option<Mark>,
+    /// `before` is only a guess, since the photo hadn't been read. The write says what it really had.
+    guessed: bool,
     /// The number of the write.
     write: u64,
     /// Taken back. It's kept until that has been written, since that can still fail.
@@ -499,6 +506,7 @@ impl Marks {
             cropped: Vec::new(),
             bordering: HashMap::new(),
             finished: Vec::new(),
+            failures: Vec::new(),
             old_writes: 0,
             generation: 0,
             began: SystemTime::now(),
@@ -511,7 +519,7 @@ impl Marks {
     /// Takes in the marks read since the last frame, and gives the writes that failed. Call it once
     /// a frame.
     pub fn poll(&mut self) -> Vec<Failed> {
-        let mut failures = Vec::new();
+        let mut failures = std::mem::take(&mut self.failures);
         while let Ok(done) = self.done.try_recv() {
             match done {
                 Done::Read { generation, marks } if generation == self.generation => {
@@ -537,6 +545,10 @@ impl Marks {
                     // One forgotten and read again since may have been read before this write.
                     if is_newest && let Some(held) = self.marks.get_mut(key) {
                         held.writing = None;
+                        // `known` can tell it now, even when the guess was right.
+                        if std::mem::take(&mut held.guessed) {
+                            self.version += 1;
+                        }
                         // One from before the window started over is known from now on.
                         if held.mark != holds || write.number <= self.old_writes {
                             held.mark = holds;
@@ -639,6 +651,21 @@ impl Marks {
             }
         }
         failures
+    }
+
+    /// When the mark of one of these photos is only a guess, waits until `until` at most for the writes made so
+    /// far, which say what it is. For a key that acts on the marks the photos have.
+    pub fn wait_for_guessed<'a>(
+        &mut self,
+        rows: impl IntoIterator<Item = &'a Row>,
+        until: Instant,
+    ) {
+        let guessed =
+            |row: &Row| (self.marks.get(row.key.as_os_str())).is_some_and(|held| held.guessed);
+        let left = until.saturating_duration_since(Instant::now());
+        if rows.into_iter().any(guessed) && self.when_written().recv_timeout(left).is_ok() {
+            self.failures = self.poll();
+        }
     }
 
     /// Counts a write of `batch` as back, by whether it `changed` its photo or `failed`. Once they're all
@@ -750,12 +777,14 @@ impl Marks {
     /// written to the sidecar in the background. `poll` says when that fails.
     pub fn set(&mut self, row: &Row, mark: Option<Mark>) {
         let before = self.read_now(row);
+        let guessed = !matches!(self.known(&row.key), Some(Ok(_)));
         let edit = self.write(row, mark.clone(), What::Mark(mark), None);
         self.queue([edit]);
         self.changes.push(Change {
             row: row.clone(),
             step: Step::Mark,
             before,
+            guessed,
             write: self.writes,
             undone: false,
             put_off: None,
@@ -802,11 +831,13 @@ impl Marks {
         let mut edits = Vec::with_capacity(photos.len());
         for (row, before) in photos {
             let what = What::Mark(mark.clone());
+            let guessed = !matches!(self.known(&row.key), Some(Ok(_)));
             edits.push(self.write(row, mark.clone(), what, Some(batch)));
             self.changes.push(Change {
                 row: row.clone(),
                 step: step(batch),
                 before,
+                guessed,
                 write: self.writes,
                 undone: false,
                 put_off: None,
@@ -884,7 +915,11 @@ impl Marks {
             change.undone = true;
             let (before, what) = (change.before.clone(), What::Undo(change.write));
             let row = now(&change.row);
+            let guessed = change.guessed;
             edits.push(self.write(&row, before, what, batch));
+            if guessed && let Some(held) = self.marks.get_mut(row.key.as_os_str()) {
+                held.guessed = true;
+            }
         }
         self.queue(edits);
     }
@@ -996,6 +1031,7 @@ impl Marks {
         };
         held.mark = Ok(mark);
         held.writing = Some(write);
+        held.guessed = false;
         self.newest_writes.insert(row.key.clone().into(), write);
         self.version += 1;
         Edit::Mark(Write {
@@ -1064,7 +1100,7 @@ impl Marks {
     pub fn is_known(&self, key: &Path) -> bool {
         self.marks
             .get(key.as_os_str())
-            .is_some_and(|held| held.mark.is_ok())
+            .is_some_and(|held| held.mark.is_ok() && !held.guessed)
     }
 
     /// The orientation in the photo's sidecar, by its row's key, as `crop` gives the crop.
@@ -1093,12 +1129,13 @@ impl Marks {
     }
 
     /// What the photo's sidecar holds, by its row's key: its mark, none, or that it can't be read.
-    /// None when it hasn't been read yet, or not since the window last started over.
+    /// None when it hasn't been read yet, or not since the window last started over, and while its mark
+    /// is only a guess.
     pub fn known(&self, key: &Path) -> Option<Result<Option<&Mark>, Unreadable>> {
         let held = self.marks.get(key.as_os_str())?;
         let read_since = held.writing.is_none_or(|write| write > self.old_writes);
         let mark = held.mark.as_ref().map(Option::as_ref);
-        read_since.then_some(mark.map_err(|error| *error))
+        (read_since && !held.guessed).then_some(mark.map_err(|error| *error))
     }
 
     /// A number that goes up when what `known` gives may have changed.
@@ -1166,6 +1203,7 @@ fn settle(changes: &mut Vec<Change>, write: &Write, result: io::Result<Written>)
         (_, Ok(Written::Changed(before))) => {
             if let Some(at) = at {
                 changes[at].before = before;
+                changes[at].guessed = false;
             }
         }
         // The sidecar went back to before this change, and so to before the photo's later ones.
@@ -1417,6 +1455,7 @@ fn held(photo: &Photo, read: io::Result<Fields>) -> Held {
     Held {
         mark: read.map(|fields| fields.mark).map_err(|_| Unreadable),
         writing: None,
+        guessed: false,
         orientation,
         crop,
         cropping: None,
@@ -1479,6 +1518,7 @@ pub(crate) mod tests {
         Held {
             mark: Ok(mark),
             writing: None,
+            guessed: false,
             orientation: None,
             crop: None,
             cropping: None,
