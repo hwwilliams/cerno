@@ -370,16 +370,22 @@ impl App {
         tree.find(self.selected.as_deref()?)
     }
 
-    /// Whether the folder shown was there and isn't any more. The top folder stays in the tree then,
-    /// and says why it can't be read.
+    /// Whether the folder shown was there and isn't any more.
     pub(super) fn is_folder_gone(&self) -> bool {
         let is_listed = (self.scan.as_ref()).is_some_and(|scan| scan.scanned().is_listed());
-        is_listed
-            && self.selected_folder().is_none_or(|folder| {
-                // A file has taken the place of a folder when it's the second.
-                let gone = [io::ErrorKind::NotFound, io::ErrorKind::NotADirectory];
-                (folder.error()).is_some_and(|e| gone.contains(&e.kind()))
-            })
+        is_listed && (self.selected.as_deref()).is_none_or(|folder| self.is_gone(folder))
+    }
+
+    /// Whether the tree has no folder at `path`, or has one that isn't there any more. The top folder
+    /// stays in the tree then, and says why it can't be read. Until the scan has listed every folder,
+    /// one that's missing may still arrive.
+    pub(super) fn is_gone(&self, path: &Path) -> bool {
+        let tree = self.scan.as_ref().and_then(|scan| scan.scanned().tree());
+        tree.and_then(|tree| tree.find(path)).is_none_or(|folder| {
+            // A file has taken the place of a folder when it's the second.
+            let gone = [io::ErrorKind::NotFound, io::ErrorKind::NotADirectory];
+            (folder.error()).is_some_and(|e| gone.contains(&e.kind()))
+        })
     }
 
     pub(super) fn current_row(&self) -> Option<&Row> {
