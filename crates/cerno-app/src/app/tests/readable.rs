@@ -135,7 +135,9 @@ fn a_photo_goes_to_the_place_of_its_own_time_once_its_file_can_be_read() {
         order(h) == "a b"
     });
     // Each time comes by itself, so one that was read again may be a moment behind.
-    std::thread::sleep(Duration::from_millis(200));
-    harness.step();
+    let soon = std::time::Instant::now() + Duration::from_millis(200);
+    waits::until(&mut harness, "a moment more", |_| {
+        std::time::Instant::now() > soon
+    });
     assert_eq!(order(&mut harness), "a b");
 }
