@@ -421,6 +421,8 @@ impl<'a> Plan<'a> {
     /// Everything the export needs. None until it's ready, and when the scan doesn't have the open
     /// folder.
     pub fn order(self, picked: &Picked, window: &Window) -> Option<Order> {
+        // Read first, as the rest takes a while on a slow drive, and a file saved meanwhile is new.
+        let pressed = SystemTime::now();
         if !self.is_ready() {
             return None;
         }
@@ -452,7 +454,7 @@ impl<'a> Plan<'a> {
             folder_text: folder_text(picked.folder.trim()),
             if_exists: picked.if_exists,
             protected,
-            pressed: SystemTime::now(),
+            pressed,
             written: window.marks.when_written(),
         })
     }

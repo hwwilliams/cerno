@@ -856,9 +856,11 @@ mod tests {
         for came_after in [false, true] {
             let mut replace = order(&mut scan, &shoot, &photos, "./export", "{name}");
             replace.if_exists = IfExists::Replace;
-            if came_after {
-                replace.pressed = SystemTime::UNIX_EPOCH;
-            }
+            replace.pressed = if came_after {
+                SystemTime::UNIX_EPOCH
+            } else {
+                well_after_now()
+            };
             assert_eq!(run(replace).problems(), [why], "{came_after}");
         }
         assert_eq!(fs::read(shoot.join("a.jpg")).unwrap(), before);
