@@ -58,7 +58,7 @@ pub use cache::{Cache, DEFAULT_LIMIT};
 pub use capture::{capture_time, sort_time};
 pub use crop::{Crop, SavedCrop};
 pub use details::{Frame, ShotDetails, shot_details};
-pub use file::{drive_time, touched};
+pub use file::{drive_time, since_boot, touched};
 pub use metadata::MetadataChoices;
 pub use pairing::{Kind, Photo, pair};
 pub use picture::{

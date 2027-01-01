@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime};
 
 use rustix::fs::{CWD, OFlags, RenameFlags, renameat_with};
 use rustix::io::Errno;
+use rustix::time::{ClockId, clock_gettime};
 
 use crate::lock::Locked;
 
@@ -174,6 +175,19 @@ pub fn drive_time(folder: &Path) -> io::Result<SystemTime> {
     let meta = probe.file.metadata()?;
     let seconds = meta.ctime().max(0) as u64;
     Ok(SystemTime::UNIX_EPOCH + Duration::new(seconds, meta.ctime_nsec() as u32))
+}
+
+/// How long this computer has been up, by a clock that can't be set and goes on while it sleeps.
+/// Rust's `Instant` stops then.
+pub fn since_boot() -> Duration {
+    #[cfg(target_os = "linux")]
+    let clock = ClockId::Boottime;
+    // This one goes on through sleep on macOS, though not on Linux.
+    #[cfg(not(target_os = "linux"))]
+    let clock = ClockId::Monotonic;
+    let now = clock_gettime(clock);
+    let seconds = now.tv_sec.try_into().unwrap_or_default();
+    Duration::new(seconds, now.tv_nsec.try_into().unwrap_or_default())
 }
 
 /// Whether the file at `path` was `touched` at `time` or later. For a link, only the link itself

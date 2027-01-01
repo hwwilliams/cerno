@@ -10,12 +10,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use cerno_core::export::{
     Export, Exported, Found, IfTaken, OutputFolder, export_photo, is_own_file_error,
 };
 use cerno_core::names::{Named, Names, file_name};
+use cerno_core::since_boot;
 use cerno_core::{ExportFolder, MetadataChoices, Photo, Scanned, drive_time};
 use eframe::egui;
 
@@ -50,11 +51,11 @@ pub struct Job {
 pub struct Press {
     /// On this computer's clock, which can be set.
     clock: SystemTime,
-    /// On a clock that can't be set, which stops while the computer sleeps.
-    timed: Instant,
+    /// On a clock that can't be set, from `up`.
+    timed: Duration,
     /// Counts the press as this much later, for a test whose files are all to be older than it.
     #[cfg(test)]
-    later: std::time::Duration,
+    later: Duration,
 }
 
 impl Press {
@@ -66,18 +67,20 @@ impl Press {
     fn at(clock: SystemTime) -> Press {
         Press {
             clock,
-            timed: Instant::now(),
+            timed: up(),
             #[cfg(test)]
-            later: std::time::Duration::ZERO,
+            later: Duration::ZERO,
         }
     }
 
     /// When it was on a drive's clock, which says `there` now. That's counted back by how long ago
-    /// it was. Either of this computer's clocks can fall short of that, so the longer time counts,
-    /// which only makes more files count as new.
+    /// it was. The clock that can't be set misses the time a virtual computer was paused, and the
+    /// other one can be set back. So the longer time counts, which only makes more files count as
+    /// new.
     fn on_drive(self, there: SystemTime) -> SystemTime {
         let on_clock = computer_now().duration_since(self.clock);
-        let ago = self.timed.elapsed().max(on_clock.unwrap_or_default());
+        let timed = up().saturating_sub(self.timed);
+        let ago = timed.max(on_clock.unwrap_or_default());
         let press = there.checked_sub(ago).unwrap_or(SystemTime::UNIX_EPOCH);
         #[cfg(test)]
         let press = press + self.later;
@@ -381,6 +384,8 @@ thread_local! {
     /// Sets this computer's clock off from the drive's, for a test.
     static COMPUTER_CLOCK: std::cell::Cell<fn(SystemTime) -> SystemTime> =
         const { std::cell::Cell::new(|now| now) };
+    /// How long a test says the computer has slept.
+    static SLEPT: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
 }
 
 /// The time on this computer's clock.
@@ -389,6 +394,14 @@ fn computer_now() -> SystemTime {
     #[cfg(test)]
     let now = COMPUTER_CLOCK.get()(now);
     now
+}
+
+/// The time on the clock that can't be set and goes on while the computer sleeps.
+fn up() -> Duration {
+    let up = since_boot();
+    #[cfg(test)]
+    let up = up + SLEPT.get();
+    up
 }
 
 /// Whether a file can be made in `folder`. A file is made and taken away again, since a folder's
@@ -614,7 +627,7 @@ pub(crate) mod props;
 /// A press well after the files written so far, which Replace may then take the place of.
 #[cfg(test)]
 fn well_after_now() -> Press {
-    let later = std::time::Duration::from_secs(3);
+    let later = Duration::from_secs(3);
     Press {
         later,
         ..Press::now()
@@ -898,7 +911,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_saved_while_the_computer_slept_is_kept() {
+    fn a_file_saved_while_a_virtual_computer_was_paused_is_kept() {
         let (_tmp, shoot, photos, mut scan) = shoot(&["a"]);
         let out = shoot.join("export");
         fs::create_dir(&out).unwrap();
@@ -907,11 +920,23 @@ mod tests {
         fs::write(out.join("a.jpg"), b"new").unwrap();
         #[expect(clippy::disallowed_methods, reason = "the look has to be later")]
         thread::sleep(Duration::from_millis(200));
-        // Pressed an hour ago by this computer's clock, and just now by the one that stopped.
+        // A paused virtual computer counts no time, and its clock is set right afterwards. So the
+        // press was an hour ago by that clock, and just now by the one that can't be set.
         replace.pressed = Press::at(SystemTime::now() - Duration::from_secs(3600));
         let outcome = carry_out(replace, &Progress::default(), || (), export_photo);
         assert_eq!(fs::read(out.join("a.jpg")).unwrap(), b"new");
         assert_eq!(outcome.exported, 0);
+    }
+
+    #[test]
+    fn the_press_is_counted_back_over_a_sleep_with_the_clock_set_back() {
+        let pressed = SystemTime::now();
+        let press = Press::at(pressed);
+        // An hour's sleep, after which the computer's clock is set back half an hour.
+        SLEPT.set(Duration::from_secs(3600));
+        COMPUTER_CLOCK.set(|now| now - Duration::from_secs(1800));
+        let there = pressed + Duration::from_secs(3600);
+        assert!(press.on_drive(there) <= pressed + Duration::from_secs(1));
     }
 
     #[test]
