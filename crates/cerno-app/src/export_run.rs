@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
 use cerno_core::export::{
     Export, Exported, Found, IfTaken, OutputFolder, export_photo, is_own_file_error,
@@ -54,7 +54,7 @@ pub struct Press {
     timed: Instant,
     /// Counts the press as this much later, for a test whose files are all to be older than it.
     #[cfg(test)]
-    later: Duration,
+    later: std::time::Duration,
 }
 
 impl Press {
@@ -68,15 +68,20 @@ impl Press {
             clock,
             timed: Instant::now(),
             #[cfg(test)]
-            later: Duration::ZERO,
+            later: std::time::Duration::ZERO,
         }
     }
 
-    /// How long ago it was. Either clock can fall short, so the longer time counts. That only makes
-    /// more files count as new.
-    fn ago(self) -> Duration {
+    /// When it was on a drive's clock, which says `there` now. That's counted back by how long ago
+    /// it was. Either of this computer's clocks can fall short of that, so the longer time counts,
+    /// which only makes more files count as new.
+    fn on_drive(self, there: SystemTime) -> SystemTime {
         let on_clock = computer_now().duration_since(self.clock);
-        self.timed.elapsed().max(on_clock.unwrap_or_default())
+        let ago = self.timed.elapsed().max(on_clock.unwrap_or_default());
+        let press = there.checked_sub(ago).unwrap_or(SystemTime::UNIX_EPOCH);
+        #[cfg(test)]
+        let press = press + self.later;
+        press
     }
 }
 
@@ -308,10 +313,7 @@ impl Folders {
                 // computer's (#600, #607). So the press is counted back from the drive's time.
                 let there = drive_time(folder)?;
                 // Asked after the drive's time, so that a slow drive only counts more files as new.
-                let press = there.checked_sub(pressed.ago());
-                let press = press.unwrap_or(SystemTime::UNIX_EPOCH);
-                #[cfg(test)]
-                let press = press + pressed.later;
+                let press = pressed.on_drive(there);
                 old.retain(|file| !file.is_since(press));
             }
             Ok(old)
@@ -612,7 +614,7 @@ pub(crate) mod props;
 /// A press well after the files written so far, which Replace may then take the place of.
 #[cfg(test)]
 fn well_after_now() -> Press {
-    let later = Duration::from_secs(3);
+    let later = std::time::Duration::from_secs(3);
     Press {
         later,
         ..Press::now()
