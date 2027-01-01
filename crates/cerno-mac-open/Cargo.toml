@@ -15,11 +15,20 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSApplication",
     "std",
 ] }
-# The Open Documents event's names. notify brings the same version.
+# The type names that the default app is set for (D-176). The same version as wgpu and muda use.
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "CFString",
+    "std",
+] }
+# The Open Documents event's names, and the call that sets the default app. notify brings the same
+# version.
 objc2-core-services = { version = "0.3.2", default-features = false, features = [
     "AE",
     "AEDataModel",
     "AppleEvents",
+    "LSConstants",
+    "LSInfo",
+    "LaunchServices",
     "std",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
