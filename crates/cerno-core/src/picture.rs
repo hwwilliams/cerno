@@ -310,7 +310,7 @@ pub(crate) fn is_bigger(size: (u32, u32), preview: (u32, u32)) -> bool {
     is_bigger_within(size, preview, MOST_CAMERA_PIXELS)
 }
 
-/// What `is_bigger` gives, with `most` in place of `MOST_PIXELS`.
+/// What `is_bigger` gives, with `most` in place of `MOST_CAMERA_PIXELS`.
 fn is_bigger_within((width, height): (u32, u32), preview: (u32, u32), most: usize) -> bool {
     width.max(height) > preview.0.max(preview.1)
         && (width as usize).saturating_mul(height as usize) <= most
