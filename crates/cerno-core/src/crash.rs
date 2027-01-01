@@ -16,9 +16,12 @@ mod hook;
 mod marker;
 mod signals;
 
+/// Only a test of a disk that Linux can stand in for uses this one outside the crash tests.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use hook::tests::run_child;
 /// The child copies of the test binary that the crash tests run in. Other tests use them too.
 #[cfg(test)]
-pub(crate) use hook::tests::{child_command, child_folder, run_child};
+pub(crate) use hook::tests::{child_command, child_folder};
 pub use hook::{Reports, WAIT};
 pub use marker::{Ending, Marker, last_ending};
 pub use signals::finish_on_signals;

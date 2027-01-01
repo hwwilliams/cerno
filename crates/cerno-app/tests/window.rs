@@ -83,6 +83,13 @@ fn let_pass(harness: &mut Harness<'_, App>, seconds: f32) {
 }
 
 #[test]
+fn a_file_that_a_kill_left_hidden_is_said_when_it_cant_have_its_name_back() {
+    let tmp = shoot(&[("a.jpg", 1), (".cerno-1-2.tmp/a.jpg", 1)]);
+    let harness = open(tmp.path());
+    harness.get_by_label_contains("couldn't put a file back");
+}
+
+#[test]
 fn the_export_folder_shows_its_copies_and_the_folders_above_leave_them_out() {
     let tmp = shoot(&[
         ("a.jpg", 1),

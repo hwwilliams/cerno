@@ -1340,11 +1340,16 @@ pub(crate) mod tests {
 
     #[test]
     fn a_file_that_cant_have_its_name_back_is_told() {
-        let tmp = shoot(&["a.jpg"]);
+        // The other hidden folder has a name that no room of Cerno's has.
+        let tmp = shoot(&["a.jpg", ".cerno-1-x.tmp/c.jpg"]);
         let room = tmp.path().join(".cerno-1-2.tmp");
         fs::create_dir(&room).unwrap();
         fs::write(room.join("a.jpg"), "left").unwrap();
+        // This one can have its name back, and the scan then shows it.
+        fs::write(room.join("b.jpg"), "left").unwrap();
         let mut scan = watch(tmp.path());
+        assert_eq!(photos(scan.scanned(), tmp.path()), ["a Jpg", "b Jpg"]);
+        assert!(tmp.path().join(".cerno-1-x.tmp/c.jpg").exists());
         assert_eq!(scan.take_left_hidden(), [room.join("a.jpg")]);
         assert_eq!(
             scan.take_left_hidden(),
