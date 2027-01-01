@@ -257,10 +257,6 @@ impl Folders {
     /// saved there. One that came after `pressed` isn't among them.
     fn find_old(&mut self, jobs: &[Job], pressed: SystemTime, progress: &Progress) {
         let list = |folder: &Path| -> io::Result<HashSet<Found>> {
-            // A network drive stamps files with its server's clock (#600).
-            let there = drive_time(folder)?;
-            // Read after the drive's, so that a slow drive only counts more files as new.
-            let pressed = on_drive_clock(pressed, computer_now(), there);
             let mut old = HashSet::new();
             for file in fs::read_dir(folder)? {
                 let file = file?;
@@ -272,7 +268,13 @@ impl Folders {
                     old.insert(Found::new(&meta));
                 }
             }
-            old.retain(|file| !file.is_since(pressed));
+            if !old.is_empty() {
+                // A network drive stamps files with its server's clock (#600).
+                let there = drive_time(folder)?;
+                // Read after the drive's, so that a slow drive only counts more files as new.
+                let pressed = on_drive_clock(pressed, computer_now(), there);
+                old.retain(|file| !file.is_since(pressed));
+            }
             Ok(old)
         };
         let folders: HashSet<&Path> = jobs.iter().map(|job| job.named.folder.as_path()).collect();
