@@ -63,6 +63,23 @@ pub(crate) fn raf_exif(path: &Path) -> io::Result<Option<Exif>> {
     parse(raf_exif_segment(&mut BufReader::new(File::open(path)?)))
 }
 
+/// Whether the photo's JPEG or its RAF's preview has an EXIF block that won't read. Such a file gives
+/// no details, as one without EXIF does.
+pub(crate) fn has_damaged_exif(photo: &Photo) -> bool {
+    type Segment = fn(&mut BufReader<File>) -> io::Result<Option<Vec<u8>>>;
+    let files = [
+        (photo.jpg(), exif_segment as Segment),
+        (photo.raf(), raf_exif_segment),
+    ];
+    files.into_iter().any(|(file, segment)| {
+        let tiff = file.and_then(|file| {
+            let read = segment(&mut BufReader::new(File::open(file).ok()?));
+            read.ok().flatten()
+        });
+        tiff.is_some_and(|tiff| Reader::new().read_raw(tiff).is_err())
+    })
+}
+
 /// Parses an EXIF block. A file that ends too soon has none.
 fn parse(segment: io::Result<Option<Vec<u8>>>) -> io::Result<Option<Exif>> {
     match segment {
