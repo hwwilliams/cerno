@@ -16,6 +16,18 @@ use egui_kittest::kittest::{NodeT, Queryable};
 /// which can take most of a minute on a busy computer.
 pub const PATIENCE: Duration = Duration::from_secs(120);
 
+/// Drops `value` on a thread of its own, and fails the test when that doesn't come back. `what` says
+/// what the drop would wait for.
+#[track_caller]
+pub fn until_dropped<T: Send + 'static>(value: T, what: &str) {
+    let (send, dropped) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        drop(value);
+        send.send(())
+    });
+    dropped.recv_timeout(PATIENCE).expect(what);
+}
+
 /// The fewest frames that `until` draws before it gives up. A slow computer may draw only a few in
 /// `PATIENCE`, and some of what tests wait for takes time on the window's own clock.
 const LEAST_FRAMES: usize = 120;

@@ -681,14 +681,7 @@ mod tests {
         let (_tell, written) = mpsc::channel();
         order.written = written;
         let run = ExportRun::start(&egui::Context::default(), order);
-        let (send, closed) = mpsc::channel();
-        thread::spawn(move || {
-            drop(run);
-            send.send(())
-        });
-        closed
-            .recv_timeout(crate::waits::PATIENCE)
-            .expect("it waits for the write");
+        crate::waits::until_dropped(run, "it waits for the write");
         assert!(!shoot.join("export").join("a.jpg").exists());
     }
 

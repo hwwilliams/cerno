@@ -379,14 +379,7 @@ mod tests {
             places(tmp.path()),
             written,
         );
-        let (send, closed) = mpsc::channel();
-        thread::spawn(move || {
-            drop(run);
-            send.send(())
-        });
-        closed
-            .recv_timeout(crate::waits::PATIENCE)
-            .expect("it waits for the write");
+        crate::waits::until_dropped(run, "it waits for the write");
         assert_eq!(files(tmp.path()), before);
     }
 
