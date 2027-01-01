@@ -128,10 +128,12 @@ A link can lead to a drive that stops answering, as a network drive does. So eac
 
 `Marks` in `crates/cerno-app/src/marks.rs` keeps each photo's mark, crop, border and turn. One worker thread reads and writes the sidecars, and it does every write before the next read. This is implicit in `asked`, `marks` and the numbers of the writes.
 
+A photo with a link to another drive has a worker of that drive instead, because such a drive can stop answering (#587). The first worker hands each of its reads and writes on, so each photo's keep their order (`undo_goes_back_past_the_link_that_a_sidecar_got`). Writes to other photos don't wait for it (`other_photos_are_marked_while_the_drive_of_a_linked_sidecar_doesnt_answer`).
+
 | From | Event | To |
 |---|---|---|
 | Unasked | The photo comes into view, or a dialog needs it | Asked |
-| Unasked or asked | A key needs the mark now | Known |
+| Unasked or asked | A key needs the mark now | Known, unless a linked drive doesn't answer in a tenth of a second |
 | Unasked or asked | The user marks it as one of the selected photos | Writing |
 | Asked | The worker's read arrives | Known |
 | Known | The user sets a mark, a crop or a border | Writing, which shows the new value at once |
@@ -143,7 +145,7 @@ A link can lead to a drive that stops answering, as a network drive does. So eac
 | Any | The photo's files change out of view, or the photo goes | Unasked |
 | Any | The folder is opened again | Unasked, but a value being written stays until its write ends |
 
-- Every write is carried out in the order the user made it, also when the photo is forgotten or the window closes (`closing_the_window_finishes_every_write_of_a_group`). When a signal asks Cerno to quit, they get up to 30 seconds (D-157).
+- Every write to a photo is carried out in the order the user made it, also when the photo is forgotten or the window closes (`closing_the_window_finishes_every_write_of_a_group`). The window closes without a write that still waits for a linked drive after five seconds, and the log names it (`the_window_closes_while_a_linked_drive_doesnt_answer`). When a signal asks Cerno to quit, writes get up to 30 seconds (D-157).
 - Setting or clearing a mark leaves the sidecar unwritten when it already holds the same mark. Once that write ends, the photo doesn't count as changed, and undo has nothing to take back for it. Two move folders still match when one has a trailing slash, or starts with `~/` in place of the home folder's full path (`marking_an_unread_group_for_the_same_folder_written_another_way_leaves_it_alone`). A folder typed in another letter case makes a different mark.
 - A write that ends counts for its photo unless a newer write is on its way. This also goes for a photo that was forgotten and read again meanwhile (`a_mark_written_after_its_photo_was_forgotten_and_read_shows`, `only_the_last_of_two_writes_shows_after_its_photo_was_forgotten`).
 - A read asked for before the photo was forgotten is dropped (`what_was_read_before_a_photo_left_is_dropped`).

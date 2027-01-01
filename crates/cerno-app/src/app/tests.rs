@@ -103,6 +103,45 @@ fn make_read_only(row: &Row) {
     fs::set_permissions(&sidecar, permissions).unwrap();
 }
 
+#[test]
+fn the_window_says_when_a_linked_drive_keeps_a_mark_waiting() {
+    let (nas, _tmp, rows) = crate::marks::tests::linked();
+    let folder = rows[0].key.parent().unwrap().to_path_buf();
+    let app = App::new(&egui::Context::default(), Some(folder), None);
+    let mut app = app.with_settings(None, Settings::default(), None);
+    app.marks = crate::marks::Marks::with_patience(&app.ctx, Duration::from_millis(200));
+    settle(&mut app);
+    read_marks(&mut app);
+    nas.stop();
+    app.mark(MarkKey::Delete);
+    poll_marks_until(&mut app, |app| {
+        let mut texts = app.notice.texts();
+        texts.any(|text| text.starts_with("The drive of a doesn't answer."))
+    });
+}
+
+/// Nothing is known of the photo's sidecar, so the key that clears writes all the same, and crop mode,
+/// which would save over what the sidecar holds, stays shut.
+#[test]
+fn keys_dont_wait_for_a_linked_drive_that_never_answered() {
+    let (nas, _tmp, rows) = crate::marks::tests::linked();
+    let folder = rows[0].key.parent().unwrap().to_path_buf();
+    nas.stop();
+    let app = App::new(&egui::Context::default(), Some(folder), None);
+    let mut app = app.with_settings(None, Settings::default(), None);
+    settle(&mut app);
+    app.crop_key(&app.ctx.clone());
+    assert!(app.crop_mode.is_none());
+    let mut texts = app.notice.texts();
+    assert!(texts.any(|text| text == "Can't crop a: its drive doesn't answer"));
+    drop(texts);
+    app.mark(MarkKey::Clear);
+    nas.start();
+    poll_marks_until(&mut app, |_| {
+        cerno_core::read_mark(&rows[0].photo).is_ok_and(|mark| mark.is_none())
+    });
+}
+
 /// Takes in marks, as frames would, until `done`.
 #[track_caller]
 fn poll_marks_until(app: &mut App, done: impl Fn(&App) -> bool) {

@@ -124,8 +124,8 @@ impl App {
         }
         // Read now if it hasn't been, so what's saved shows.
         self.marks.read_now(row);
-        // Read once more for the reason it can't be.
-        if let Some(Err(_)) = self.marks.known(&row.key)
+        // Read once more for the reason it can't be, also when its linked drive didn't answer.
+        if (matches!(self.marks.known(&row.key), Some(Err(_))) || !self.marks.is_read(&row.key))
             && let Err(error) = self.marks.read_again(row)
         {
             let name = row.photo.base().to_string_lossy();
