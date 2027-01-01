@@ -557,3 +557,79 @@ fn raws_are_sharpened_as_settings_say_from_the_start_and_after_a_save() {
         harness.state().picture.sharpens_raws()
     });
 }
+
+#[test]
+fn a_100_mp_jpeg_is_sharp_at_100_percent() {
+    // The size of a Fujifilm GFX100's JPEG, in gray so that it takes less to make.
+    let (width, height) = (11_648, 8736);
+    let tmp = shoot(&["a.jpg"]);
+    let image = turbojpeg::Image {
+        pixels: vec![128; width * height],
+        width,
+        pitch: width,
+        height,
+        format: turbojpeg::PixelFormat::GRAY,
+    };
+    let jpeg = turbojpeg::compress(image.as_deref(), 90, turbojpeg::Subsamp::Gray);
+    fs::write(tmp.path().join("a.jpg"), &*jpeg.unwrap()).unwrap();
+    // A graphics card whose textures can be as big as Cerno asks for, and one that stops at 8192 px.
+    for (side, shows) in [(16_384, [width, height]), (8192, [8192, 6144])] {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput {
+            max_texture_side: Some(side),
+            ..Default::default()
+        });
+        ctx.end_pass().textures_delta.clear();
+        let mut app = App::new(&ctx, Some(tmp.path().to_path_buf()), None);
+        settle(&mut app);
+        let space = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+        let size = egui::vec2(width as f32, height as f32);
+        app.zoom.toggle(size, space, 1.0, space.center());
+        let key = app.rows[0].key.clone();
+        waits::until_true("the picture at 100%", || {
+            app.poll_picture();
+            app.want_near(space, 1.0);
+            app.picture.full(&key).is_some() && app.picture.is_idle()
+        });
+        let Shown::Ready(texture) = app.picture.get(&key) else {
+            panic!("no picture");
+        };
+        assert_eq!(texture.resolution(), shows);
+        assert_eq!(app.picture.too_big(&key, 1.0), side == 8192);
+        assert!(!app.picture.too_big(&key, 0.5), "sharp at 50%");
+    }
+}
+
+#[test]
+fn a_photo_too_big_to_show_sharp_says_so() {
+    // Wider than the 2048 px that a texture takes here.
+    let (_tmp, app) = open_shapes(&[[3000, 200]; 2]);
+    let mut harness = crate::one_device::builder()
+        .with_size([600.0, 400.0])
+        .build_eframe(|cc| styled(cc, app));
+    let shows = |harness: &Harness<'_, App>, label: &str| harness.query_all_by_label(label).count();
+    step_until(&mut harness, "Picture of 0", |h| {
+        shows(h, "Picture of 0") == 1
+    });
+    harness.input_mut().events.push(key_down(egui::Key::Enter));
+    harness.step();
+    step_until(&mut harness, "full view", |h| {
+        h.state().full_view && shows(h, "Picture of 0") == 1
+    });
+    assert_eq!(shows(&harness, "Too big to show sharp"), 0, "sharp at fit");
+    harness.state_mut().zoom.centre_on(egui::pos2(0.5, 0.5));
+    step_until(&mut harness, "the note", |h| {
+        shows(h, "Too big to show sharp") == 1
+    });
+    let level = harness.get_by_label("Zoomed to 100%").rect();
+    let note = harness.get_by_label("Too big to show sharp").rect();
+    assert!(note.top() > level.bottom(), "the note is under the level");
+    // Side by side, each side says it of its own picture.
+    harness.key_press(egui::Key::S);
+    step_until(&mut harness, "the note on each side", |h| {
+        shows(h, "Too big to show sharp") == 2
+    });
+    harness.state_mut().zoom.fit();
+    harness.step();
+    assert_eq!(shows(&harness, "Too big to show sharp"), 0);
+}

@@ -17,7 +17,7 @@ use crate::metadata::{MetadataChoices, Shape, header};
 use crate::mounts::missing_disk;
 use crate::pairing::{Photo, file_type};
 use crate::picture::{
-    MOST_EXPORT_PIXELS, RafSizes, invalid, is_bigger, raf_sizes, raw_size, size, srgb_picture,
+    MOST_CAMERA_PIXELS, RafSizes, invalid, is_bigger, raf_sizes, raw_size, size, srgb_picture,
     upright,
 };
 use crate::preview::{exif_block, jpeg_header, raf_preview_header, whole_jpeg};
@@ -273,7 +273,7 @@ fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
         (None, Some(jpg)) => {
             let jpeg = whole_jpeg(jpg)?.turned_by(turned);
             let (cut, framed) = cut_for(size(&jpeg).map_err(invalid)?, jpeg.orientation);
-            let rgb = srgb_picture(&jpeg, &cut, MOST_EXPORT_PIXELS)?;
+            let rgb = srgb_picture(&jpeg, &cut, MOST_CAMERA_PIXELS)?;
             (rgb, Source::Jpeg, jpeg, cut.crops(), framed)
         }
         (Some(raf), _) => {
@@ -285,7 +285,7 @@ fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
             } = raf_sizes(raf, turned)?;
             let (cut, framed) = cut_for(bigger.unwrap_or(size), preview.orientation);
             let (rgb, source) = if cut.fits_in(size) {
-                let rgb = srgb_picture(&preview, &cut, MOST_EXPORT_PIXELS)?;
+                let rgb = srgb_picture(&preview, &cut, MOST_CAMERA_PIXELS)?;
                 (rgb, Source::RafPreview)
             } else {
                 let rgb = develop_raw(raf, &preview, size, &cut, export.sharpen)?;

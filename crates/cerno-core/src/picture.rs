@@ -5,7 +5,7 @@ use std::io;
 use std::path::Path;
 use std::time::Instant;
 
-use turbojpeg::{Image, PixelFormat, ScalingFactor};
+use turbojpeg::{Decompressor, Image, PixelFormat, ScalingFactor};
 
 use crate::colour::to_srgb;
 use crate::crop::Cut;
@@ -19,8 +19,9 @@ use crate::sidecar::{shown_orientation, turn_of};
 use crate::thumb::{Rgb, decompressor, scale_for};
 use crate::view_only::{self, For};
 
-/// The most pixels a picture may decode to: a 7728 × 5152 camera JPEG at full size, with room
-/// to spare. More means a damaged file, or one made to use up memory.
+/// The most pixels a picture may decode to, other than from a JPEG on disk (`MOST_CAMERA_PIXELS`):
+/// a developed raw, a view-only file or a picture to copy. More means a damaged file, or one made to
+/// use up memory.
 pub const MOST_PIXELS: usize = 8192 * 8192;
 
 /// The most pixels a JPEG may have before it's scaled. A JPEG's header can claim up to
@@ -28,9 +29,10 @@ pub const MOST_PIXELS: usize = 8192 * 8192;
 /// memory is refused here instead. The biggest camera JPEGs, about 100 MP, fit with room to spare.
 const MOST_JPEG_PIXELS: usize = 16_384 * 16_384;
 
-/// The most pixels an export may decode a JPEG to. The biggest camera JPEGs fit whole, since a small
-/// crop of one needs the photo at nearly its own size.
-pub(crate) const MOST_EXPORT_PIXELS: usize = 16_384 * 8192;
+/// The most pixels the view and an export may decode a JPEG to. The biggest camera JPEGs, about
+/// 100 MP, fit whole. They show at 100% that way, and a small crop of one exports from it at nearly
+/// its own size.
+pub const MOST_CAMERA_PIXELS: usize = 16_384 * 8192;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -129,10 +131,10 @@ fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     // The bigger picture's size: the camera JPEG's, or for a photo with only a RAF, the raw's.
     // Only when it's bigger than the preview and of a size a picture can have.
     let bigger = match photo.jpg() {
-        Some(_) => header.and_then(|h| h.size),
-        None => raw_size(raf, (w, h)),
-    }
-    .filter(|&size| is_bigger(size, (w, h)));
+        Some(_) => (header.and_then(|h| h.size))
+            .filter(|&size| is_bigger_within(size, (w, h), MOST_JPEG_PIXELS)),
+        None => raw_size(raf, (w, h)).filter(|&size| is_bigger(size, (w, h))),
+    };
     let full = upright(bigger.unwrap_or((w, h)), preview.orientation);
     let long = wanted.long(full);
     // More than the preview holds shows the camera JPEG, or the preview if that won't load. It's
@@ -300,11 +302,15 @@ pub(crate) fn raw_size(raf: &Path, preview: (u32, u32)) -> Option<(u32, u32)> {
     Some(cut_to_shape(size, preview))
 }
 
-/// Whether a picture this size has more to show than the `preview`, and is of a size a picture can
-/// have.
-pub(crate) fn is_bigger((width, height): (u32, u32), preview: (u32, u32)) -> bool {
+/// Whether a raw this size has more to show than the `preview`, and is of a size Cerno develops.
+pub(crate) fn is_bigger(size: (u32, u32), preview: (u32, u32)) -> bool {
+    is_bigger_within(size, preview, MOST_PIXELS)
+}
+
+/// What `is_bigger` gives, with `most` in place of `MOST_PIXELS`.
+fn is_bigger_within((width, height): (u32, u32), preview: (u32, u32), most: usize) -> bool {
     width.max(height) > preview.0.max(preview.1)
-        && (width as usize).saturating_mul(height as usize) <= MOST_PIXELS
+        && (width as usize).saturating_mul(height as usize) <= most
 }
 
 pub(crate) fn invalid(e: Error) -> io::Error {
@@ -327,9 +333,23 @@ pub(crate) fn size(preview: &Preview) -> Result<(u32, u32), Error> {
 }
 
 /// The JPEG's picture, `long` px on its long side or its own size when smaller, turned upright by
-/// its orientation.
+/// its orientation. A JPEG too big to decode whole comes as big as it can.
 pub(crate) fn picture(preview: &Preview, long: u32) -> Result<Rgb, Error> {
-    picture_within(preview, &Cut::whole(long), MOST_PIXELS)
+    let long = long.min(longest_within(size(preview)?, MOST_CAMERA_PIXELS));
+    picture_within(preview, &Cut::whole(long), MOST_CAMERA_PIXELS)
+}
+
+/// The long side of the biggest picture of a JPEG this size that has at most `most` pixels.
+fn longest_within((width, height): (u32, u32), most: usize) -> u32 {
+    let (width, height) = (width as usize, height as usize);
+    Decompressor::supported_scaling_factors()
+        .into_iter()
+        .filter(|f| f.num() <= f.denom())
+        .filter(|f| f.scale(width).saturating_mul(f.scale(height)) <= most)
+        .map(|f| f.scale(width.max(height)) as u32)
+        .max()
+        // No scale fits, so `picture_within` refuses it.
+        .unwrap_or(u32::MAX)
 }
 
 /// What `picture` gives, of the part that `cut` keeps, for a JPEG that may decode to at most `most`
@@ -407,6 +427,50 @@ mod tests {
         }
         assert_eq!(px(0).long((7728, 5152)), 1);
         assert_eq!(px(100).long((0, 0)), 1);
+    }
+
+    /// A gray JPEG of this size, which takes a third of the memory of a colour one to make.
+    fn gray_jpeg(width: usize, height: usize) -> Vec<u8> {
+        let image = Image {
+            pixels: vec![128; width * height],
+            width,
+            pitch: width,
+            height,
+            format: PixelFormat::GRAY,
+        };
+        let jpeg = turbojpeg::compress(image.as_deref(), 90, turbojpeg::Subsamp::Gray);
+        jpeg.unwrap().to_vec()
+    }
+
+    #[test]
+    fn a_100_mp_camera_jpeg_shows_whole_at_100_percent() {
+        // The size of a Fujifilm GFX100's JPEG.
+        let (width, height) = (11_648, 8736);
+        let big = gray_jpeg(width, height);
+        let whole = (width as u32, height as u32);
+        // A photo with a JPEG alone, and a pair, whose RAF's preview is smaller.
+        let preview = solid_jpeg(600, 450, [200, 0, 0]);
+        let files = [
+            vec![("a.jpg", big.clone())],
+            vec![("a.raf", raf_with(&preview)), ("a.jpg", big)],
+        ];
+        for files in files {
+            let tmp = tempfile::tempdir().unwrap();
+            let picture = load_picture(&photo(tmp.path(), &files), px(16_384)).unwrap();
+            assert_eq!(picture.full, whole);
+            assert_eq!((picture.rgb.width, picture.rgb.height), whole);
+        }
+    }
+
+    #[test]
+    fn a_jpeg_too_big_to_decode_whole_comes_as_big_as_it_can() {
+        // 140 million pixels, asked for first at 100%.
+        let tmp = tempfile::tempdir().unwrap();
+        let files = [("a.jpg", gray_jpeg(14_000, 10_000))];
+        let picture = load_picture(&photo(tmp.path(), &files), px(16_384)).unwrap();
+        assert_eq!(picture.full, (14_000, 10_000));
+        // At 7/8, the biggest scale that stays within `MOST_CAMERA_PIXELS`.
+        assert_eq!((picture.rgb.width, picture.rgb.height), (12_250, 8750));
     }
 
     #[test]
@@ -814,11 +878,12 @@ mod tests {
         // 16,384 px square is too many pixels at full size, but 2,048 px at 1/8 fits.
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), &[("a.jpg", claims_size(16_384))]);
-        // The 8 px of data run out either way, but only the full size is refused for its size.
-        let scaled = load_picture(&p, px(300)).unwrap_err();
-        assert!(!scaled.to_string().contains("too big"), "{scaled}");
-        let whole = load_picture(&p, px(16_384)).unwrap_err();
-        assert!(whole.to_string().contains("too big"), "{whole}");
+        // The 8 px of data run out either way. Neither size is refused as too big, since a full-size
+        // request comes at the biggest scale that fits.
+        for long in [300, 16_384] {
+            let e = load_picture(&p, px(long)).unwrap_err();
+            assert!(!e.to_string().contains("too big"), "{e}");
+        }
     }
 
     #[test]

@@ -318,7 +318,10 @@ impl App {
         }
         self.overlay(ui, space);
         if let Some(scale) = zoomed_to {
-            zoom_level::show(ui, space, scale);
+            let level = zoom_level::show(ui, space, scale);
+            if self.picture.too_big(&key, scale) {
+                zoom_level::note_too_big(ui, space.with_min_y(level.max.y));
+            }
         }
         self.flash.show(ui, space);
         // Last, so it's drawn over the picture, and a click on it goes to it.

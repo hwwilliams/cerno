@@ -60,7 +60,9 @@ pub use details::{Frame, ShotDetails, shot_details};
 pub use file::touched;
 pub use metadata::MetadataChoices;
 pub use pairing::{Kind, Photo, pair};
-pub use picture::{MOST_PIXELS, Picture, Size, develop_picture, load_picture, picture_to_copy};
+pub use picture::{
+    MOST_CAMERA_PIXELS, MOST_PIXELS, Picture, Size, develop_picture, load_picture, picture_to_copy,
+};
 pub use png::to_png;
 pub use recipe::{Recipe, RecipeSettings};
 pub use scan::{Folder, scan_folder, scan_tree, walk};
