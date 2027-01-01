@@ -1916,14 +1916,23 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_sidecar_still_waiting_to_be_read_isnt_asked_for_again() {
+    fn a_sidecar_that_waits_or_has_been_read_isnt_asked_for_again() {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a"]);
         let (mut marks, _send) = Marks::without_worker();
+        let retry = |marks: &mut Marks| marks.retry(rows[0].key.clone(), rows[0].photo.clone());
         marks.want(&rows);
-        marks.retry(rows[0].key.clone(), rows[0].photo.clone());
+        retry(&mut marks);
         assert!(marks.take_turned().is_empty());
-        assert_eq!(lock(&marks.shared).reads.len(), 1);
+        assert_eq!(take_reads(&marks).len(), 1);
+        let read = Done::Read {
+            generation: marks.generation,
+            marks: vec![late(&marks, &rows[0], None)],
+        };
+        marks.send.send(read).unwrap();
+        marks.poll();
+        retry(&mut marks);
+        assert_eq!(take_reads(&marks).len(), 0);
     }
 
     #[test]
