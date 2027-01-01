@@ -888,8 +888,11 @@ fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> String {
     };
     values.insert(0, (Field::Created, flag(created && stays)));
     if !stays {
-        // Another app may have removed the mark, the turn or the crop that these were for.
-        for field in (ADDED.map(|(_, field)| field).into_iter()).chain([Field::RatingBefore]) {
+        // Another app may have removed the mark, the turn or the crop that these were for. A move
+        // target that's still here is empty, since any other one is a mark.
+        for field in (ADDED.map(|(_, field)| field).into_iter())
+            .chain([Field::RatingBefore, Field::MoveTarget])
+        {
             if values.iter().all(|(f, _)| *f != field) {
                 values.push((field, None));
             }
@@ -1351,6 +1354,21 @@ mod tests {
         assert_eq!(rated.matches("xmp:Rating").count(), 1, "{rated}");
         assert!(!rated.contains("RatingBefore"), "{rated}");
         assert_eq!(mark_of(&rated), Some(Mark::Delete));
+    }
+
+    #[test]
+    fn an_empty_move_target_doesnt_keep_a_sidecar_cerno_made() {
+        // Cerno never writes one, so another app or a hand edit left it (#576).
+        for target in ["", " "] {
+            let ours = with_mark(None, Some(&Mark::Delete)).unwrap().unwrap();
+            let theirs = ours
+                .replace(r#"xmp:Rating="-1""#, "")
+                .replace("/>", &format!(r#" cerno:MoveTarget="{target}"/>"#));
+            assert_eq!(mark_of(&theirs), None);
+            assert_eq!(with_border(Some(&theirs), None).unwrap(), None, "{theirs}");
+            assert_eq!(cropped(&theirs, None), None, "{theirs}");
+            assert_eq!(turned(&theirs, None), None, "{theirs}");
+        }
     }
 
     #[test]

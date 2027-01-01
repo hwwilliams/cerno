@@ -31,6 +31,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - When the graphics card can't hold a photo at its full size, Cerno now says that it's too big to show sharp.
 - With more than 300 photos on screen, all of their thumbnails now stay. Some went missing, and Cerno made them again and again.
 - Closing Cerno while it downloads an update no longer leaves part of the download behind as a hidden file.
+- When another app leaves an empty move target in a sidecar that Cerno made, removing the photo's last border, crop or turn now deletes the file. Before, the file stayed.
 
 ## 0.1.0 – 2027-01-01
 
