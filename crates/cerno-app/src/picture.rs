@@ -507,8 +507,8 @@ impl Picture {
     }
 
     /// The memory `key`'s picture takes at `size`. One that serves already counts as it is. Until
-    /// its shape is known it counts as filling the space, or as the biggest picture Cerno loads
-    /// when the space is bigger than that.
+    /// its shape is known it counts as filling the space, up to `MOST_PIXELS`. One seen before with
+    /// more than that counts by its own size.
     fn bytes(&self, key: &Path, size: Size, on_screen: bool) -> usize {
         let pixels = |[width, height]: [usize; 2]| width.saturating_mul(height);
         // The pixels of a picture `load` px on its long side, of a photo `full` in size.
@@ -581,7 +581,7 @@ impl Picture {
         }
         let zoomed = Size {
             within: [u32::MAX; 2],
-            scale: scale.min(1.0),
+            scale,
         };
         let needed = zoomed.long(loaded.full);
         let most = self.ctx.input(|i| i.max_texture_side);
@@ -766,6 +766,18 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Slot> {
     shared.slot.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A context where a texture can be `side` px a side, as on a graphics card that holds that much.
+#[cfg(test)]
+pub(crate) fn context_with_textures(side: usize) -> egui::Context {
+    let ctx = egui::Context::default();
+    ctx.begin_pass(egui::RawInput {
+        max_texture_side: Some(side),
+        ..Default::default()
+    });
+    ctx.end_pass().textures_delta.clear();
+    ctx
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -867,9 +879,20 @@ mod tests {
         size: Option<[usize; 2]>,
         preview: Option<u32>,
     ) {
+        finish_of(picture, asked, size, (4000, 3000), preview);
+    }
+
+    /// The same, for a photo that's `full` in size at 100%.
+    fn finish_of(
+        picture: &mut Picture,
+        asked: Asked,
+        size: Option<[usize; 2]>,
+        full: (u32, u32),
+        preview: Option<u32>,
+    ) {
         let image = size.map(|s| Image {
             pixels: egui::ColorImage::filled(s, egui::Color32::RED),
-            full: (4000, 3000),
+            full,
             preview,
             orientation: 1,
             stood_in: false,
@@ -880,15 +903,7 @@ mod tests {
 
     /// The same, for a photo whose developed raw is past the memory limit by itself.
     fn finish_huge(picture: &mut Picture, asked: Asked) {
-        let image = Some(Image {
-            pixels: egui::ColorImage::filled([4, 4], egui::Color32::RED),
-            full: (30_000, 30_000),
-            preview: Some(4),
-            orientation: 1,
-            stood_in: false,
-        });
-        picture.send.send(Done { asked, image }).unwrap();
-        picture.poll();
+        finish_of(picture, asked, Some([4, 4]), (30_000, 30_000), Some(4));
     }
 
     fn size(picture: &Picture, key: &Path) -> Option<[usize; 2]> {
@@ -959,15 +974,13 @@ mod tests {
         let mut picture = idle_with_textures(16_384);
         want(&mut picture, &a, &pa, 100);
         let asked = take(&picture);
-        let image = Some(Image {
-            pixels: egui::ColorImage::filled([100, 100], egui::Color32::RED),
-            full: (30_000, 30_000),
-            preview: None,
-            orientation: 1,
-            stood_in: false,
-        });
-        picture.send.send(Done { asked, image }).unwrap();
-        picture.poll();
+        finish_of(
+            &mut picture,
+            asked,
+            Some([100, 100]),
+            (30_000, 30_000),
+            None,
+        );
         assert!(picture.too_big(&a, 1.0), "past a texture");
         assert!(
             !picture.too_big(&a, 0.5),
@@ -1889,18 +1902,12 @@ mod tests {
 
     /// Pictures with no workers, where a texture can be `side` px a side.
     fn idle_with_textures(side: usize) -> Picture {
-        let ctx = egui::Context::default();
-        ctx.begin_pass(egui::RawInput {
-            max_texture_side: Some(side),
-            ..Default::default()
-        });
-        ctx.end_pass().textures_delta.clear();
-        Picture::with_workers(&ctx, Vec::new())
+        Picture::with_workers(&context_with_textures(side), Vec::new())
     }
 
     #[test]
     fn neighbours_past_the_memory_limit_arent_loaded() {
-        // Not read yet, each counts as the biggest picture Cerno loads, 256 MiB, so three fit.
+        // Not read yet, each counts as `MOST_PIXELS`, 256 MiB, so three fit.
         let photos = ["a", "b", "c", "d"].map(fake);
         let mut picture = idle_with_textures(usize::MAX);
         want_all(&mut picture, &photos, u32::MAX);
