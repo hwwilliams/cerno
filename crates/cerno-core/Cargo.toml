@@ -10,6 +10,10 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Makes up drives that can be told to stop answering, for the tests of what waits for one.
+test-drives = []
+
 [dependencies]
 fast_image_resize = "6.2.0"
 # Reads GIFs, in Rust (D-180). Without its default features, which are for writing them.

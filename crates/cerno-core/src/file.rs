@@ -40,6 +40,7 @@ const MOST_BYTES: u64 = 64 << 20;
 /// the file in that error, such as "the sidecar".
 pub(crate) fn read(path: &Path, what: &str) -> io::Result<Option<(Vec<u8>, fs::Permissions)>> {
     let read = || {
+        crate::links::wait_for_drive(path);
         let meta = fs::metadata(path)?;
         if !meta.is_file() {
             return Err(io::Error::new(
