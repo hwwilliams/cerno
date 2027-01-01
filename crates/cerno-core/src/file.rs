@@ -278,15 +278,19 @@ pub(crate) fn replace_unless_saved(
     }
     #[cfg(test)]
     hooks::run(&hooks::BEFORE_REPLACE, path);
+    // Synced here, so the new name is safe before the old file is deleted.
     let mut place = || match temp.place(path) {
-        Ok(_) => Ok(true),
+        Ok(_) => {
+            sync_folder(path);
+            Ok(true)
+        }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
         Err(e) => Err(e),
     };
-    let written = match old {
-        None => place()?,
+    match old {
+        None => place(),
         Some((open, old)) => {
-            let mut placed = None;
+            let mut written = false;
             let removed = remove_if(path, |hidden| {
                 let there = fs::symlink_metadata(hidden)?;
                 // A disk may give a renamed file another number. The open file still tells which it is.
@@ -300,20 +304,17 @@ pub(crate) fn replace_unless_saved(
                 }
                 // The old file goes either way. A file that another app has saved under the name
                 // meanwhile would have replaced it too.
-                placed = Some(place()?);
-                sync_folder(path);
+                written = place()?;
                 Ok(true)
             });
             match removed {
-                Ok(_) => placed.unwrap_or(false),
+                Ok(_) => Ok(written),
                 // It went before it could be moved.
-                Err(e) if e.kind() == io::ErrorKind::NotFound && placed.is_none() => place()?,
-                Err(e) => return Err(e),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => place(),
+                Err(e) => Err(e),
             }
         }
-    };
-    sync_folder(path);
-    Ok(written)
+    }
 }
 
 /// Does what `replace` does to a file that is there, and keeps the old one until the result is dropped.
