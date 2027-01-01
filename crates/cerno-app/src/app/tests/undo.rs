@@ -173,6 +173,34 @@ fn undo_for_a_photo_that_is_gone_keeps_the_current_photo() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn undo_for_a_linked_photo_whose_file_is_gone_keeps_the_current_photo() {
+    let tmp = shoot(&["b.jpg", "c.jpg", "d.jpg"]);
+    let away = shoot(&["a.jpg"]);
+    let (link, file) = (tmp.path().join("a.jpg"), away.path().join("a.jpg"));
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    let mut app = with_picks(tmp.path());
+    read_marks(&mut app);
+    let i = app.rows.iter().position(|row| row.key == link).unwrap();
+    app.current.pick(&app.rows, i);
+    app.mark(MarkKey::Delete);
+    wait_until_written(&app);
+    app.poll_marks();
+    // The link stays, and leads to nothing.
+    fs::remove_file(&file).unwrap();
+    waits::until_true("the list without the photo", || {
+        app.refresh();
+        app.update_rows();
+        app.rows.iter().all(|row| row.key != link)
+    });
+    app.current.pick(&app.rows, 1);
+    app.undo();
+    app.refresh();
+    app.update_rows();
+    assert_eq!(shown(&app), "bCd");
+}
+
 #[test]
 fn undo_for_a_group_that_is_all_gone_keeps_the_current_photo() {
     let tmp = shoot(&["a.jpg", "b.jpg", "c.jpg", "d.jpg"]);
