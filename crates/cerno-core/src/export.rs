@@ -1741,8 +1741,125 @@ mod tests {
         let to = out.path().join("taken.jpg");
         let made = std::process::Command::new("mkfifo").arg(&to).status();
         assert!(made.unwrap().success());
-        export_to(&p, &sized(None, false), &to, IfTaken::Replace).unwrap();
+        // On a thread of its own, so that a wait for the pipe fails the test.
+        let (done, exported) = std::sync::mpsc::channel();
+        let export = to.clone();
+        std::thread::spawn(move || {
+            done.send(export_to(
+                &p,
+                &sized(None, false),
+                &export,
+                IfTaken::Replace,
+            ))
+        });
+        let exported = exported.recv_timeout(Duration::from_secs(60));
+        exported.expect("it waits for the pipe").unwrap();
         assert_eq!(decoded_size(&fs::read(&to).unwrap()), (60, 40));
+        assert_eq!(names(out.path()), ["taken.jpg"]);
+    }
+
+    /// Writes into the file at `to` as `written_in_place` does.
+    fn written_into(to: &Path) {
+        written_in_place(&fs::File::options().write(true).open(to).unwrap());
+    }
+
+    #[test]
+    fn both_files_are_kept_when_an_app_writes_into_the_export_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        // Before the files swap back, and just as they do.
+        for at_the_swap_back in [false, true] {
+            let out = tempfile::tempdir().unwrap();
+            let to = out.path().join("taken.jpg");
+            fs::write(&to, "old").unwrap();
+            let theirs = fs::File::options().write(true).open(&to).unwrap();
+            let export = to.clone();
+            if at_the_swap_back {
+                let mut theirs = Some(theirs);
+                hooks::on_replace(move |_| match theirs.take() {
+                    Some(old) => written_in_place(&old),
+                    None => written_into(&export),
+                });
+            } else {
+                let mut theirs = Some(theirs);
+                hooks::on_sum(move |_| {
+                    if let Some(old) = theirs.take() {
+                        // As in `what_an_app_writes_into_the_old_file_while_it_is_compared_is_kept`.
+                        std::thread::sleep(Duration::from_millis(50));
+                        written_in_place(&old);
+                        written_into(&export);
+                    }
+                });
+            }
+            let e = export_to(&p, &sized(None, false), &to, IfTaken::Replace).unwrap_err();
+            hooks::BEFORE_REPLACE.take();
+            hooks::AFTER_SUM.take();
+            assert!(e.to_string().contains("both files"), "{e}");
+            let mut files = names(out.path());
+            files.retain(|name| name != "taken.jpg");
+            assert_eq!(files.len(), 1, "{files:?}");
+            let hidden = out.path().join(&files[0]);
+            assert!(e.to_string().contains(&files[0]), "{e}");
+            // The old file is "new" now, and the export starts with it.
+            let (old, export) = match at_the_swap_back {
+                false => (hidden, to),
+                true => (to, hidden),
+            };
+            assert_eq!(fs::read(old).unwrap(), b"new");
+            let export = fs::read(export).unwrap();
+            assert!(export.len() > 3 && export.starts_with(b"new"));
+        }
+    }
+
+    #[test]
+    fn an_old_file_that_cerno_cant_read_gets_its_name_back_when_saved_into() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("taken.jpg");
+        fs::write(&to, "old").unwrap();
+        let theirs = fs::File::options().write(true).open(&to).unwrap();
+        set_mode(&to, 0o200);
+        // Only the first time. The swap back asks too.
+        let mut theirs = Some(theirs);
+        hooks::on_replace(move |_| {
+            if let Some(theirs) = theirs.take() {
+                std::os::unix::fs::FileExt::write_all_at(&theirs, b"theirs", 0).unwrap();
+            }
+        });
+        let e = export_to(&p, &sized(None, false), &to, IfTaken::Replace).unwrap_err();
+        hooks::BEFORE_REPLACE.take();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
+        set_mode(&to, 0o600);
+        assert_eq!(fs::read(&to).unwrap(), b"theirs");
+        assert_eq!(names(out.path()), ["taken.jpg"]);
+    }
+
+    #[test]
+    fn what_an_app_writes_into_the_old_file_is_kept_when_the_export_goes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("taken.jpg");
+        fs::write(&to, "old").unwrap();
+        let theirs = fs::File::options().write(true).open(&to).unwrap();
+        hooks::NO_SAFE_RENAME.set(true);
+        // The second look at the old file is the one after the export has the name.
+        let export = to.clone();
+        let mut looks = 0;
+        hooks::on_sum(move |_| {
+            looks += 1;
+            if looks == 2 {
+                std::thread::sleep(Duration::from_millis(50));
+                written_in_place(&theirs);
+                fs::remove_file(&export).unwrap();
+            }
+        });
+        let e = export_to(&p, &sized(None, false), &to, IfTaken::Replace).unwrap_err();
+        hooks::AFTER_SUM.take();
+        hooks::NO_SAFE_RENAME.set(false);
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
+        assert_eq!(fs::read(&to).unwrap(), b"new");
         assert_eq!(names(out.path()), ["taken.jpg"]);
     }
 

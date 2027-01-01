@@ -253,8 +253,8 @@ pub(crate) fn replace(
 /// Writes `contents` where the file at `path` is, as `replace` does, but never over a file that
 /// another app saves there meanwhile (#601). The new file and the old one trade names, so neither
 /// name is ever missing. The old file is then looked at under its hidden name, and gets its own
-/// name back when an app has saved into it. What an app writes into it after that last look is lost.
-/// `replace_aside` does this on a disk that can't swap two files.
+/// name back when an app has saved into it. `replace_aside` does this on a disk that can't swap two
+/// files. What an app writes into the old file after the last look at it is lost.
 ///
 /// `still_wanted` is asked just before. `false` means that nothing was written, because it said no or
 /// because another file has the name by now.
@@ -276,7 +276,7 @@ pub(crate) fn replace_unless_saved(
         return Ok(place_unless_taken(&mut temp, path)?.is_some());
     };
     // Taken before the swap, for `put_back` to know the new file by.
-    let new = Stamp::of_meta(&temp.file.metadata()?);
+    let (new, sum) = (Stamp::of_meta(&temp.file.metadata()?), temp.sum);
     match swap(&temp.path, path) {
         Ok(()) => {
             // Synced here, so the new name is safe before the old file is deleted.
@@ -286,7 +286,19 @@ pub(crate) fn replace_unless_saved(
                 return Ok(true);
             }
             Kept(Some(temp)).put_back(path, &old.meta.permissions(), contents, |at| {
-                Ok(Stamp::of_meta(&fs::symlink_metadata(at)?) == new)
+                if Stamp::of_meta(&fs::symlink_metadata(at)?) != new {
+                    return Ok(false);
+                }
+                // An app can write into the new file too and leave its size and time. The swap
+                // back would delete that, so the error keeps both files (#608).
+                match File::open(at) {
+                    // The new file has the old one's permissions, which may not let Cerno read it.
+                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(true),
+                    file => match sum_of(file?)? == sum {
+                        true => Ok(true),
+                        false => Err(io::Error::other("another app wrote into both files")),
+                    },
+                }
             })?;
             Ok(false)
         }
@@ -317,7 +329,12 @@ fn replace_aside(mut temp: TempFile, path: &Path, old: Old) -> io::Result<bool> 
         if !old.is_unchanged(hidden)? {
             // The new file goes, so that the old one can have its name back.
             if let Some(placed) = placed {
-                remove_unchanged(path, placed)?;
+                match remove_unchanged(path, placed) {
+                    // `NotFound` means it has gone already. Passed on, it would read below as the
+                    // old file having gone.
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                    _ => {}
+                }
             }
             return Ok(false);
         }
