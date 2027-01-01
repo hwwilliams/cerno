@@ -888,11 +888,9 @@ fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> String {
     };
     values.insert(0, (Field::Created, flag(created && stays)));
     if !stays {
-        // Another app may have removed the mark, the turn or the crop that these were for. A move
-        // target that's still here is empty, since any other one is a mark.
-        for field in (ADDED.map(|(_, field)| field).into_iter())
-            .chain([Field::RatingBefore, Field::MoveTarget])
-        {
+        // The rest of Cerno's own fields go too. Another app may have removed what they were for,
+        // or left a move target empty.
+        for field in Field::ALL.into_iter().filter(|f| f.ns() == CERNO_NS) {
             if values.iter().all(|(f, _)| *f != field) {
                 values.push((field, None));
             }
@@ -1361,9 +1359,8 @@ mod tests {
         // Cerno never writes one, so another app or a hand edit left it (#576).
         for target in ["", " "] {
             let ours = with_mark(None, Some(&Mark::Delete)).unwrap().unwrap();
-            let theirs = ours
-                .replace(r#"xmp:Rating="-1""#, "")
-                .replace("/>", &format!(r#" cerno:MoveTarget="{target}"/>"#));
+            let field = format!(r#"cerno:MoveTarget="{target}""#);
+            let theirs = ours.replace(r#"xmp:Rating="-1""#, &field);
             assert_eq!(mark_of(&theirs), None);
             assert_eq!(with_border(Some(&theirs), None).unwrap(), None, "{theirs}");
             assert_eq!(cropped(&theirs, None), None, "{theirs}");
