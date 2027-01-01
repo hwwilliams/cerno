@@ -162,7 +162,8 @@ pub(crate) fn make_turned(photo: &Photo, turned: Option<u16>) -> io::Result<Thum
     let made = match (thumbnail(&preview), photo.jpg()) {
         // A FlashPix preview that won't decode. The whole JPEG may still.
         (Err(_), Some(jpg)) if preview.shape.is_some() => {
-            thumbnail(&whole_jpeg(jpg)?.turned_for(photo, turned))
+            // Only a JPEG that nobody turned gives its FlashPix preview, so `turned` fits it.
+            thumbnail(&whole_jpeg(jpg)?.turned_by(turned))
         }
         (made, _) => made,
     };
@@ -487,6 +488,19 @@ mod tests {
         let turned = make_thumbnail(&p).unwrap();
         assert_eq!((turned.width, turned.height), (512, 341));
         assert!(shows(&turned, 10, 170, red) && shows(&turned, 500, 170, blue));
+    }
+
+    /// A lossless turn keeps the camera's small preview as it was (#545).
+    #[test]
+    fn a_turned_jpegs_flashpix_preview_is_left_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [raf, (name, upright)] = upright_pair(8);
+        let small = solid_jpeg(640, 480, [0, 200, 0]);
+        let jpg = camera_jpeg(&upright, None, Some(&small), 1000);
+        let t = make_thumbnail(&photo(tmp.path(), &[raf, (name, jpg)])).unwrap();
+        assert_eq!((t.width, t.height), (341, 512));
+        let (red, blue) = ([200, 0, 0], [0, 0, 200]);
+        assert!(shows(&t, 170, 10, blue) && shows(&t, 170, 500, red));
     }
 
     /// An orientation from another app's sidecar may mirror the photo.
