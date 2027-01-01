@@ -25,6 +25,7 @@ use rayon::prelude::*;
 
 use crate::crop::Cut;
 use crate::maker_notes::{maker_notes, number};
+use crate::picture::MOST_CAMERA_PIXELS;
 use crate::preview::{Preview, exif_block};
 use crate::sharpen::sharpen;
 use crate::thumb::Rgb;
@@ -34,9 +35,6 @@ use crate::tiff_sizes;
 /// curve lightens. Tuned against the samples' camera JPEGs (D-106).
 const PIVOT: f32 = 0.175;
 
-/// The most pixels a raw may hold. The X100VI's sensor gives 7872 × 5196.
-pub(crate) const MOST_PIXELS: usize = 8192 * 8192;
-
 /// The biggest RAF read. The biggest sample is 53 MB.
 const MOST_RAF_BYTES: u64 = 256 << 20;
 
@@ -44,8 +42,8 @@ const MOST_RAF_BYTES: u64 = 256 << 20;
 /// where sRGB gamma is steepest, still land on separate values.
 const LEVELS: usize = 1 << 16;
 
-/// Held while a raw is developed. A develop takes up to 1.2 GB of memory, so the viewer and an export
-/// develop one raw at a time between them.
+/// Held while a raw is developed. A develop takes up to 3 GB of memory, for a 100 MP raw, so the
+/// viewer and an export develop one raw at a time between them.
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The Fujifilm maker notes' tags for the dynamic range. Exiv2 and ExifTool name the last two the
@@ -102,7 +100,7 @@ fn linear_light(raf: Vec<u8>) -> Result<RgbF32, Error> {
     let raw = rawler::decode(&source, &RawDecodeParams::default())?;
     drop(source);
     // Checked before the develop, which needs about 30 bytes for each pixel.
-    if raw.width.saturating_mul(raw.height) > MOST_PIXELS {
+    if raw.width.saturating_mul(raw.height) > MOST_CAMERA_PIXELS {
         return Err("the raw is too big to show".into());
     }
     if let Some((config, matrix)) = x_trans(&raw) {
