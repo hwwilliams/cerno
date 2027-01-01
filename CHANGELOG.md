@@ -26,6 +26,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - When Cerno could read only one file of a RAF and JPEG pair for lack of permission, the picture now loads again once you put that right.
 - In a folder with subfolders, a photo that Cerno couldn't read for lack of permission now moves to the place of the time it was taken once you put that right.
 - Undo for a photo that's gone now stays on the current photo when that photo's folder is already open. It went to the first photo in the folder.
+- Undo for a photo whose folder is gone now stays on the current folder and photo. It switched to the folder that was gone.
 - Holding the key that opens the key list no longer closes it again at once.
 - The example in the Copyright box in Settings no longer has a year in it.
 - A JPEG from a 100 MP camera is now sharp at 100%. It was stretched from a smaller picture, and beside a RAF it showed the RAF's preview.

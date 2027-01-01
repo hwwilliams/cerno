@@ -259,6 +259,53 @@ fn undo_for_a_photo_that_is_gone_from_another_folder_opens_that_folder() {
 }
 
 #[test]
+fn undo_for_a_photo_whose_folder_is_gone_keeps_the_view() {
+    // The marked photos' folder, the folder open when it's deleted, and how many photos were marked.
+    // A subfolder leaves the tree when it's deleted. The top folder stays in it, with an error.
+    for (folder, open, marked) in [("day1", "day2", 1), ("day1", "day2", 2), ("", "day2", 1)] {
+        let tmp = shoot(&[
+            "top/a.jpg",
+            "top/day1/b.jpg",
+            "top/day1/c.jpg",
+            "top/day2/d.jpg",
+            "top/day2/e.jpg",
+        ]);
+        let top = tmp.path().join("top");
+        let (folder, open) = (top.join(folder), top.join(open));
+        let case = format!("{} with {marked}", folder.display());
+        let mut app = with_picks(&top);
+        app.select_folder(folder.clone());
+        app.refresh();
+        read_marks(&mut app);
+        if marked == 1 {
+            app.mark(MarkKey::Delete);
+        } else {
+            app.marks.set_selected(&app.rows, Some(Mark::Delete), 0);
+        }
+        wait_until_written(&app);
+        app.poll_marks();
+        app.select_folder(open.clone());
+        app.refresh();
+        read_marks(&mut app);
+        app.current.pick(&app.rows, 1);
+        fs::remove_dir_all(&folder).unwrap();
+        waits::until_true("the tree without the folder", || {
+            app.refresh();
+            let tree = app.scan.as_ref().unwrap().scanned().tree().unwrap();
+            tree.find(&folder)
+                .is_none_or(|folder| folder.error().is_some())
+        });
+        app.update_rows();
+        let before = shown(&app);
+        app.undo();
+        app.refresh();
+        app.update_rows();
+        assert_eq!(app.selected.as_deref(), Some(open.as_path()), "{case}");
+        assert_eq!(shown(&app), before, "{case}");
+    }
+}
+
+#[test]
 fn undo_opens_the_export_folder_of_its_photo_from_the_folder_above() {
     // The folder above leaves the export folder's photos out (D-31), so its photo isn't gone.
     let tmp = shoot(&["a.jpg", "export/b.jpg", "export/c.jpg"]);

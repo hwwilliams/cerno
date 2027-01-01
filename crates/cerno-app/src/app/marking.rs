@@ -304,8 +304,10 @@ impl App {
         let mut now = row_now(self.show.photos());
         if now.is_none()
             && let Some(folder) = row.key.parent()
-            // With its folder open, a photo that's gone leaves the view where it is. One that's still
-            // there is in an export folder, which the folders above leave out (D-31).
+            // A folder that's gone isn't opened. With its folder open, a photo that's gone leaves
+            // the view where it is. One that's still there is in an export folder, which the
+            // folders above leave out (D-31).
+            && !self.is_gone(folder)
             && (!self.selected.as_deref().is_some_and(|open| folder.starts_with(open))
                 || (self.scan.as_ref())
                     .is_some_and(|scan| row_now(&list::rows(scan.scanned(), folder)).is_some()))
