@@ -2,7 +2,7 @@
 
 use super::letters::clean;
 use super::{Border, BorderLayout, BorderText};
-use crate::details::{ShotDetails, details_with};
+use crate::details::{ShotDetails, details_with, shot_details};
 use crate::pairing::Photo;
 use crate::recipe::Recipe;
 use crate::settings::{Settings, ShutterUnit};
@@ -46,11 +46,8 @@ impl BorderWords {
     /// The details of `photo` that `text` picks, read from its files. Those that can't be read are left
     /// out.
     pub fn of(photo: &Photo, text: BorderText, choices: &WordChoices) -> BorderWords {
-        let border = Border {
-            text,
-            ..Border::default()
-        };
-        BorderWords::of_border(photo, &border, choices).0
+        let details = shot_details(photo).unwrap_or_default();
+        BorderWords::new(text, &details, &photo.base().to_string_lossy(), choices)
     }
 
     /// The text of `border` around `photo`, and whether it lacks a detail that it shows, since a file
