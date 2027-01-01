@@ -870,6 +870,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_changed_photo_has_its_links_looked_at_again() {
+        let mut thumbs = thumbs(1);
+        let (_nas, _tmp, linked, _) = linked();
+        load(&mut thumbs, &[&linked[0], &linked[1]]);
+        let known = |thumbs: &Thumbs| {
+            let queue = lock(&thumbs.shared);
+            [0, 1].map(|i| queue.routes.knows(key(&linked[i])))
+        };
+        assert_eq!(known(&thumbs), [true, true]);
+        thumbs.renew(key(&linked[0]));
+        assert_eq!(known(&thumbs), [false, true]);
+        thumbs.clear();
+        assert_eq!(known(&thumbs), [false, false]);
+    }
+
+    #[test]
     fn dropping_waits_for_the_workers() {
         let tmp = tempfile::tempdir().unwrap();
         let photos: Vec<Photo> = (0..32)

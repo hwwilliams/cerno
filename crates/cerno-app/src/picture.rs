@@ -947,6 +947,23 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_photo_has_its_links_looked_at_again() {
+        let mut picture = Picture::with_workers(&egui::Context::default(), vec![Kind::Load]);
+        let (_nas, _tmp, linked, local) = linked();
+        let keys = [&linked.0, &local.0];
+        for (key, photo) in [&linked, &local] {
+            want(&mut picture, key, photo, 100);
+            wait(&mut picture, key);
+        }
+        let known = |picture: &Picture| keys.map(|key| lock(&picture.shared).routes.knows(key));
+        assert_eq!(known(&picture), [true, true]);
+        picture.renew(&linked.0);
+        assert_eq!(known(&picture), [false, true]);
+        picture.clear();
+        assert_eq!(known(&picture), [false, false]);
+    }
+
+    #[test]
     fn a_picture_on_a_linked_drive_loads_once_it_answers() {
         let mut picture = Picture::with_workers(&egui::Context::default(), vec![Kind::Load]);
         let (nas, _tmp, linked, _) = linked();
