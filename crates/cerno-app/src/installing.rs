@@ -18,8 +18,8 @@ use crate::task::Task;
 pub type Installer =
     Arc<dyn Fn(&Release, &AtomicBool, &mut Tell) -> Result<(), Error> + Send + Sync>;
 
-/// Takes a step of an install. Once Stop has come, it gives `Error::Stopped` for `Step::Saving` and
-/// `Step::Replacing`. The file must not be made or go in place then.
+/// Takes a step of an install. It gives `Error::Stopped` for `Step::Replacing` when Stop came first, and
+/// the file must not go in place then.
 pub type Tell<'a> = dyn FnMut(Step) -> Result<(), Error> + 'a;
 
 /// A step of an install, as the installer tells it.
@@ -200,9 +200,10 @@ impl Installing {
             Task::start_detached(window, "update", move || {
                 installer(&release, &stop, &mut |step| {
                     let mut progress = lock(&progress);
-                    let stopped = stop.load(Ordering::Relaxed);
                     match step {
-                        Step::Saving(_) | Step::Replacing if stopped => return Err(Error::Stopped),
+                        Step::Replacing if stop.load(Ordering::Relaxed) => {
+                            return Err(Error::Stopped);
+                        }
                         Step::Saving(file) => progress.file = Some(file),
                         Step::Arrived { arrived, size } => {
                             (progress.arrived, progress.size) = (arrived, size);
@@ -454,40 +455,6 @@ mod tests {
         installing.finish();
         assert!(!file.exists());
         drop(ends);
-    }
-
-    #[test]
-    fn a_download_stopped_before_its_file_is_made_doesnt_make_it() {
-        for close in [false, true] {
-            let tmp = tempfile::tempdir().unwrap();
-            let file = tmp.path().join(".Cerno-update-1.AppImage");
-            let (go, waits) = mpsc::channel::<()>();
-            let waits = Mutex::new(waits);
-            let (ended, end) = mpsc::channel();
-            let installer: Installer = {
-                let file = file.clone();
-                Arc::new(move |_, _, progress| {
-                    let waits = waits.lock().unwrap();
-                    waits.recv_timeout(crate::waits::PATIENCE).unwrap();
-                    let result = progress(Step::Saving(file.clone()));
-                    if result.is_ok() {
-                        std::fs::write(&file, b"part of it").unwrap();
-                    }
-                    let _ = ended.send(());
-                    result
-                })
-            };
-            let mut installing = Installing::default();
-            installing.start(&egui::Context::default(), &installer, &release());
-            if close {
-                installing.finish();
-            } else {
-                installing.stop();
-            }
-            go.send(()).unwrap();
-            end.recv_timeout(crate::waits::PATIENCE).unwrap();
-            assert!(!file.exists(), "closing: {close}");
-        }
     }
 
     #[test]
