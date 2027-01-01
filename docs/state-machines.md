@@ -198,6 +198,8 @@ Update this page in the same pull request as a change to one of these states or 
 | Failed | The permissions of the photo's file change | None |
 | Loading | They change, and then it fails | None |
 | Ready | They change | Ready, and what failed for it is tried again |
+| Ready, with one file of a pair standing in | They change | Outdated |
+| Loading | They change, and then one file of a pair stands in | Outdated, showing that picture |
 | Ready | The photo turns or changes | Outdated |
 | Ready, with a developed raw | Sharpening is switched | Outdated |
 | Outdated | A new picture arrives | Ready |
@@ -205,6 +207,7 @@ Update this page in the same pull request as a change to one of these states or 
 
 - Cerno never asks for a picture that it would then drop for the one it has, because it would load without end.
 - A raw developed with the old sharpening setting is dropped.
+- One file of a RAF and JPEG pair stands in for the other when Cerno may not read that other one (`a_pair_shows_in_full_once_its_other_file_can_be_read`).
 
 ### SVG helper
 
@@ -619,5 +622,4 @@ These are transitions that Cerno gets wrong or lacks today:
 - After an undo on photos that weren't read yet, a mark key goes by marks that aren't known (#474).
 - A photo that is a link isn't loaded again when the file it leads to changes (#510).
 - A link to a drive that doesn't answer can hold up the news of every other photo (#511).
-- When only one file of a RAF and JPEG pair can be read, the photo isn't loaded again once the other one can be (#514).
 - A photo that couldn't be read is sorted by its file's modified time, and keeps that place once it can be read (#515).

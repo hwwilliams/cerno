@@ -96,6 +96,7 @@ pub(crate) fn picture(format: Format, path: &Path, wanted: Size, whom: For) -> i
                 full,
                 preview: None,
                 orientation: 1,
+                stood_in: false,
             });
         }
     };
@@ -106,6 +107,7 @@ pub(crate) fn picture(format: Format, path: &Path, wanted: Size, whom: For) -> i
         full,
         preview: None,
         orientation,
+        stood_in: false,
     })
 }
 

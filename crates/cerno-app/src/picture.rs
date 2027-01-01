@@ -166,6 +166,8 @@ struct Image {
     preview: Option<u32>,
     /// The EXIF orientation it was turned by.
     orientation: u16,
+    /// One file of the pair stood in for the other, which may not be read.
+    stood_in: bool,
 }
 
 struct Loaded {
@@ -191,6 +193,9 @@ struct Loaded {
     /// The generation it was asked for in. One from before its photo turned or changed shows until the
     /// new one comes.
     generation: u64,
+    /// One file of the pair stood in for the other, which may not be read. It loads again when that
+    /// may have changed (`Picture::retry`).
+    stood_in: bool,
 }
 
 impl Loaded {
@@ -276,11 +281,14 @@ impl Picture {
         }
         drop(slot);
         for Done { asked, image } in done {
+            let mut again = false;
             if let Some(i) = self.retry.iter().position(|a| *a == asked) {
                 self.retry.swap_remove(i);
                 if image.is_none() {
                     continue;
                 }
+                // A file may have been refused just before. This one shows until the next comes.
+                again = image.as_ref().is_some_and(|image| image.stood_in);
             }
             // Asked for before the window started over or the photo turned or changed.
             if asked.generation != self.generations.of(&asked.key) {
@@ -324,6 +332,7 @@ impl Picture {
                             sharpened: None,
                             outdated: false,
                             generation,
+                            stood_in: false,
                         };
                         self.loaded.insert(key, failed);
                     }
@@ -376,7 +385,11 @@ impl Picture {
                 sharpened: (kind == Kind::Develop).then_some(sharpen),
                 outdated: false,
                 generation,
+                stood_in: image.stood_in,
             };
+            if again {
+                self.generations.change_uncached(&key);
+            }
             self.loaded.insert(key, loaded);
         }
     }
@@ -591,11 +604,15 @@ impl Picture {
     }
 
     /// Has a picture that failed load again when it's next asked for, since the photo's file may be
-    /// readable now. One that shows stays, and only what failed for it is tried again.
+    /// readable now. One that shows stays, and only what failed for it is tried again. One that a pair's
+    /// other file stood in for shows until it's loaded again.
     pub fn retry(&mut self, key: &Path) {
         self.undevelopable.remove(key);
         if let Some(loaded) = self.loaded.get_mut(key) {
             loaded.settled = false;
+            if loaded.stood_in {
+                self.generations.change_uncached(key);
+            }
             if loaded.texture.is_none() {
                 self.loaded.remove(key);
             }
@@ -672,6 +689,7 @@ fn image(job: &Job) -> Option<Image> {
         full: picture.full,
         preview: picture.preview,
         orientation: picture.orientation,
+        stood_in: picture.stood_in,
     })
 }
 
@@ -786,6 +804,7 @@ mod tests {
             full: (4000, 3000),
             preview,
             orientation: 1,
+            stood_in: false,
         });
         picture.send.send(Done { asked, image }).unwrap();
         picture.poll();
@@ -798,6 +817,7 @@ mod tests {
             full: (30_000, 30_000),
             preview: Some(4),
             orientation: 1,
+            stood_in: false,
         });
         picture.send.send(Done { asked, image }).unwrap();
         picture.poll();
@@ -1222,6 +1242,38 @@ mod tests {
     }
 
     #[test]
+    fn a_stand_in_that_was_on_its_way_shows_and_loads_again() {
+        let (a, pa) = fake("a");
+        let mut picture = idle();
+        let ask = |picture: &mut Picture| {
+            want(picture, &a, &pa, 100);
+            waiting(picture)
+        };
+        let stand_in = |picture: &mut Picture, asked| {
+            let image = Some(Image {
+                pixels: egui::ColorImage::filled([100, 75], egui::Color32::RED),
+                full: (4000, 3000),
+                preview: None,
+                orientation: 1,
+                stood_in: true,
+            });
+            picture.send.send(Done { asked, image }).unwrap();
+            picture.poll();
+        };
+        assert!(ask(&mut picture));
+        // A file may have been refused just before it could be read.
+        let asked = take(&picture);
+        picture.retry(&a);
+        stand_in(&mut picture, asked);
+        assert_eq!(size(&picture, &a), Some([100, 75]), "it shows meanwhile");
+        assert!(ask(&mut picture));
+        // One with nothing changed since it was asked for stays.
+        let asked = take(&picture);
+        stand_in(&mut picture, asked);
+        assert!(!ask(&mut picture));
+    }
+
+    #[test]
     fn a_raw_that_couldnt_be_read_is_developed_once_it_can() {
         let (a, pa) = fake("a");
         let mut picture = idle();
@@ -1614,6 +1666,7 @@ mod tests {
                 full: (full, 2),
                 preview,
                 orientation: 1,
+                stood_in: false,
             });
             picture.send.send(Done { asked, image }).unwrap();
             picture.poll();
@@ -1802,6 +1855,7 @@ mod tests {
             full: (80, 60),
             preview: None,
             orientation: 1,
+            stood_in: false,
         });
         picture.send.send(Done { asked, image }).unwrap();
         picture.poll();
