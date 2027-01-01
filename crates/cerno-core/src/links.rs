@@ -66,8 +66,6 @@ struct Drive {
     asked: HashSet<Key>,
     /// When it last answered, or was asked with nothing else to answer.
     heard: Instant,
-    /// It said nothing for `PATIENCE` while something waited for it.
-    stuck: bool,
     /// While a look at its links goes on, how long its answers have taken together.
     looking: Option<Duration>,
     /// When to look at its links next.
@@ -266,14 +264,8 @@ impl Links {
             let now = Instant::now();
             let mut until = None;
             for (top, _) in owed.iter().filter(|(_, owed)| !owed.is_empty()) {
-                let Some(drive) = self.drives.get_mut(top).filter(|drive| !drive.stuck) else {
-                    continue;
-                };
-                let end = drive.heard + PATIENCE;
-                drive.stuck = end <= now;
-                if !drive.stuck {
-                    until = until.max(Some(end));
-                }
+                let end = self.drives.get(top).map(|drive| drive.heard + PATIENCE);
+                until = until.max(end.filter(|end| *end > now));
             }
             let Some(until) = until else {
                 return fresh;
@@ -301,12 +293,11 @@ impl Links {
                 threads: 0,
                 asked: HashSet::new(),
                 heard: Instant::now(),
-                stuck: false,
                 looking: None,
                 look_at: Instant::now() + LOOK,
             }
         });
-        if drive.asked.is_empty() && !drive.stuck {
+        if drive.asked.is_empty() {
             drive.heard = Instant::now();
         }
         if !drive.asked.insert(job.key()) {
@@ -341,7 +332,6 @@ impl Links {
                 }
             }
             drive.heard = Instant::now();
-            drive.stuck = false;
         }
         match answer.said {
             Said::File(file) => self.note(answer.link, file),
@@ -393,8 +383,6 @@ fn work(top: &Path, queue: &Mutex<Receiver<Job>>, answer: &Sender<Answer>, wake:
         let Ok(Job { link, photo }) = job else {
             return;
         };
-        #[cfg(test)]
-        test_drives::wait(&link);
         let said = match photo {
             None => Some(Said::File(linked_file(&link))),
             Some(photo) => photo.key().map(|key| {
@@ -417,6 +405,8 @@ fn work(top: &Path, queue: &Mutex<Receiver<Job>>, answer: &Sender<Answer>, wake:
 
 /// The file that the link at `path` leads to. None when there's none.
 pub(crate) fn linked_file(path: &Path) -> io::Result<Option<Metadata>> {
+    #[cfg(test)]
+    test_drives::wait(path);
     match std::fs::metadata(path) {
         Ok(meta) => Ok(Some(meta).filter(Metadata::is_file)),
         Err(e) => match e.kind() {
@@ -475,8 +465,9 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
 
+    use super::test_drives::Drive as Nas;
     use super::*;
-    use crate::scan::list_with;
+    use crate::scan::{list_with, readable};
     use crate::watch::tests::shoot;
 
     fn links() -> (Links, Receiver<()>) {
@@ -509,6 +500,140 @@ mod tests {
         let tmp = shoot(&["shoot/a.jpg", "away/a.xmp"]);
         let (root, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
         (tmp, root, away)
+    }
+
+    /// `apart`, with a link in `shoot` to each of these sidecars in `away`.
+    fn linked(names: &[&str]) -> (tempfile::TempDir, PathBuf, PathBuf, Vec<PathBuf>) {
+        let (tmp, root, away) = apart();
+        let links = names.iter().map(|name| {
+            fs::write(away.join(name), b"").unwrap();
+            symlink(away.join(name), root.join(name)).unwrap();
+            root.join(name)
+        });
+        let links = links.collect();
+        (tmp, root, away, links)
+    }
+
+    fn drive(links: &mut Links) -> &mut super::Drive {
+        links.drives.values_mut().next().unwrap()
+    }
+
+    #[test]
+    fn a_drive_that_has_stopped_is_asked_once_and_keeps_what_it_gave() {
+        let (_tmp, root, away, found) = linked(&["a.xmp"]);
+        let nas = Nas::at(&away);
+        let (mut links, _heard) = links();
+        read(&mut links, &root);
+        nas.stop();
+        for _ in 0..2 {
+            let files = links.follow(&root, &found);
+            assert!(files[0].is_some(), "the file it led to before");
+        }
+        nas.start();
+        let first = links.answers.recv_timeout(Duration::from_secs(20));
+        assert!(first.is_ok());
+        let more = links.answers.recv_timeout(Duration::from_millis(200));
+        assert!(more.is_err(), "it was asked twice");
+    }
+
+    #[test]
+    fn a_drive_that_answers_is_waited_for_and_no_longer_than_that() {
+        let (_tmp, root, away, found) = linked(&["a.xmp"]);
+        let (mut links, _heard) = links();
+        links.most = 2;
+        read(&mut links, &root);
+        read(&mut links, &root);
+        assert_eq!(drive(&mut links).threads, 1, "one link takes one thread");
+        // It has said nothing for a long time, with nothing to answer.
+        drive(&mut links).heard = Instant::now() - Duration::from_secs(60);
+        links.remove(&root);
+        let began = Instant::now();
+        assert!(links.follow(&root, &found)[0].is_some());
+        assert!(began.elapsed() < PATIENCE);
+        for name in ["b.xmp", "c.xmp"] {
+            symlink(away.join("a.xmp"), root.join(name)).unwrap();
+        }
+        read(&mut links, &root);
+        assert_eq!(drive(&mut links).threads, 2);
+    }
+
+    #[test]
+    fn a_look_waits_for_its_time_and_for_every_answer() {
+        let (_tmp, root, away, found) = linked(&["a.xmp", "b.xmp"]);
+        let nas = Nas::at(&away);
+        let (mut links, _heard) = links();
+        read(&mut links, &root);
+        links.look();
+        assert!(drive(&mut links).looking.is_none(), "it isn't time yet");
+        nas.stop();
+        drive(&mut links).look_at = Instant::now();
+        links.look();
+        drive(&mut links).heard = Instant::now() - Duration::from_secs(60);
+        let top = links.drives.keys().next().unwrap().clone();
+        let answer = |link: &PathBuf| Answer {
+            drive: top.clone(),
+            link: link.clone(),
+            said: Said::File(Ok(None)),
+        };
+        links.take_in(answer(&found[0]));
+        assert!(drive(&mut links).looking.is_some(), "one is still to come");
+        assert!(drive(&mut links).heard.elapsed() < PATIENCE);
+        // What has changed is news at once.
+        assert!(links.due().unwrap() <= Instant::now());
+        links.take_changed();
+        links.take_in(answer(&found[1]));
+        links.take_changed();
+        // The long silence counts only as long as the drive was waited for.
+        let next = links.due().unwrap();
+        assert!(next > Instant::now() + LOOK + Duration::from_secs(1));
+        assert!(next < Instant::now() + 4 * PATIENCE + Duration::from_secs(1));
+    }
+
+    #[test]
+    fn answers_that_wait_together_wake_once_and_a_quick_look_is_followed_by_a_pause() {
+        let (_tmp, root, _away, _found) = linked(&["a.xmp", "b.xmp"]);
+        let (mut links, heard) = links();
+        read(&mut links, &root);
+        while heard.recv_timeout(Duration::from_millis(200)).is_ok() {}
+        links.drain();
+        drive(&mut links).look_at = Instant::now();
+        links.look();
+        heard.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(heard.recv_timeout(Duration::from_millis(200)).is_err());
+        links.drain();
+        assert!(drive(&mut links).asked.is_empty());
+        assert!(links.due().unwrap() > Instant::now() + LOOK - Duration::from_secs(1));
+    }
+
+    #[test]
+    fn links_that_are_gone_are_forgotten() {
+        let (_tmp, root, _away, found) = linked(&["a.xmp"]);
+        let (mut links, _heard) = links();
+        read(&mut links, &root);
+        fs::remove_file(&found[0]).unwrap();
+        read(&mut links, &root);
+        assert_eq!(links.due(), None);
+        symlink("gone", &found[0]).unwrap();
+        read(&mut links, &root);
+        assert!(links.due().is_some());
+        links.clear();
+        assert_eq!(links.due(), None);
+    }
+
+    /// Both are used on the thread that follows the tree, which no drive may hold up.
+    #[test]
+    fn neither_a_listing_nor_a_check_that_a_folder_opens_asks_a_drive_again() {
+        let (_tmp, root, away, found) = linked(&["a.xmp"]);
+        let nas = Nas::at(&away);
+        let (mut links, _heard) = links();
+        let listing = list_with(&root, |found| links.follow(&root, found)).unwrap();
+        nas.stop();
+        let (send, done) = mpsc::channel();
+        thread::spawn(move || {
+            let is_open = readable(&root).is_ok();
+            send.send(is_open && listing.stamp(&found[0]).is_some())
+        });
+        assert_eq!(done.recv_timeout(Duration::from_secs(20)), Ok(true));
     }
 
     /// An error is no news, and the file is news once it can be looked at again.
@@ -615,8 +740,11 @@ mod tests {
         let own = root.join("nas/deep");
         fs::remove_file(root.join("shoot/a.jpg")).unwrap();
         symlink("share/a.jpg", own.join("a.jpg")).unwrap();
-        let found = drive_of(&own.join("a.jpg"), &own, &mounts);
-        assert_eq!(found, root.join("nas/deep/share"));
+        symlink(own.join("share/a.jpg"), own.join("b.jpg")).unwrap();
+        for link in ["a.jpg", "b.jpg"] {
+            let found = drive_of(&own.join(link), &own, &mounts);
+            assert_eq!(found, root.join("nas/deep/share"), "{link}");
+        }
     }
 }
 

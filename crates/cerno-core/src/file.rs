@@ -78,6 +78,8 @@ pub(crate) struct Stamp {
 impl Stamp {
     /// The stamp of the file at `path`, or of the one it links to. None when there's no file.
     pub(crate) fn of(path: &Path) -> Option<Stamp> {
+        #[cfg(test)]
+        crate::links::test_drives::wait(path);
         Some(Stamp::of_meta(&fs::metadata(path).ok()?))
     }
 
@@ -1348,6 +1350,9 @@ pub(crate) mod tests {
         assert!(touched(&link).unwrap() > touched(old).unwrap());
         std::os::unix::fs::symlink("gone", tmp.path().join("b.xmp")).unwrap();
         assert!(touched(&tmp.path().join("b.xmp")).is_err());
+        // Only the link itself is looked at here.
+        let long_ago = SystemTime::UNIX_EPOCH;
+        assert!(touched_since(&tmp.path().join("b.xmp"), long_ago));
     }
 
     #[test]

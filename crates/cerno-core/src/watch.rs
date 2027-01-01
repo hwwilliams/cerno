@@ -2067,6 +2067,83 @@ pub(crate) mod tests {
         until(&mut scan, |s| names(s, &root) == ["a Jpg", "b Jpg"]);
     }
 
+    /// The photos whose times were sent since the last call, with whether they came late.
+    fn times_sent(sent: &Receiver<Update>) -> Vec<(bool, PathBuf)> {
+        let times = sent.try_iter().filter_map(|update| match update {
+            Update::Times(times) => Some((false, times)),
+            Update::LateTimes(times) => Some((true, times)),
+            _ => None,
+        });
+        let photos =
+            times.flat_map(|(late, times)| times.into_iter().map(move |(key, _)| (late, key)));
+        let mut photos: Vec<_> = photos.collect();
+        photos.sort();
+        photos
+    }
+
+    #[test]
+    fn the_time_of_a_linked_photo_comes_late_when_its_drive_doesnt_answer() {
+        let tmp = shoot(&["shoot/sub/b.jpg", "away/a.jpg"]);
+        let (root, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
+        link(&root, "a.jpg", &away);
+        let drive = Drive::at(&away);
+        let (a, b) = (root.join("a.jpg"), root.join("sub/b.jpg"));
+        unwatched(&root, |follower, sent| {
+            assert_eq!(times_sent(sent), [(false, a.clone()), (false, b.clone())]);
+            drive.stop();
+            follower.timed.clear();
+            assert!(follower.send_times());
+            assert_eq!(times_sent(sent), [(false, b.clone())]);
+            drive.start();
+            let late = wait_for(|| {
+                assert!(follower.pass());
+                Some(times_sent(sent)).filter(|times| !times.is_empty())
+            });
+            assert_eq!(late, [(true, a.clone())]);
+        });
+    }
+
+    #[test]
+    fn a_held_link_is_stamped_by_its_file_and_a_folder_that_cant_be_listed_has_none() {
+        let tmp = shoot(&["shoot/b.jpg", "away/a.jpg"]);
+        let (root, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
+        link(&root, "a.jpg", &away);
+        let (send, _heard) = mpsc::channel();
+        let mut watching = Watching::with(root.clone(), send, None, None);
+        watching.list_watched(&root).unwrap();
+        let stamps = watching.stamps(&[root.join("b.jpg"), root.join("a.jpg"), root.join("c.jpg")]);
+        let file = |path: PathBuf| Stamp::of(&path);
+        assert!(stamps[1].is_some());
+        assert!(stamps == [file(root.join("b.jpg")), file(away.join("a.jpg")), None]);
+
+        assert!(watching.links.due().is_some());
+        fs::remove_dir_all(&root).unwrap();
+        fs::write(&root, b"").unwrap();
+        assert!(watching.list_watched(&root).is_err());
+        assert_eq!(watching.links.due(), None);
+    }
+
+    /// Word of it that keeps coming doesn't put off the moment it counts as whole.
+    #[test]
+    fn a_file_held_already_keeps_the_time_it_last_changed() {
+        let tmp = shoot(&["a.jpg"]);
+        let root = tmp.path();
+        unwatched(root, |follower, _| {
+            let path = root.join("b.jpg");
+            fs::write(&path, b"new").unwrap();
+            let seen = || Message::Seen {
+                path: path.clone(),
+                whole: false,
+            };
+            follower.hear(seen());
+            assert!(follower.pass());
+            let since = follower.files.held[&path].since;
+            follower.hear(seen());
+            assert!(follower.pass());
+            assert_eq!(follower.files.held[&path].since, since);
+        });
+    }
+
     #[test]
     fn linked_files_on_other_drives_are_still_looked_at() {
         let tmp = shoot(&["shoot/a.jpg", "shoot/b.jpg", "one/a.xmp", "two/b.xmp"]);

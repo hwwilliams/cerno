@@ -181,6 +181,11 @@ mod tests {
     }
 
     #[test]
+    fn the_connected_disks_are_where_they_are_mounted() {
+        assert!(points().contains(&PathBuf::from("/proc")));
+    }
+
+    #[test]
     fn the_top_of_a_disk_is_the_deepest_place_that_holds_the_folder() {
         let top = |folder: &str| top_of(Path::new(folder), ROOT.as_bytes());
         for (folder, disk) in [

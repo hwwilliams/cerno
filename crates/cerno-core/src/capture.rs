@@ -46,6 +46,8 @@ pub fn sort_time(photo: &Photo) -> Timestamp {
 /// What `sort_time` gives, and whether a file of the photo's can't be read for lack of permission, so
 /// that another time may come of it once it can.
 pub(crate) fn read_sort_time(photo: &Photo) -> (Timestamp, bool) {
+    #[cfg(test)]
+    photo.images().for_each(crate::links::test_drives::wait);
     let (taken, refused) = read_capture_time(photo);
     let time = taken.or_else(|| modified(photo));
     (time.unwrap_or(Timestamp::UNIX_EPOCH), refused)
