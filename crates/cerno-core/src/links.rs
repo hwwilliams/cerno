@@ -491,13 +491,37 @@ pub(crate) fn linked_file(path: &Path) -> io::Result<Option<Metadata>> {
     }
 }
 
-/// In a test, waits as long as `path` is a link to a made-up drive that has stopped. Whatever follows a
-/// link calls it, so that a test finds what waits.
+/// In a test, waits as long as `path` is on a made-up drive that has stopped, or links to it. Whatever
+/// reads a file that may be a link calls it, so that a test finds what waits.
 pub(crate) fn wait_for_drive(path: &Path) {
     #[cfg(any(test, feature = "test-drives"))]
     test_drives::wait(path);
     #[cfg(not(any(test, feature = "test-drives")))]
     let _ = path;
+}
+
+/// The top folders of the drives that the photo's links lead to, other than the drive of its own
+/// folder: those of its files and of its sidecar. Such a drive can stop answering, so whatever reads
+/// or writes the photo does it where that holds up nothing else. Nothing on those drives is looked at.
+pub fn linked_drives(photo: &Photo) -> Vec<PathBuf> {
+    let Some(folder) = photo.images().next().and_then(Path::parent) else {
+        return Vec::new();
+    };
+    // The sidecar the scan found may be gone, and another may have come with the extension in another
+    // letter case.
+    let sidecars = crate::sidecar::spellings(folder, photo.base(), "xmp");
+    let files = photo.images().chain(photo.sidecar());
+    let mut links: Vec<PathBuf> = files.map(Path::to_owned).chain(sidecars).collect();
+    links.retain(|file| file.is_symlink());
+    if links.is_empty() {
+        return Vec::new();
+    }
+    let mounts = mounts::points();
+    let real = mounts::real(folder).unwrap_or_else(|| folder.to_path_buf());
+    let own = mounts::deepest(mounts.iter().cloned(), &real).unwrap_or_default();
+    let drives = links.iter().map(|link| drive_of(link, &real, &mounts));
+    let drives: BTreeSet<PathBuf> = drives.filter(|drive| *drive != own).collect();
+    drives.into_iter().collect()
 }
 
 /// The top folder of the drive that the link at `link` leads to, going by the drives' top folders in
@@ -904,6 +928,27 @@ mod tests {
     }
 
     #[test]
+    fn a_photo_says_which_other_drives_its_links_lead_to() {
+        let (tmp, root, away) = apart();
+        let _nas = Nas::at(&away);
+        let photo = photo(&root, "a");
+        assert_eq!(linked_drives(&photo), Vec::<PathBuf>::new());
+        // A sidecar that has come since the scan, in another letter case.
+        symlink(away.join("a.xmp"), root.join("a.XMP")).unwrap();
+        let away = fs::canonicalize(away).unwrap();
+        assert_eq!(linked_drives(&photo), [away.clone()]);
+        // A link that stays on the folder's own drive says nothing.
+        fs::remove_file(root.join("a.XMP")).unwrap();
+        fs::write(tmp.path().join("near.jpg"), b"").unwrap();
+        fs::remove_file(root.join("a.jpg")).unwrap();
+        symlink(tmp.path().join("near.jpg"), root.join("a.jpg")).unwrap();
+        assert_eq!(linked_drives(&photo), Vec::<PathBuf>::new());
+        fs::remove_file(root.join("a.jpg")).unwrap();
+        symlink(away.join("a.xmp"), root.join("a.jpg")).unwrap();
+        assert_eq!(linked_drives(&photo), [away]);
+    }
+
+    #[test]
     fn a_link_leads_to_the_deepest_drive_on_its_way() {
         let tmp = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(tmp.path()).unwrap();
@@ -1021,12 +1066,10 @@ pub mod test_drives {
         drives().iter().map(|drive| drive.folder.clone()).collect()
     }
 
-    /// Waits as long as the link at `path` leads to a drive that has stopped.
+    /// Waits as long as the file at `path`, or the one it links to, is on a drive that has stopped.
     pub(crate) fn wait(path: &Path) {
-        let Ok(to) = fs::read_link(path) else {
-            return;
-        };
-        let to = path.parent().unwrap_or(path).join(to);
+        let to = fs::read_link(path).map(|to| path.parent().unwrap_or(path).join(to));
+        let to = to.unwrap_or_else(|_| path.to_owned());
         let to = mounts::real(&to).unwrap_or(to);
         let mut drives = drives();
         // The drive that holds it, while it's stopped.
