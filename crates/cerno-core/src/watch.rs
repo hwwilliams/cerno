@@ -1275,7 +1275,7 @@ pub(crate) mod tests {
         folder.set_modified(SystemTime::now() - day).unwrap();
     }
 
-    fn watch(root: &Path) -> Scan {
+    pub(crate) fn watch(root: &Path) -> Scan {
         let mut scan = Scan::watch(root.to_path_buf(), || {});
         while scan.wait() {}
         scan

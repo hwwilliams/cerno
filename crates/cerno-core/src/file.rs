@@ -740,8 +740,8 @@ fn not_the_one() -> io::Error {
 }
 
 /// Does what `rename_new` does. Gives how it went, and the file's number at `to` when it may be another
-/// than before. A disk with no way to rename without replacing takes only the file `only`, if that's
-/// given, as far as it can tell before the rename.
+/// than before. A disk that can neither rename without replacing nor give a file a second name takes
+/// only the file `only`, if that's given, as far as it can tell before the rename.
 fn rename(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(Went, Option<Id>)> {
     #[cfg(test)]
     if hooks::NO_SAFE_RENAME.get() {
@@ -1003,8 +1003,8 @@ pub(crate) fn remove_if(
 
 /// Gives each file left in the hidden folders `rooms` its name back, beside its room. A Cerno that
 /// is killed while it deletes a file leaves it in one (#548). A file that can't have its name back,
-/// since something else has it by now, stays where it is and is added to `stays`. No file is ever
-/// deleted here. Gives whether any came back.
+/// often because something else has it by now, stays where it is and is added to `stays`. No file is
+/// ever deleted here. Gives whether any came back.
 pub(crate) fn bring_back(rooms: &[PathBuf], stays: &mut Vec<PathBuf>) -> bool {
     let mut back = false;
     for room in rooms {
@@ -1022,9 +1022,8 @@ pub(crate) fn bring_back(rooms: &[PathBuf], stays: &mut Vec<PathBuf>) -> bool {
                 continue;
             };
             let path = folder_of(room).join(name);
-            match rename_new(&hidden, &path) {
+            match move_new(&hidden, &path) {
                 Ok(_) => {
-                    sync_folder(&path);
                     log::info!("Brought back {}, which was left hidden", path.display());
                     back = true;
                 }
@@ -1844,7 +1843,7 @@ pub(crate) mod tests {
 
     /// The copy goes to a hidden name, and gets its own by another way than a safe rename.
     #[test]
-    fn a_file_goes_to_another_disk_that_can_only_copy() {
+    fn a_file_goes_to_another_disk_with_no_safe_rename() {
         let tmp = tempfile::tempdir().unwrap();
         let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
         fs::write(&from, "a").unwrap();
@@ -2010,7 +2009,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_rename_that_copies_keeps_the_copy_of_a_file_that_went() {
+    fn a_move_to_another_disk_keeps_the_copy_of_a_file_that_went() {
         for no_sync in [false, true] {
             let tmp = tempfile::tempdir().unwrap();
             let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
