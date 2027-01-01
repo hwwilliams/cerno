@@ -573,16 +573,34 @@ mod tests {
         assert_eq!(fs::read_to_string(&heard).unwrap(), "/photos/a shoot");
     }
 
-    /// Makes a `.dmg` at `dmg` that holds what's in `stage`.
+    /// Makes a `.dmg` at `dmg` that holds what's in `stage`. `hdiutil create` fails now and then, so
+    /// it gets several tries (#575).
     #[cfg(target_os = "macos")]
     fn make_dmg(stage: &Path, dmg: &Path) {
-        let status = Command::new("/usr/bin/hdiutil")
-            .args(["create", "-quiet", "-format", "UDZO", "-srcfolder"])
-            .arg(stage)
-            .arg(dmg)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        use std::io::Write;
+        const TRIES: u32 = 5;
+        for attempt in 1..=TRIES {
+            // Over what a failed try left.
+            let output = Command::new("/usr/bin/hdiutil")
+                .args(["create", "-ov", "-format", "UDZO", "-srcfolder"])
+                .arg(stage)
+                .arg(dmg)
+                .output()
+                .unwrap();
+            if output.status.success() {
+                return;
+            }
+            let why = String::from_utf8_lossy(&output.stderr);
+            // Not eprintln!, whose text the test runner drops when the test passes.
+            let status = output.status;
+            let _ = writeln!(
+                io::stderr(),
+                "hdiutil create, try {attempt}: {status}: {}",
+                why.trim_end()
+            );
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        panic!("hdiutil create failed {TRIES} times, for the reasons above");
     }
 
     #[cfg(target_os = "macos")]
