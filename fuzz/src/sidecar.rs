@@ -601,15 +601,28 @@ const DAMAGED: &str = r##"<x:xmpmeta xmlns:x="adobe:ns:meta/">
 </x:xmpmeta>
 "##;
 
+/// A sidecar that Cerno made, with the empty move target that only another app or a hand edit
+/// leaves (#576).
+const EMPTY_TARGET: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+   xmlns:cerno="https://github.com/hwwilliams/cerno/xmp/1.0/"
+   cerno:Created="True"
+   cerno:MoveTarget=""/>
+ </rdf:RDF>
+</x:xmpmeta>
+"#;
+
 /// The seeds, each with the bytes that pick what to write: a delete mark, a move mark with a turn, no
-/// mark, a crop alone, no border, and another border.
-pub(crate) const SEEDS: [(&str, &[u8], &str); 6] = [
+/// mark, a crop alone, no border, another border, and a clear of all four.
+pub(crate) const SEEDS: [(&str, &[u8], &str); 7] = [
     ("bridge.xmp", &[1, 0], BRIDGE),
     ("digikam.xmp", &[0x29, 0], DIGIKAM),
     ("cernos.xmp", &[0, 0], CERNOS),
     ("lightroom.xmp", &[108, 0], LIGHTROOM),
     ("bordered.xmp", &[1, 0], BORDERED),
     ("damaged-border.xmp", &[0, 0x15], DAMAGED),
+    ("empty-target.xmp", &[0, 0], EMPTY_TARGET),
 ];
 
 #[cfg(test)]
