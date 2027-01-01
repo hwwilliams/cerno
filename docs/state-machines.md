@@ -196,6 +196,7 @@ A photo with a link to another drive has a worker of that drive instead, because
 - A failed thumbnail is tried again only after the photo or its permissions change, its place goes to another thumbnail, or everything starts over.
 - A change to the permissions of a folder above the photo counts too, because they can keep the photo from being read.
 - A thumbnail that's ready stays when only the permissions change. A backup can change them for a whole folder, and what the file holds is still the same.
+- A photo with a link to another drive than its folder's is made by workers of that drive, because that drive can stop answering. The other workers take the other photos, and they find out where a photo's links lead when they first come to it. So a drive that doesn't answer holds up only the photos that link to it (`a_linked_drive_that_doesnt_answer_holds_up_no_other_thumbnail`). Closing doesn't wait for its workers (`dropping_waits_for_no_worker_of_a_linked_drive_that_doesnt_answer`).
 
 ### Shot details
 
@@ -214,6 +215,7 @@ A photo with a link to another drive has a worker of that drive instead, because
 | Any | The folder is opened again, or the cache is emptied | Waiting |
 
 - Outdated details still show. The bursts are worked out again once no photo is waiting, being read or outdated.
+- A photo with a link to another drive is read on a thread of that drive. The batch waits for it five seconds at most, and not at all once that thread has been on one photo that long. The read then fails, so it is made again when the photo comes near (`a_linked_drive_that_doesnt_answer_holds_up_no_other_details_nor_closing`).
 
 ### Picture
 
@@ -238,6 +240,7 @@ A photo with a link to another drive has a worker of that drive instead, because
 | Any | The photo is no longer the current one, on the other side or near | None |
 
 - Cerno never asks for a picture that it would then drop for the one it has, because it would load without end.
+- A linked drive gets workers of its own here too, as it does for [thumbnails](#thumbnail). So a drive that doesn't answer holds up no other picture and no other raw (`a_linked_drive_that_doesnt_answer_holds_up_no_other_picture`, `a_raw_on_a_linked_drive_that_doesnt_answer_holds_up_no_other_raw`).
 - A raw developed with the old sharpening setting is dropped.
 - One file of a RAF and JPEG pair stands in for the other when Cerno may not read that other one (`a_pair_shows_in_full_once_its_other_file_can_be_read`).
 
@@ -425,6 +428,7 @@ Each dialog keeps its own state. An open dialog takes the keys and the clicks, s
 | Stopping | The photo it's at is done | Closed, with a message |
 
 - The plan doesn't change once Apply is pressed.
+- Stopping doesn't wait for a write that hasn't ended, as on a drive that doesn't answer. Nothing has moved by then (`closing_doesnt_wait_for_a_write_that_never_ends_and_moves_nothing`).
 - The dialog can't be closed while it runs.
 - One photo that fails, or panics, doesn't stop the others.
 - Each photo's mark is read once more just before its files move. A photo with another mark by then stays.
@@ -464,6 +468,7 @@ The [kill tests](test-plan.md#kill-tests) stop Cerno partway through these steps
 | Running or stopping | The last photo, or the one it's at, is done | Idle, with a message |
 
 - Only one export runs at a time.
+- Stopping doesn't wait for a write that hasn't ended, as on a drive that doesn't answer. Nothing has been exported by then (`closing_doesnt_wait_for_a_write_that_never_ends_and_exports_nothing`).
 - An export never replaces a photo that was in the open folder when Export was pressed, and never a file it saved itself (D-45).
 - Replace only takes the place of files that were there when Export was pressed and haven't changed since. So a photo that arrives later is safe, under a new name or an old one (`a_photo_that_arrives_during_an_export_is_never_replaced`).
 - In a folder that the view shows, Replace leaves a file that the scan doesn't have yet (`a_photo_that_isnt_in_the_view_yet_is_never_replaced`).

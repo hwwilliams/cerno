@@ -12,6 +12,7 @@ use std::thread;
 use cerno_core::{Mark, Photo, Trash, move_photo, target_folder, trash_photo};
 use eframe::egui;
 
+use crate::marks::wait_unless_stopped;
 use crate::plan::{Action, Place, Plan};
 use crate::task::Task;
 
@@ -84,8 +85,7 @@ impl Run {
         let task = {
             let (progress, ctx) = (progress.clone(), ctx.clone());
             Task::start(&ctx.clone(), "apply", move || {
-                // An error means that they're done too.
-                let _ = written.recv();
+                wait_unless_stopped(&written, &progress.stop);
                 carry_out(
                     jobs,
                     &progress,
@@ -361,6 +361,33 @@ mod tests {
             }
         }
         files
+    }
+
+    /// A write can wait for a linked drive that never answers.
+    #[test]
+    fn closing_doesnt_wait_for_a_write_that_never_ends_and_moves_nothing() {
+        let (tmp, marks, plan) = planned(&[Some(Mark::Delete)]);
+        marks
+            .when_written()
+            .recv_timeout(crate::waits::PATIENCE)
+            .unwrap();
+        let before = files(tmp.path());
+        let (_tell, written) = mpsc::channel();
+        let run = Run::start(
+            &egui::Context::default(),
+            &plan,
+            places(tmp.path()),
+            written,
+        );
+        let (send, closed) = mpsc::channel();
+        thread::spawn(move || {
+            drop(run);
+            send.send(())
+        });
+        closed
+            .recv_timeout(crate::waits::PATIENCE)
+            .expect("it waits for the write");
+        assert_eq!(files(tmp.path()), before);
     }
 
     #[test]

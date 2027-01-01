@@ -1,8 +1,8 @@
 //! Does what touches a linked drive on a thread of that drive, and waits for it only so long. A drive
 //! can stop answering, as a network drive does, and then only what's asked of it waits (#587).
 
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -58,5 +58,46 @@ impl Drive {
             log::warn!("No thread for a linked drive: {error}");
         }
         Drive { jobs, since }
+    }
+}
+
+/// Which workers of a pool take each photo's job, for a pool that gives the photos with links to other
+/// drives to workers of those drives. The first workers take the others, and look where the links of a
+/// photo lead when they first come to it.
+#[derive(Default)]
+pub struct Routes {
+    /// The drives that each photo's links lead to, by its key. None for most.
+    of: HashMap<PathBuf, Vec<PathBuf>>,
+    /// The sets of drives that have workers of their own.
+    lanes: HashSet<Vec<PathBuf>>,
+}
+
+impl Routes {
+    /// Whether a worker of `drives` may take the photo's job. Those of no drive are the first ones.
+    pub fn takes(&self, drives: &[PathBuf], key: &Path) -> bool {
+        (self.of.get(key)).map_or(drives.is_empty(), |of| of == drives)
+    }
+
+    /// Whether it's known where the photo's links lead.
+    pub fn knows(&self, key: &Path) -> bool {
+        self.of.contains_key(key)
+    }
+
+    /// Keeps where the photo's links lead. True when those drives have no workers yet, and the caller
+    /// then starts them.
+    pub fn learn(&mut self, key: PathBuf, drives: Vec<PathBuf>) -> bool {
+        let new = !drives.is_empty() && self.lanes.insert(drives.clone());
+        self.of.insert(key, drives);
+        new
+    }
+
+    /// Has the photo's links looked at again, as they may lead elsewhere now.
+    pub fn forget(&mut self, key: &Path) {
+        self.of.remove(key);
+    }
+
+    /// Has every photo's links looked at again. The workers stay.
+    pub fn clear(&mut self) {
+        self.of.clear();
     }
 }

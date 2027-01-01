@@ -10,7 +10,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 
 ### Fixed
 
-- When a photo's sidecar is a link to a drive that has stopped answering, you can still mark your other photos, and a mark key on that photo no longer freezes the window. A message names the photo while its mark waits for the drive.
+- When a photo's sidecar is a link to a drive that has stopped answering, you can still mark your other photos, and a mark key on that photo no longer freezes the window. A message names the photo while its mark waits for the drive. The thumbnails, pictures and shot details of your other photos load too, and closing Cerno doesn't wait for the drive.
 - Replace no longer overwrites a file that another app saves just after you press Export.
 - Replace no longer overwrites a file that another app saves while Cerno writes the export.
 - Cerno no longer overwrites a sidecar that another app saves while Cerno writes it.

@@ -16,6 +16,7 @@ use std::fmt;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -130,6 +131,9 @@ const BATCH: Duration = Duration::from_millis(50);
 
 /// How long a linked drive may take over one write before Cerno no longer waits for it.
 const SILENT: Duration = Duration::from_secs(5);
+
+/// How often a wait for the writes looks whether it's to stop.
+const STOP_LOOK: Duration = Duration::from_millis(50);
 
 /// How long the window's thread waits for a sidecar on a linked drive.
 const READ_FOR: Duration = Duration::from_millis(100);
@@ -1366,6 +1370,13 @@ impl Marks {
         queue.soon.clear();
         queue.generation = self.generation;
     }
+}
+
+/// Waits for what `Marks::when_written` gave, until `stop` is set. A linked drive that doesn't answer
+/// can keep a write waiting for good, and closing the window sets `stop`.
+pub fn wait_unless_stopped(written: &mpsc::Receiver<()>, stop: &AtomicBool) {
+    let waits = || written.recv_timeout(STOP_LOOK) == Err(mpsc::RecvTimeoutError::Timeout);
+    while !stop.load(Ordering::Relaxed) && waits() {}
 }
 
 /// Keeps the changes true to the sidecars once `write` is done. Gives the error when it failed.

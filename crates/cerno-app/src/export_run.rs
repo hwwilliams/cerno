@@ -19,6 +19,7 @@ use cerno_core::names::{Named, Names, file_name};
 use cerno_core::{ExportFolder, MetadataChoices, Photo, Scanned, drive_time};
 use eframe::egui;
 
+use crate::marks::wait_unless_stopped;
 use crate::run::{cant, count};
 use crate::task::Task;
 
@@ -396,8 +397,7 @@ fn carry_out(
     if order.if_exists == IfExists::Replace {
         folders.find_old(&jobs, order.pressed, progress);
     }
-    // An error means that the window has closed, once they're written.
-    let _ = order.written.recv();
+    wait_unless_stopped(&order.written, &progress.stop);
     let total = jobs.len();
     let photos = count(total, "photo");
     log::info!("Exporting {photos} to {}", outcome.folder_text);
@@ -671,6 +671,25 @@ mod tests {
         assert!(!shoot.join("export").exists());
         tell.send(()).unwrap();
         assert_eq!(run.wait().unwrap().unwrap().exported, 1);
+    }
+
+    /// A write can wait for a linked drive that never answers.
+    #[test]
+    fn closing_doesnt_wait_for_a_write_that_never_ends_and_exports_nothing() {
+        let (_tmp, shoot, photos, mut scan) = shoot(&["a"]);
+        let mut order = order(&mut scan, &shoot, &photos, "./export", "{name}");
+        let (_tell, written) = mpsc::channel();
+        order.written = written;
+        let run = ExportRun::start(&egui::Context::default(), order);
+        let (send, closed) = mpsc::channel();
+        thread::spawn(move || {
+            drop(run);
+            send.send(())
+        });
+        closed
+            .recv_timeout(crate::waits::PATIENCE)
+            .expect("it waits for the write");
+        assert!(!shoot.join("export").join("a.jpg").exists());
     }
 
     fn run(order: Order) -> Outcome {

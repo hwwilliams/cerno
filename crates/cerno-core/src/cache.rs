@@ -824,6 +824,7 @@ impl Stamp {
     }
 
     fn of_file(path: &Path) -> io::Result<Stamp> {
+        crate::links::wait_for_drive(path);
         let meta = fs::metadata(path)?;
         Ok(Stamp {
             path: key(path)?,

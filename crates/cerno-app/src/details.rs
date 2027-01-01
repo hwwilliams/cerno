@@ -7,12 +7,13 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use cerno_core::{Cache, Photo, ShotDetails, shot_details};
+use cerno_core::{Cache, Photo, ShotDetails, linked_drives, shot_details};
 use eframe::egui;
 
+use crate::away::Away;
 use crate::generations::Generations;
 use crate::task::Task;
 
@@ -22,6 +23,9 @@ const BATCH: Duration = Duration::from_millis(20);
 /// The most photos in a batch, so that few are copied for one that ends before their turn. The cache
 /// gives more than this in that time.
 const MOST_IN_BATCH: usize = 500;
+
+/// How long the others wait for the details of a photo with a link to another drive.
+const LINKED_FOR: Duration = Duration::from_secs(5);
 
 /// The shot details of the photos read since the top folder was opened.
 pub struct Details {
@@ -42,6 +46,10 @@ pub struct Details {
     /// Leaves out the details asked for before the window started over or their photo changed.
     generations: Generations,
     version: u64,
+    /// Reads the photos with links to other drives.
+    away: Arc<Mutex<Away>>,
+    /// How long such a read is waited for, `LINKED_FOR` but in tests.
+    patience: Duration,
 }
 
 /// What reading a photo gave.
@@ -66,6 +74,8 @@ impl Details {
             retry: HashSet::new(),
             generations: Generations::default(),
             version: 0,
+            away: Arc::default(),
+            patience: LINKED_FOR,
         }
     }
 
@@ -138,11 +148,22 @@ impl Details {
         };
         let batch: Vec<_> = batch.into_iter().map(with_generation).collect();
         let cache = self.cache.clone();
-        self.loading = Some(Task::start(&self.ctx, "shot details", move || {
+        let (away, patience) = (self.away.clone(), self.patience);
+        // Closing doesn't wait for it, since a read has nothing to lose and its drive may not answer.
+        self.loading = Some(Task::start_detached(&self.ctx, "shot details", move || {
             let start = Instant::now();
             let mut done = Vec::new();
             for (key, photo, generation, changed) in batch {
-                let details = read(cache.as_deref(), &photo, changed);
+                let drives = linked_drives(&photo);
+                let details = if drives.is_empty() {
+                    read(cache.as_deref(), &photo, changed)
+                } else {
+                    // One that takes too long is read again when its photo comes near.
+                    let cache = cache.clone();
+                    let job = move || read(cache.as_deref(), &photo, changed);
+                    let mut away = away.lock().unwrap_or_else(PoisonError::into_inner);
+                    away.ask(drives, patience, job).flatten()
+                };
                 let loaded = Loaded {
                     details,
                     generation,
@@ -268,6 +289,43 @@ mod tests {
             }
             details.loading.is_none()
         });
+    }
+
+    #[test]
+    fn a_linked_drive_that_doesnt_answer_holds_up_no_other_details_nor_closing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let away = tmp.path().join("away");
+        std::fs::create_dir(&away).unwrap();
+        let linked = plain(tmp.path(), "linked");
+        let (link, target) = (key(&linked).to_path_buf(), away.join("linked.jpg"));
+        std::fs::rename(&link, &target).unwrap();
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        let linked = cerno_core::pair([link]).remove(0);
+        let local = plain(tmp.path(), "local");
+        let nas = cerno_core::test_drives::Drive::at(&away);
+        nas.stop();
+        let mut details = Details::new(&egui::Context::default(), None);
+        details.patience = Duration::from_millis(200);
+        let near = [&linked, &local].map(|p| (key(p), p));
+        crate::waits::until_true("the details of the local photo", || {
+            details.poll();
+            details.want(near);
+            details.get(key(&local)).is_some()
+        });
+        assert_eq!(details.get(key(&linked)), None);
+        // A read that the drive still keeps is not waited for at all.
+        details.patience = Duration::from_secs(3600);
+        details.renew(key(&linked));
+        details.want(near);
+        let (send, closed) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(details);
+            send.send(())
+        });
+        closed
+            .recv_timeout(crate::waits::PATIENCE)
+            .expect("it waits for the drive");
+        nas.start();
     }
 
     #[test]
