@@ -500,6 +500,15 @@ mod tests {
     }
 
     #[test]
+    fn times_that_come_after_the_scan_is_done_sort_the_photos_again() {
+        let mut scanned = Scanned::default();
+        assert!(scanned.apply(Update::Done));
+        let photo = PathBuf::from("a.jpg");
+        assert!(scanned.apply(Update::LateTimes(vec![(photo.clone(), at(1))])));
+        assert_eq!(scanned.times.get(&photo), Some(&at(1)));
+    }
+
+    #[test]
     fn the_scan_sends_folders_then_times_then_done() {
         let tmp = shoot(&[
             ("c.jpg", 2),
