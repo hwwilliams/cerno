@@ -201,6 +201,11 @@ pub(crate) fn jpeg_header(path: &Path) -> io::Result<JpegHeader> {
     Ok(headers.header())
 }
 
+/// What the header of `jpeg`, held in memory, says of its picture.
+pub(crate) fn header_of(mut jpeg: &[u8]) -> io::Result<JpegHeader> {
+    Ok(Headers::read(&mut jpeg, false)?.header())
+}
+
 /// What the header of the JPEG built into the RAF at `path` says of its picture. Only the header is
 /// read.
 pub(crate) fn raf_preview_header(path: &Path) -> io::Result<JpegHeader> {
@@ -688,6 +693,41 @@ pub(crate) mod tests {
         let mut tiff = Cursor::new(Vec::new());
         w.write(&mut tiff, false).unwrap();
         tiff.into_inner()
+    }
+
+    /// `jpeg` with an EXIF block holding these fields and, as `thumbnail`, a small JPEG with the
+    /// orientation that its directory gives.
+    pub(crate) fn jpeg_with_thumbnail(
+        jpeg: &[u8],
+        fields: &[(Tag, Value)],
+        thumbnail: Option<(u16, &[u8])>,
+    ) -> Vec<u8> {
+        let field = |tag, ifd_num, value| Field {
+            tag,
+            ifd_num,
+            value,
+        };
+        let mut all: Vec<Field> = (fields.iter())
+            .map(|(tag, value)| field(*tag, In::PRIMARY, value.clone()))
+            .collect();
+        if let Some((orientation, _)) = thumbnail {
+            let value = Value::Short(vec![orientation]);
+            all.push(field(Tag::Orientation, In::THUMBNAIL, value));
+        }
+        let mut w = Writer::new();
+        for field in &all {
+            w.push_field(field);
+        }
+        if let Some((_, small)) = thumbnail {
+            w.set_jpeg(small, In::THUMBNAIL);
+        }
+        let mut tiff = Cursor::new(Vec::new());
+        w.write(&mut tiff, false).unwrap();
+        let mut out = jpeg[..2].to_vec();
+        let body = [b"Exif\0\0".as_slice(), &tiff.into_inner()].concat();
+        segment(&mut out, 0xE1, &body);
+        out.extend(&jpeg[2..]);
+        out
     }
 
     fn utf16(s: &str) -> Vec<u8> {
