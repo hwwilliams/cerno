@@ -884,7 +884,13 @@ fn claim_then_rename(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(We
     fs::symlink_metadata(from)?;
     let claim = create_new(to, true)?;
     let own = Id::of_meta(&claim.metadata()?);
-    let undo = |e: io::Error| with_left(e, to, remove_only(to, own));
+    // Whether `path` is still that file, with nothing written into it.
+    let still_empty = |path: &Path| {
+        let there = fs::symlink_metadata(path)?;
+        Ok(Id::of_meta(&there) == own && there.len() == 0)
+    };
+    // What another app wrote into it stays.
+    let undo = |e: io::Error| with_left(e, to, or_changed(remove_if(to, still_empty)));
     #[cfg(test)]
     hooks::run(&hooks::AFTER_CLAIM, to);
     let open = hold_open(from);
@@ -892,13 +898,14 @@ fn claim_then_rename(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(We
     if only.is_some_and(|only| only != file) {
         return Err(undo(not_the_one()));
     }
-    // Another app may have saved a file of its own over the empty one. That stays.
-    let there = fs::symlink_metadata(to);
-    if !there.is_ok_and(|there| Id::of_meta(&there) == own && there.len() == 0) {
-        return Err(new_name_taken());
-    }
     // A network disk may refuse to rename over a file that is open.
     drop(claim);
+    // Another app may have saved a file of its own over the empty one, or written into it. That
+    // stays. One that does so between this look and the rename is replaced, as such a disk has no
+    // rename that refuses (D-210).
+    if !still_empty(to).unwrap_or(false) {
+        return Err(new_name_taken());
+    }
     fs::rename(from, to).map_err(undo)?;
     // A disk may give a renamed file another number. The open file still tells which it is.
     let now = open.and_then(|open| open.metadata().ok());
@@ -979,6 +986,7 @@ pub(crate) fn remove_if(
         // A share that dropped for a moment can say this of a rename it has done.
         Err(e) if e.kind() == io::ErrorKind::NotFound && exists(&hidden).unwrap_or(false) => {}
         Err(e) => {
+            drop(lock);
             let _ = fs::remove_dir(&room);
             return Err(e);
         }
@@ -1013,16 +1021,24 @@ pub(crate) fn remove_if(
 pub(crate) fn bring_back(rooms: &[PathBuf], stays: &mut Vec<PathBuf>) -> bool {
     let mut back = false;
     for room in rooms {
-        // An empty one may be about to get a file.
-        if files_in(room).is_empty() {
-            continue;
+        match files_in(room) {
+            // An empty one may be about to get a file.
+            Ok(files) if files.is_empty() => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            // What's in it can't be told, so the folder is.
+            Err(e) => {
+                log::warn!("Can't look into {}: {e}", room.display());
+                stays.push(room.clone());
+                continue;
+            }
+            Ok(_) => {}
         }
-        let _lock = match File::open(room).map(Locked::new) {
+        let lock = match File::open(room).map(Locked::new) {
             // A Cerno is still at work on it.
             Ok(Err(TryLockError::WouldBlock)) => continue,
             lock => lock,
         };
-        for hidden in files_in(room) {
+        for hidden in files_in(room).unwrap_or_default() {
             let Some(name) = hidden.file_name() else {
                 continue;
             };
@@ -1041,16 +1057,17 @@ pub(crate) fn bring_back(rooms: &[PathBuf], stays: &mut Vec<PathBuf>) -> bool {
                 }
             }
         }
+        drop(lock);
         let _ = fs::remove_dir(room);
     }
     back
 }
 
-/// The files and links in the folder `room`. None when it can't be read.
-fn files_in(room: &Path) -> Vec<PathBuf> {
-    let entries = fs::read_dir(room).into_iter().flatten().flatten();
+/// The files and links in the folder `room`.
+fn files_in(room: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = fs::read_dir(room)?.flatten();
     let files = entries.filter(|entry| entry.file_type().is_ok_and(|kind| !kind.is_dir()));
-    files.map(|entry| entry.path()).collect()
+    Ok(files.map(|entry| entry.path()).collect())
 }
 
 /// Makes a new hidden folder in `folder`, which only the user can look into.
@@ -1969,6 +1986,35 @@ pub(crate) mod tests {
         let error = claim_then_rename(&from, &to).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn what_another_app_writes_into_the_empty_file_is_never_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
+        fs::write(&from, "mine").unwrap();
+        let gone = from.clone();
+        hooks::on_claim(move |new| {
+            fs::write(new, "theirs").unwrap();
+            fs::remove_file(&gone).unwrap();
+        });
+        claim_then_rename(&from, &to).unwrap_err();
+        assert_eq!(fs::read_to_string(&to).unwrap(), "theirs");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_hidden_folder_that_cant_be_read_is_told() {
+        let tmp = tempfile::tempdir().unwrap();
+        let room = hidden_folder(tmp.path()).unwrap();
+        fs::write(room.join("a"), "mine").unwrap();
+        let mode = |mode| fs::set_permissions(&room, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o000);
+        let mut stays = Vec::new();
+        let back = bring_back(std::slice::from_ref(&room), &mut stays);
+        mode(0o700);
+        assert!(!back);
+        assert_eq!(stays, std::slice::from_ref(&room));
     }
 
     #[test]

@@ -391,7 +391,7 @@ A photo with a border has a small square badge under its thumbnail.
 
 When the last Cerno closed on an error, or didn't close properly, a warning shows near the bottom of the window at the next start (D-159). It has the warning triangle, and it stays until its Close button closes it. When the last Cerno saved a crash report, the warning's Show in folder button selects the report in the file manager (D-102). The report is a text file that the user can read before sending it to anyone (D-154, D-155).
 
-Cerno checks a file in a hidden folder beside it before deleting it, so a kill at that moment leaves the file there. When Cerno next opens that folder, it gives the file its name back (D-211). When it can't, for example because another file has taken the name, a warning says where the hidden file is, and the log names each such file.
+Cerno checks a file in a hidden folder beside it before deleting it, so a kill at that moment leaves the file there. The next time you open that folder, or one that holds it, Cerno gives the file its name back (D-211). When it can't, for example because another file has taken the name, a warning says where the hidden file is, and the log names each such file.
 
 ### After an update
 
