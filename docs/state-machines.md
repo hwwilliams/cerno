@@ -109,6 +109,7 @@ Update this page in the same pull request as a change to one of these states or 
 | Writing | An older write ends | Writing |
 | Writing | A read arrives | Writing, and the value being written stays |
 | Known | The sidecar changes | Known, and read again |
+| Known, as unreadable | The permissions of the photo's files change | Known, and read again |
 | Any | The photo's files change out of view, or the photo goes | Unasked |
 | Any | The folder is opened again | Unasked, but a value being written stays until its write ends |
 
@@ -119,6 +120,7 @@ Update this page in the same pull request as a change to one of these states or 
 - After a write fails, the photo shows what its sidecar holds, and a message says why.
 - A photo that gets or loses its JPEG gets another key. A write made under its old key shows once the sidecar's change is seen.
 - A turn is the exception to showing at once. The photo turns when the sidecar is written.
+- A change to the permissions of the sidecar, of the photo's other files or of a folder above them reads an unreadable sidecar again. It leaves one that was read as it is (`a_sidecar_that_couldnt_be_read_is_read_once_it_can`).
 
 ### Undo
 
@@ -617,6 +619,5 @@ These are transitions that Cerno gets wrong or lacks today:
 - After an undo on photos that weren't read yet, a mark key goes by marks that aren't known (#474).
 - A photo that is a link isn't loaded again when the file it leads to changes (#510).
 - A link to a drive that doesn't answer can hold up the news of every other photo (#511).
-- A sidecar that couldn't be read isn't read again when its permissions are put right (#513).
 - When only one file of a RAF and JPEG pair can be read, the photo isn't loaded again once the other one can be (#514).
 - A photo that couldn't be read is sorted by its file's modified time, and keeps that place once it can be read (#515).
