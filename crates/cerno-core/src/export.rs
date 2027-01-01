@@ -1645,6 +1645,26 @@ mod tests {
     }
 
     #[test]
+    fn a_name_with_no_file_any_more_gets_the_export() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("taken.jpg");
+        // Gone from the start, and gone just before it's moved aside.
+        for there in [false, true] {
+            if there {
+                fs::write(&to, "old").unwrap();
+                hooks::on_replace(|to| fs::remove_file(to).unwrap());
+            }
+            export_to(&p, &sized(None, false), &to, IfTaken::Replace).unwrap();
+            hooks::BEFORE_REPLACE.take();
+            assert_eq!(decoded_size(&fs::read(&to).unwrap()), (60, 40), "{there}");
+            assert_eq!(names(out.path()), ["taken.jpg"], "{there}");
+            fs::remove_file(&to).unwrap();
+        }
+    }
+
+    #[test]
     fn a_folder_under_the_exports_name_stays() {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
