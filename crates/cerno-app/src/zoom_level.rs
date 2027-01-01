@@ -21,11 +21,13 @@ pub fn show(ui: &egui::Ui, space: egui::Rect, scale: f32) -> egui::Rect {
     boxed(ui, space, "zoom level", text, &label)
 }
 
-/// Draws that the picture is too big to show sharp at its zoom, in the top right corner of `space`.
-/// In full view that's the space under the zoom level, and side by side it's a side's picture.
+/// What's said of a picture that can't show sharp at its zoom.
+pub const TOO_BIG: &str = "Too big to show sharp";
+
+/// Draws `TOO_BIG` in the top right corner of `space`, which in full view is the space under the zoom
+/// level. Side by side and crop mode say it beside the photo (D-113).
 pub fn note_too_big(ui: &egui::Ui, space: egui::Rect) {
-    let text = "Too big to show sharp";
-    boxed(ui, space, "too big", text.to_owned(), text);
+    boxed(ui, space, "too big", TOO_BIG.to_owned(), TOO_BIG);
 }
 
 /// Draws `text` on a shade in the top right corner of `space`, and gives the shade's box. A screen

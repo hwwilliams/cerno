@@ -68,6 +68,7 @@ impl App {
         let shape = self.picture.shape(&key).filter(|_| is_ready);
         let darkness = self.settings.in_use.crop_darkness;
         let zoom = self.zoom.scale().filter(|_| is_ready);
+        let too_big = zoom.is_some_and(|scale| self.picture.too_big(&key, scale));
         let Some(mode) = &mut self.crop_mode else {
             return;
         };
@@ -81,8 +82,9 @@ impl App {
             .rect_filled(around_bar, 0.0, ui.visuals().panel_fill);
         let area = egui::ScrollArea::vertical().id_salt("crop bar");
         let bar = egui::UiBuilder::new().max_rect(bar);
-        let pressed =
-            ui.scope_builder(bar, |ui| area.show(ui, |ui| mode.bar(ui, crop, zoom)).inner);
+        let pressed = ui.scope_builder(bar, |ui| {
+            area.show(ui, |ui| mode.bar(ui, crop, zoom, too_big)).inner
+        });
         if let Some(pressed) = pressed.inner {
             self.act(Act::CropBar(pressed), &ui.ctx().clone());
             ui.ctx()

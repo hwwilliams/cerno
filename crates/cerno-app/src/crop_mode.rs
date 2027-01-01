@@ -320,12 +320,14 @@ impl CropMode {
     }
 
     /// Draws the crop bar in `ui`: how to go on and the zoom, then the ratios and the buttons. Remove crop
-    /// is there when the photo has a `saved` crop to remove. Gives the button pressed.
+    /// is there when the photo has a `saved` crop to remove. A photo `too_big` to show sharp at its zoom
+    /// says so in place of how to go on, so the bar is as high either way. Gives the button pressed.
     pub fn bar(
         &self,
         ui: &mut egui::Ui,
         saved: Option<SavedCrop>,
         zoom: Option<f32>,
+        too_big: bool,
     ) -> Option<BarButton> {
         let mut pressed = None;
         let lines = Lines::new(ui, ui.available_width());
@@ -341,7 +343,11 @@ impl CropMode {
                     look::name_for_readers(&label, format!("Zoomed to {text}"));
                 }
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.add(egui::Label::new(self.hint(saved)).wrap());
+                    let hint = match too_big {
+                        true => zoom_level::TOO_BIG,
+                        false => self.hint(saved),
+                    };
+                    ui.add(egui::Label::new(hint).wrap());
                 });
             });
         });
@@ -631,7 +637,12 @@ mod tests {
         // Beside a folder tree at its widest, the smallest window leaves about 220 points.
         for width in [220.0, 300.0, 420.0, 520.0, 1200.0] {
             let damaged = Some(SavedCrop::Damaged);
-            for (steps, saved) in [(0, damaged), (1, damaged), (1, None)] {
+            for (steps, saved, too_big) in [
+                (0, damaged, false),
+                (1, damaged, false),
+                (1, None, false),
+                (1, None, true),
+            ] {
                 let mode = mode(steps, None);
                 let (mut parts, mut looks) = (None, false);
                 let mut harness = crate::one_device::builder()
@@ -645,7 +656,7 @@ mod tests {
                         let (picture, _, bar) = split(ui, ui.ctx().content_rect());
                         let zoom = Some(8.0);
                         let at = egui::UiBuilder::new().max_rect(bar);
-                        ui.scope_builder(at, |ui| mode.bar(ui, saved, zoom));
+                        ui.scope_builder(at, |ui| mode.bar(ui, saved, zoom, too_big));
                         parts = Some((picture, bar));
                     });
                 harness.run();

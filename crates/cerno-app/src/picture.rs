@@ -576,9 +576,6 @@ impl Picture {
         let Some(loaded) = self.loaded.get(key) else {
             return false;
         };
-        if loaded.texture.is_none() {
-            return false;
-        }
         let zoomed = Size {
             within: [u32::MAX; 2],
             scale,

@@ -612,11 +612,30 @@ fn a_photo_too_big_to_show_sharp_says_so() {
     let level = harness.get_by_label("Zoomed to 100%").rect();
     let note = harness.get_by_label("Too big to show sharp").rect();
     assert!(note.top() > level.bottom(), "the note is under the level");
-    // Side by side, each side says it of its own picture.
+    // Side by side, each side's caption says it, so nothing covers the photos (D-113).
     harness.key_press(egui::Key::S);
-    step_until(&mut harness, "the note on each side", |h| {
-        shows(h, "Too big to show sharp") == 2
+    let captions = |h: &Harness<'_, App>| {
+        h.query_all_by_label_contains(", too big to show sharp")
+            .count()
+    };
+    step_until(&mut harness, "the note in each caption", |h| {
+        captions(h) == 2
     });
+    assert_eq!(shows(&harness, "Too big to show sharp"), 0, "over a photo");
+    // Crop mode says it in its bar, under the photo.
+    harness.key_press(egui::Key::S);
+    harness.step();
+    harness.key_press(egui::Key::C);
+    step_until(&mut harness, "crop mode", |h| {
+        h.state().crop_mode.is_some() && shows(h, "Picture of 0") == 1
+    });
+    harness.state_mut().zoom.centre_on(egui::pos2(0.5, 0.5));
+    step_until(&mut harness, "the note in the bar", |h| {
+        shows(h, "Too big to show sharp") == 1
+    });
+    let picture = harness.get_by_label("Picture of 0").rect();
+    let note = harness.get_by_label("Too big to show sharp").rect();
+    assert!(note.top() >= picture.bottom(), "the note is over the photo");
     harness.state_mut().zoom.fit();
     harness.step();
     assert_eq!(shows(&harness, "Too big to show sharp"), 0);
