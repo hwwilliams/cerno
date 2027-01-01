@@ -7,7 +7,6 @@
 //! the app finishes launching. AppKit installs its own handlers before then, and Apple's guide gives
 //! that moment for replacing one.
 //!
-//!
 //! It also makes Cerno the default app when the user asks for that in Settings (D-176).
 //!
 //! The crate is empty on other systems.

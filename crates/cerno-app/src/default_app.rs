@@ -95,7 +95,9 @@ fn make_default(install: Install) -> Result<(), String> {
         let home = crate::list::home().map(Path::to_path_buf);
         user_folder(std::env::var_os(name), home, usual).ok_or("there is no home folder")
     };
-    if install == Install::AppImage {
+    if install == Install::Package {
+        remove_entry(&folder("XDG_DATA_HOME", ".local/share")?)?;
+    } else {
         let var = |name| std::env::var_os(name).map(PathBuf::from);
         let appimage = var("APPIMAGE").ok_or("the AppImage's path isn't known")?;
         let data = folder("XDG_DATA_HOME", ".local/share")?;
@@ -128,9 +130,8 @@ fn user_folder(xdg: Option<OsString>, home: Option<PathBuf>, usual: &str) -> Opt
 fn add_entry(data: &Path, appimage: &Path, appdir: Option<&Path>) -> Result<(), String> {
     const ICON: &str = "icons/hicolor/scalable/apps/cerno.svg";
     let entry = data.join("applications/cerno.desktop");
-    match fs::read_to_string(&entry) {
-        Ok(there) if !there.lines().any(|line| line == OURS) => return Ok(()),
-        _ => {}
+    if fs::read_to_string(&entry).is_ok_and(|there| !is_ours(&there)) {
+        return Ok(());
     }
     let write = |to: &Path, bytes: &[u8]| {
         to.parent()
@@ -143,6 +144,22 @@ fn add_entry(data: &Path, appimage: &Path, appdir: Option<&Path>) -> Result<(), 
         write(&data.join(ICON), &icon)?;
     }
     write(&entry, entry_for(appimage)?.as_bytes())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_ours(entry: &str) -> bool {
+    entry.lines().any(|line| line == OURS)
+}
+
+/// Removes the entry an AppImage added under `data`. It would hide a package's entry, which has the
+/// same name, once the AppImage is gone.
+#[cfg(not(target_os = "macos"))]
+fn remove_entry(data: &Path) -> Result<(), String> {
+    let entry = data.join("applications/cerno.desktop");
+    if !fs::read_to_string(&entry).is_ok_and(|there| is_ours(&there)) {
+        return Ok(());
+    }
+    fs::remove_file(&entry).map_err(|e| format!("can't remove {}: {e}", entry.display()))
 }
 
 /// `ENTRY` for the AppImage at `appimage`. `TryExec` hides it once that file is gone.
@@ -174,6 +191,8 @@ fn entry_for(appimage: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use super::*;
 
     #[test]
@@ -222,7 +241,11 @@ mod tests {
         add_entry(&data, Path::new("/new.AppImage"), None).unwrap();
         assert!(read().contains("TryExec=/new.AppImage"));
 
+        remove_entry(&data).unwrap();
+        assert!(!entry.exists(), "a package takes the AppImage's entry out");
+
         fs::write(&entry, "the user's own").unwrap();
+        remove_entry(&data).unwrap();
         add_entry(&data, Path::new("/new.AppImage"), None).unwrap();
         assert_eq!(read(), "the user's own");
     }
@@ -242,18 +265,26 @@ mod tests {
     #[test]
     fn the_work_runs_once_at_a_time_and_says_how_it_went() {
         let ctx = egui::Context::default();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Mutex::new(wait);
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = runs.clone();
         let mut app = DefaultApp {
-            make: Some(Arc::new(|| Err("why".to_owned()))),
+            make: Some(Arc::new(move || {
+                counted.fetch_add(1, Ordering::Relaxed);
+                let _ = wait.lock().unwrap().recv_timeout(crate::waits::PATIENCE);
+                Err("why".to_owned())
+            })),
             ..DefaultApp::default()
         };
         app.start(&ctx);
-        assert!(app.is_running());
-        let start = std::time::Instant::now();
-        while app.is_running() {
-            assert!(start.elapsed() < crate::waits::PATIENCE);
-            std::thread::yield_now();
+        app.start(&ctx);
+        release.send(()).unwrap();
+        crate::waits::until_true("the end of the work", || {
             app.poll();
-        }
+            !app.is_running()
+        });
+        assert_eq!(runs.load(Ordering::Relaxed), 1);
         assert_eq!(app.ended, Some(Err("why".to_owned())));
     }
 }
