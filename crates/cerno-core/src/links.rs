@@ -939,7 +939,7 @@ mod tests {
         // A sidecar that has come since the scan, in another letter case.
         symlink(away.join("a.xmp"), root.join("a.XMP")).unwrap();
         let away = fs::canonicalize(away).unwrap();
-        assert_eq!(linked_drives(&photo), [away.clone()]);
+        assert_eq!(linked_drives(&photo), std::slice::from_ref(&away));
         // A link that stays on the folder's own drive says nothing.
         fs::remove_file(root.join("a.XMP")).unwrap();
         fs::write(tmp.path().join("near.jpg"), b"").unwrap();
