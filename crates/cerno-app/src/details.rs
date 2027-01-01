@@ -298,8 +298,7 @@ mod tests {
         std::fs::create_dir(&away).unwrap();
         let linked = plain(tmp.path(), "linked");
         let (link, target) = (key(&linked).to_path_buf(), away.join("linked.jpg"));
-        std::fs::rename(&link, &target).unwrap();
-        std::os::unix::fs::symlink(target, &link).unwrap();
+        crate::away::tests::link_away(&link, &target);
         let linked = cerno_core::pair([link]).remove(0);
         let local = plain(tmp.path(), "local");
         let nas = cerno_core::test_drives::Drive::at(&away);
@@ -317,14 +316,7 @@ mod tests {
         details.patience = Duration::from_secs(3600);
         details.renew(key(&linked));
         details.want(near);
-        let (send, closed) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            drop(details);
-            send.send(())
-        });
-        closed
-            .recv_timeout(crate::waits::PATIENCE)
-            .expect("it waits for the drive");
+        crate::waits::until_dropped(details, "it waits for the drive");
         nas.start();
     }
 

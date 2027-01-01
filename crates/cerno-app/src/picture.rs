@@ -294,7 +294,7 @@ impl Picture {
             ctx: ctx.clone(),
             kinds,
         };
-        let workers = maker.start(Vec::new());
+        let workers = maker.start(&[]);
         Picture {
             ctx: ctx.clone(),
             shared,
@@ -729,9 +729,9 @@ impl Drop for Picture {
 
 impl Maker {
     /// Starts workers for the photos with links to `drives`, or for the others when there are none.
-    fn start(&self, drives: Vec<PathBuf>) -> Vec<JoinHandle<()>> {
+    fn start(&self, drives: &[PathBuf]) -> Vec<JoinHandle<()>> {
         let start = |&kind: &Kind| {
-            let (maker, drives) = (self.clone(), drives.clone());
+            let (maker, drives) = (self.clone(), drives.to_vec());
             thread::Builder::new()
                 .name(format!("pictures, {kind:?}"))
                 .spawn(move || maker.work(kind, &drives))
@@ -757,47 +757,39 @@ impl Maker {
                     if slot.stop {
                         return;
                     }
-                    let next = {
-                        let slot = &mut *slot;
-                        let mine = |job: &Job| slot.routes.takes(drives, &job.asked.key);
-                        match kind {
-                            // The next one is last.
-                            Kind::Load => (slot.load.iter().rposition(mine))
-                                .map(|at| (at, slot.load.remove(at))),
-                            Kind::Develop => {
-                                slot.develop.take_if(|job| mine(job)).map(|job| (0, job))
-                            }
-                        }
+                    let mine = |job: &Job| slot.routes.takes(drives, &job.asked.key);
+                    let found = match kind {
+                        // The next one is last.
+                        Kind::Load => slot.load.iter().enumerate().rfind(|(_, job)| mine(job)),
+                        Kind::Develop => slot.develop.iter().enumerate().find(|(_, job)| mine(job)),
                     };
-                    let Some((at, job)) = next else {
+                    let Some((at, job)) = found else {
                         slot = shared.wake.wait(slot).unwrap_or_else(|e| e.into_inner());
                         continue;
                     };
-                    slot.making.push(job.asked.clone());
                     if drives.is_empty() && !slot.routes.knows(&job.asked.key) {
+                        let (key, photo) = (job.asked.key.clone(), job.photo.clone());
+                        slot.routes.claim(key.clone());
                         // Off the lock, since the photo's own folder may be slow.
                         drop(slot);
-                        let linked = linked_drives(&job.photo);
+                        let linked = linked_drives(&photo);
                         slot = lock(shared);
-                        if slot.routes.learn(job.asked.key.clone(), linked.clone()) {
-                            self.start(linked.clone());
+                        if slot.routes.learn(&key, &linked) {
+                            self.start(&linked);
                         }
                         if !linked.is_empty() {
-                            if let Some(i) = slot.making.iter().position(|a| *a == job.asked) {
-                                slot.making.swap_remove(i);
-                            }
-                            match kind {
-                                Kind::Load => {
-                                    let at = at.min(slot.load.len());
-                                    slot.load.insert(at, job);
-                                }
-                                // A frame since may have asked for another photo's.
-                                Kind::Develop => _ = slot.develop.get_or_insert(job),
-                            }
                             shared.wake.notify_all();
-                            continue;
                         }
+                        continue;
                     }
+                    let job = match kind {
+                        Kind::Load => Some(slot.load.remove(at)),
+                        Kind::Develop => slot.develop.take(),
+                    };
+                    let Some(job) = job else {
+                        continue;
+                    };
+                    slot.making.push(job.asked.clone());
                     break job;
                 }
             };
@@ -902,8 +894,7 @@ mod tests {
         std::fs::create_dir(&away).unwrap();
         let (link, _) = photo(tmp.path(), "linked", 30, 20);
         let target = away.join("a.jpg");
-        std::fs::rename(&link, &target).unwrap();
-        std::os::unix::fs::symlink(target, &link).unwrap();
+        crate::away::tests::link_away(&link, &target);
         let linked = (link.clone(), cerno_core::pair([link]).remove(0));
         let local = photo(tmp.path(), "local", 30, 20);
         (Drive::at(&away), tmp, linked, local)
@@ -926,14 +917,7 @@ mod tests {
         });
         assert!(matches!(picture.get(&linked.0), Shown::Loading));
         // Nor does closing wait for the drive.
-        let (send, closed) = mpsc::channel();
-        thread::spawn(move || {
-            drop(picture);
-            send.send(())
-        });
-        closed
-            .recv_timeout(crate::waits::PATIENCE)
-            .expect("it waits for the drive");
+        crate::waits::until_dropped(picture, "it waits for the drive");
     }
 
     #[test]

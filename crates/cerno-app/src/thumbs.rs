@@ -136,7 +136,7 @@ impl Thumbs {
             ctx: ctx.clone(),
             workers,
         };
-        let workers = maker.start(Vec::new());
+        let workers = maker.start(&[]);
         Thumbs {
             ctx: ctx.clone(),
             shared,
@@ -312,9 +312,9 @@ impl Drop for Thumbs {
 
 impl Maker {
     /// Starts workers for the photos with links to `drives`, or for the others when there are none.
-    fn start(&self, drives: Vec<PathBuf>) -> Vec<JoinHandle<()>> {
+    fn start(&self, drives: &[PathBuf]) -> Vec<JoinHandle<()>> {
         let start = |i| {
-            let (maker, drives) = (self.clone(), drives.clone());
+            let (maker, drives) = (self.clone(), drives.to_vec());
             thread::Builder::new()
                 .name(format!("thumbnails {i}"))
                 .spawn(move || maker.work(&drives))
@@ -345,28 +345,28 @@ impl Maker {
                         queue = shared.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
                         continue;
                     };
+                    let job = &queue.wanted[next];
+                    if drives.is_empty() && !queue.routes.knows(&job.key) {
+                        let (key, photo) = (job.key.clone(), job.photo.clone());
+                        queue.routes.claim(key.clone());
+                        // Off the lock, since the photo's own folder may be slow.
+                        drop(queue);
+                        let linked = linked_drives(&photo);
+                        queue = lock(shared);
+                        if queue.routes.learn(&key, &linked) {
+                            self.start(&linked);
+                        }
+                        if !linked.is_empty() {
+                            shared.wake.notify_all();
+                        }
+                        continue;
+                    }
                     let job = queue.wanted.remove(next);
                     // Its photo may be another one by now. The list asks for that one next.
                     if job.generation != queue.generations.of(&job.key) {
                         continue;
                     }
                     queue.making.insert(job.key.clone());
-                    if drives.is_empty() && !queue.routes.knows(&job.key) {
-                        // Off the lock, since the photo's own folder may be slow.
-                        drop(queue);
-                        let linked = linked_drives(&job.photo);
-                        queue = lock(shared);
-                        if queue.routes.learn(job.key.clone(), linked.clone()) {
-                            self.start(linked.clone());
-                        }
-                        if !linked.is_empty() {
-                            queue.making.remove(&job.key);
-                            let at = next.min(queue.wanted.len());
-                            queue.wanted.insert(at, job);
-                            shared.wake.notify_all();
-                            continue;
-                        }
-                    }
                     let changed = queue.generations.is_unmade(&job.key);
                     break (job, changed);
                 }
@@ -832,8 +832,7 @@ pub(crate) mod tests {
         let linked = ["first", "second"].map(|name| {
             let photo = photo(tmp.path(), name, &jpeg(30, 20));
             let (link, target) = (key(&photo), away.join(name).with_extension("jpg"));
-            std::fs::rename(link, &target).unwrap();
-            std::os::unix::fs::symlink(target, link).unwrap();
+            crate::away::tests::link_away(link, &target);
             cerno_core::pair([link.to_path_buf()]).remove(0)
         });
         let local = photo(tmp.path(), "local", &jpeg(30, 20));
@@ -867,14 +866,7 @@ pub(crate) mod tests {
             thumbs.want(linked.iter().map(|p| (key(p), p)));
             nas.waiting() > 0
         });
-        let (send, closed) = mpsc::channel();
-        thread::spawn(move || {
-            drop(thumbs);
-            send.send(())
-        });
-        closed
-            .recv_timeout(crate::waits::PATIENCE)
-            .expect("it waits for the drive");
+        crate::waits::until_dropped(thumbs, "it waits for the drive");
     }
 
     #[test]

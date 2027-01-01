@@ -66,8 +66,9 @@ impl Drive {
 /// photo lead when they first come to it.
 #[derive(Default)]
 pub struct Routes {
-    /// The drives that each photo's links lead to, by its key. None for most.
-    of: HashMap<PathBuf, Vec<PathBuf>>,
+    /// The drives that each photo's links lead to, by its key. Most have none. It's None while one of
+    /// the first workers looks.
+    of: HashMap<PathBuf, Option<Vec<PathBuf>>>,
     /// The sets of drives that have workers of their own.
     lanes: HashSet<Vec<PathBuf>>,
 }
@@ -75,20 +76,30 @@ pub struct Routes {
 impl Routes {
     /// Whether a worker of `drives` may take the photo's job. Those of no drive are the first ones.
     pub fn takes(&self, drives: &[PathBuf], key: &Path) -> bool {
-        (self.of.get(key)).map_or(drives.is_empty(), |of| of == drives)
+        match self.of.get(key) {
+            Some(of) => of.as_deref() == Some(drives),
+            None => drives.is_empty(),
+        }
     }
 
-    /// Whether it's known where the photo's links lead.
+    /// Whether it's known where the photo's links lead, or a worker is finding that out.
     pub fn knows(&self, key: &Path) -> bool {
         self.of.contains_key(key)
     }
 
-    /// Keeps where the photo's links lead. True when those drives have no workers yet, and the caller
-    /// then starts them.
-    pub fn learn(&mut self, key: PathBuf, drives: Vec<PathBuf>) -> bool {
-        let new = !drives.is_empty() && self.lanes.insert(drives.clone());
-        self.of.insert(key, drives);
-        new
+    /// Keeps every worker from the photo's job while one looks where its links lead.
+    pub fn claim(&mut self, key: PathBuf) {
+        self.of.insert(key, None);
+    }
+
+    /// Keeps where the photo's links lead, unless it was forgotten since it was claimed. True when
+    /// those drives have no workers yet, and the caller then starts them.
+    pub fn learn(&mut self, key: &Path, drives: &[PathBuf]) -> bool {
+        let Some(of) = self.of.get_mut(key) else {
+            return false;
+        };
+        *of = Some(drives.to_vec());
+        !drives.is_empty() && self.lanes.insert(drives.to_vec())
     }
 
     /// Has the photo's links looked at again, as they may lead elsewhere now.
@@ -99,5 +110,16 @@ impl Routes {
     /// Has every photo's links looked at again. The workers stay.
     pub fn clear(&mut self) {
         self.of.clear();
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use std::path::Path;
+
+    /// Moves `file` to `to`, which is on another drive, and leaves a link to it in its place.
+    pub fn link_away(file: &Path, to: &Path) {
+        std::fs::rename(file, to).unwrap();
+        std::os::unix::fs::symlink(to, file).unwrap();
     }
 }
