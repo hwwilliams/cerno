@@ -354,9 +354,7 @@ impl Old {
         };
         let open = hold_open(path);
         // Only a file is read, since a pipe or a device may never end.
-        let sum = (open.as_ref().filter(|_| meta.is_file()))
-            .and_then(|open| copy_summed(open, &mut io::sink()).ok())
-            .map(|(_, sum)| sum);
+        let sum = (open.as_ref().filter(|_| meta.is_file())).and_then(|open| sum_of(open).ok());
         Ok(Some(Old { meta, open, sum }))
     }
 
@@ -374,9 +372,11 @@ impl Old {
         let Some(sum) = self.sum else {
             return Ok(true);
         };
-        if copy_summed(File::open(at)?, &mut io::sink())?.1 != sum {
+        if sum_of(File::open(at)?)? != sum {
             return Ok(false);
         }
+        #[cfg(test)]
+        hooks::run(&hooks::AFTER_SUM, at);
         // Looked at again, since an app can write into it while it's read. The time of the last
         // change tells that, on a disk that keeps one.
         let after = fs::symlink_metadata(at)?;
@@ -764,7 +764,7 @@ impl Held {
     /// Whether the file at `path` still holds the same bytes. Its size and time can't tell when an app
     /// sets the time back, or when the disk keeps it to the second.
     pub(crate) fn has_same_bytes(&self, path: &Path) -> io::Result<bool> {
-        Ok(copy_summed(File::open(path)?, &mut io::sink())?.1 == self.sum)
+        Ok(sum_of(File::open(path)?)? == self.sum)
     }
 
     /// Whether `path` is still this file, with the same bytes. It reads the whole file.
@@ -803,6 +803,11 @@ impl Before {
         let untouched = original.gone || (now.ctime(), now.ctime_nsec()) == self.touched;
         Ok(untouched && original.version == self.version && original.id()? == Id::of_meta(&now))
     }
+}
+
+/// The sum of the bytes of `from`, as `copy_summed` gives it.
+fn sum_of(from: impl Read) -> io::Result<u64> {
+    Ok(copy_summed(from, &mut io::sink())?.1)
 }
 
 /// Copies all of `from` into `to`. Gives how many bytes that was, and a sum that is another one for other
@@ -1392,6 +1397,7 @@ pub(crate) mod hooks {
         pub(super) static AFTER_RENAME: Act = const { RefCell::new(None) };
         pub(crate) static BEFORE_REPLACE: Act = const { RefCell::new(None) };
         pub(crate) static AFTER_CLAIM: Act = const { RefCell::new(None) };
+        pub(crate) static AFTER_SUM: Act = const { RefCell::new(None) };
     }
 
     /// Has `act` called with the path of each file that is copied whole or has a second link, before
@@ -1426,6 +1432,12 @@ pub(crate) mod hooks {
     /// it.
     pub(crate) fn on_replace(act: impl FnMut(&Path) + 'static) {
         BEFORE_REPLACE.set(Some(Box::new(act)));
+    }
+
+    /// Has `act` called with the path of each old file that Replace has just found to hold the same
+    /// bytes, before it looks at the file once more.
+    pub(crate) fn on_sum(act: impl FnMut(&Path) + 'static) {
+        AFTER_SUM.set(Some(Box::new(act)));
     }
 
     /// Has `act` called with each new path that an empty file has just taken, before a file is renamed
