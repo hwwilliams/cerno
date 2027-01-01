@@ -144,6 +144,8 @@ pub struct Outcome {
     left_out: usize,
     /// Those saved whole, since Cerno doesn't apply a tilted (D-184) or damaged crop.
     uncropped: usize,
+    /// The names of those whose border lacks a shot detail that couldn't be read.
+    lacking_details: Vec<String>,
     /// Each photo that wasn't exported, and why.
     failed: Vec<(String, io::Error)>,
     /// Every folder that got a file.
@@ -391,6 +393,10 @@ fn carry_out(
                 outcome.exported += 1;
                 outcome.left_out += usize::from(exported.left_out);
                 outcome.uncropped += usize::from(exported.uncropped);
+                if exported.lacks_details {
+                    let name = job.photo.base().to_string_lossy().into_owned();
+                    outcome.lacking_details.push(name);
+                }
                 outcome.folders.insert(job.named.folder.clone());
             }
             Ok(Done::Skipped) => outcome.skipped += 1,
@@ -517,6 +523,17 @@ impl Outcome {
                 "{n} were saved whole, since Cerno can't apply their crops."
             )),
         }
+        match self.lacking_details.as_slice() {
+            [] => {}
+            [name] => parts.push(format!(
+                "The border of {name} lacks shot details that Cerno couldn't read."
+            )),
+            [first, ..] => parts.push(format!(
+                "The borders of {} photos lack shot details that Cerno couldn't read. The first is \
+                 {first}.",
+                self.lacking_details.len()
+            )),
+        }
         (!parts.is_empty()).then(|| parts.join(" "))
     }
 
@@ -538,8 +555,9 @@ mod tests {
     use std::cell::Cell;
     use std::time::Duration;
 
-    use cerno_core::Scan;
+    use cerno_core::border::{Border, BorderText, WordChoices};
     use cerno_core::names::{NameOf, Pattern, name_all};
+    use cerno_core::{Scan, Settings};
 
     use crate::thumbs::tests::jpeg;
 
@@ -818,6 +836,55 @@ mod tests {
     }
 
     #[test]
+    fn an_export_names_a_photo_whose_border_lacks_details_that_cant_be_read() {
+        let (_tmp, shoot, _, mut scan) = shoot(&["a", "b", "c"]);
+        let preview = cerno_test_files::solid_jpeg(60, 40, [9, 9, 9]);
+        for name in ["a", "b"] {
+            let raf = cerno_test_files::raf(&preview, None);
+            fs::write(shoot.join(format!("{name}.raf")), raf).unwrap();
+        }
+        let mut rescan = Scan::start(shoot.clone(), || {});
+        while rescan.wait() {}
+        let view = rescan.scanned().view(&shoot).unwrap();
+        let photos: Vec<Photo> = view.entries().iter().map(|e| e.photo().clone()).collect();
+        let shows = |camera, file_name| {
+            let mut border = Border::default();
+            border.text = BorderText {
+                camera,
+                file_name,
+                ..BorderText::default()
+            };
+            border
+        };
+        // a's border shows a shot detail, b's only its name, and c's details can be read.
+        for (photo, border) in
+            photos
+                .iter()
+                .zip([shows(true, true), shows(false, true), shows(true, true)])
+        {
+            cerno_core::write_border(photo, Some(border)).unwrap();
+        }
+        let export_border = |photos: &[Photo], folder: &str, scan: &mut Scan| {
+            let mut order = order(scan, &shoot, photos, folder, "{name}");
+            order.export.from_raf = true;
+            order.export.border = Some(WordChoices::from_settings(&Settings::default()));
+            order
+        };
+        let one = export_border(&photos, "./one", &mut scan);
+        let two = export_border(&photos, "./two", &mut scan);
+        // Their JPEGs go after the scan, and the RAFs give no details of their own.
+        fs::remove_file(shoot.join("a.jpg")).unwrap();
+        fs::remove_file(shoot.join("b.jpg")).unwrap();
+        let done = "Exported 3 photos to ./one. The border of a lacks shot details that Cerno \
+                    couldn't read.";
+        assert_eq!(run(one).done().as_deref(), Some(done));
+        cerno_core::write_border(&photos[1], Some(shows(true, true))).unwrap();
+        let done = "Exported 3 photos to ./two. The borders of 2 photos lack shot details that \
+                    Cerno couldn't read. The first is a.";
+        assert_eq!(run(two).done().as_deref(), Some(done));
+    }
+
+    #[test]
     fn a_photos_name_is_left_free_while_no_file_has_it() {
         let (_tmp, shoot, photos, mut scan) = shoot(&["b"]);
         fs::write(shoot.join("a.raf"), b"raf").unwrap();
@@ -867,6 +934,7 @@ mod tests {
             source: cerno_core::export::Source::Jpeg,
             left_out,
             uncropped: left_out,
+            lacks_details: false,
         }
     }
 

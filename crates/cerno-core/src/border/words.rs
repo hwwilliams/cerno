@@ -1,8 +1,8 @@
 //! Writes the shot details that a border holds, as the border shows them.
 
-use super::BorderText;
 use super::letters::clean;
-use crate::details::{ShotDetails, shot_details};
+use super::{Border, BorderLayout, BorderText};
+use crate::details::{ShotDetails, details_with};
 use crate::pairing::Photo;
 use crate::recipe::Recipe;
 use crate::settings::{Settings, ShutterUnit};
@@ -46,8 +46,44 @@ impl BorderWords {
     /// The details of `photo` that `text` picks, read from its files. Those that can't be read are left
     /// out.
     pub fn of(photo: &Photo, text: BorderText, choices: &WordChoices) -> BorderWords {
-        let details = shot_details(photo).unwrap_or_default();
-        BorderWords::new(text, &details, &photo.base().to_string_lossy(), choices)
+        let border = Border {
+            text,
+            ..Border::default()
+        };
+        BorderWords::of_border(photo, &border, choices).0
+    }
+
+    /// The text of `border` around `photo`, and whether it lacks a detail that it shows, since a file
+    /// couldn't be read.
+    pub(crate) fn of_border(
+        photo: &Photo,
+        border: &Border,
+        choices: &WordChoices,
+    ) -> (BorderWords, bool) {
+        let mut unread = false;
+        let details = details_with(photo, |_, read| {
+            let details = read();
+            unread |= details.is_err();
+            details
+        })
+        .unwrap_or_default();
+        // One file can give the camera's name while the file with the other details can't be read.
+        let beside_camera = ShotDetails {
+            camera: None,
+            ..details.clone()
+        };
+        let text = border.text;
+        let shows_other = text.exposure
+            || text.film
+            || text.date
+            || (text.recipe_settings && border.layout != BorderLayout::BottomBar)
+            || (text.recipe_name && !choices.recipes.is_empty());
+        let lacks = unread
+            && beside_camera == ShotDetails::default()
+            && (shows_other || (text.camera && details.camera.is_none()));
+        let file_name = photo.base().to_string_lossy();
+        let words = BorderWords::new(text, &details, &file_name, choices);
+        (words, lacks)
     }
 
     /// The details that `text` picks. `file_name` has no extension.
@@ -88,8 +124,11 @@ impl BorderWords {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::preview::tests::{jpeg_with, photo, solid_jpeg};
     use crate::recipe::RecipeSettings;
     use crate::recipe::tests::{acros, notes};
+    use exif::{Tag, Value};
+    use std::fs;
 
     /// The choices with a recipe that a photo with the usual maker notes matches.
     pub(crate) fn choices(shutter_unit: ShutterUnit) -> WordChoices {
@@ -182,5 +221,61 @@ pub(crate) mod tests {
         };
         let some = words(BorderText::ALL, &some);
         assert_eq!((some.camera, some.exposure), (None, vec!["ISO 80".into()]));
+    }
+
+    /// Whether a border with this layout and text lacks a detail of `photo`.
+    fn lacks(photo: &Photo, layout: BorderLayout, text: BorderText) -> bool {
+        let border = Border {
+            layout,
+            text,
+            ..Border::default()
+        };
+        BorderWords::of_border(photo, &border, &choices(ShutterUnit::S)).1
+    }
+
+    #[test]
+    fn a_border_lacks_only_what_it_shows_and_a_file_that_cant_be_read_may_hold() {
+        use BorderLayout::{BottomBar, Tiers};
+        let tmp = tempfile::tempdir().unwrap();
+        let camera_of = |bytes: &[u8]| {
+            let model = Value::Ascii(vec![b"X-T5".to_vec()]);
+            jpeg_with(bytes, &[(Tag::Model, model)])
+        };
+        let jpeg = solid_jpeg(8, 8, [0; 3]);
+        // The JPEG has no details, or only the camera. The RAF can't be read.
+        let bare = photo(tmp.path(), &[("a.jpg", jpeg.clone()), ("a.raf", vec![])]);
+        let named = photo(
+            tmp.path(),
+            &[("b.jpg", camera_of(&jpeg)), ("b.raf", vec![])],
+        );
+        let readable = photo(tmp.path(), &[("c.jpg", jpeg)]);
+        for raf in [&bare, &named].map(|photo| photo.raf().unwrap()) {
+            // A folder under its name opens, and fails when it's read.
+            fs::remove_file(raf).unwrap();
+            fs::create_dir(raf).unwrap();
+        }
+
+        let none = BorderText::default();
+        let camera = BorderText {
+            camera: true,
+            ..none
+        };
+        let file_name = BorderText {
+            file_name: true,
+            ..none
+        };
+        let settings = BorderText {
+            recipe_settings: true,
+            ..none
+        };
+        assert!(lacks(&bare, Tiers, camera));
+        assert!(lacks(&bare, Tiers, BorderText::ALL));
+        assert!(lacks(&bare, Tiers, settings));
+        assert!(!lacks(&bare, BottomBar, settings));
+        assert!(!lacks(&bare, Tiers, file_name));
+        assert!(!lacks(&bare, Tiers, none));
+        assert!(!lacks(&named, Tiers, camera));
+        assert!(lacks(&named, Tiers, BorderText::ALL));
+        assert!(!lacks(&readable, Tiers, BorderText::ALL));
     }
 }

@@ -121,7 +121,7 @@ pub fn full_size(
     let picture = kept(stored, saved.crop.and_then(SavedCrop::applied), orientation);
     Ok(FullSize {
         picture,
-        frame: frame(photo, &saved, picture, border),
+        frame: frame(photo, &saved, picture, border).map(|(frame, _)| frame),
     })
 }
 
@@ -134,16 +134,17 @@ fn kept(stored: (u32, u32), crop: Option<Crop>, orientation: u16) -> (u32, u32) 
     upright(kept.unwrap_or(stored), orientation)
 }
 
-/// The frame that the border in `saved` puts around a picture of `photo` with this size.
+/// The frame that the border in `saved` puts around a picture of `photo` with this size, and whether
+/// its text lacks a detail that couldn't be read.
 fn frame(
     photo: &Photo,
     saved: &Fields,
     picture: (u32, u32),
     choices: Option<&WordChoices>,
-) -> Option<BorderFrame> {
+) -> Option<(BorderFrame, bool)> {
     let (border, choices) = (saved.border?, choices?);
-    let words = BorderWords::of(photo, border.text, choices);
-    Some(BorderFrame::new(&border, &words, picture))
+    let (words, lacks) = BorderWords::of_border(photo, &border, choices);
+    Some((BorderFrame::new(&border, &words, picture), lacks))
 }
 
 /// The orientation to turn the photo's files by, and what its sidecar holds: the crop when `crop` asks
@@ -242,6 +243,8 @@ struct Made {
     moved: bool,
     /// Whether the photo has a crop that wasn't applied, because it's tilted or damaged.
     uncropped: bool,
+    /// Whether the border lacks a shot detail it shows, because a file couldn't be read.
+    lacks_details: bool,
 }
 
 /// What `export_picture` does, keeping the EXIF and the turn of the JPEG it starts from.
@@ -251,9 +254,11 @@ fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
     let crop = saved.crop.and_then(SavedCrop::applied);
     // The part to keep of a picture stored in this size, and the border around it. The photo is made as
     // much smaller as its border needs.
-    let cut_for = |stored, orientation| {
+    let mut lacks_details = false;
+    let mut cut_for = |stored, orientation| {
         let picture = kept(stored, crop, orientation);
-        let framed = frame(photo, &saved, picture, export.border.as_ref()).map(|frame| {
+        let framed = frame(photo, &saved, picture, export.border.as_ref()).map(|(frame, lacks)| {
+            lacks_details = lacks;
             let placed = frame.placed(export.long);
             (frame, placed)
         });
@@ -303,6 +308,7 @@ fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
         exif: exif_block(&jpeg.jpeg),
         moved: jpeg.orientation != 1 || cropped || bordered,
         uncropped: saved.crop.is_some() && crop.is_none(),
+        lacks_details,
     })
 }
 
@@ -446,6 +452,8 @@ pub struct Exported {
     pub left_out: bool,
     /// Whether the photo was exported whole, since its crop is tilted (D-184) or damaged.
     pub uncropped: bool,
+    /// Whether the border lacks a shot detail it shows, since a file couldn't be read.
+    pub lacks_details: bool,
 }
 
 /// Saves `photo` as a JPEG at `to`, as `export` says, in a folder that's there already. The file
@@ -477,6 +485,7 @@ pub fn export_photo(
         exif,
         moved,
         uncropped,
+        lacks_details,
     } = made_picture(photo, export)?;
     let (width, height) = (rgb.width, rgb.height);
     let shape = Shape {
@@ -496,6 +505,7 @@ pub fn export_photo(
         source,
         left_out,
         uncropped,
+        lacks_details,
     })
 }
 
@@ -1454,6 +1464,7 @@ mod tests {
                 source: Source::Jpeg,
                 left_out: false,
                 uncropped: false,
+                lacks_details: false,
             }
         );
         assert_eq!(decoded_size(&file), (300, 200));

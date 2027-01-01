@@ -16,6 +16,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - On a disk such as an exFAT card on a Mac, stopping Cerno during a move no longer leaves part of a photo under its name.
 - With photos selected, Save in border mode no longer gives a border to a photo whose picture can't be shown. The message counts it with the other selected files that can't have one.
 - When Replace meets a link to the photo itself under the export's name, the message now says that the name is one of the photo's own files. It said that a new file in the folder has that name.
+- When an export can't read a photo's shot details, it now names the photo whose border lacks them. The photo is still exported.
 
 ## 0.1.0 – 2027-01-01
 
