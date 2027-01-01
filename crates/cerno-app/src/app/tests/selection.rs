@@ -262,5 +262,7 @@ fn a_write_that_fails_while_a_mark_key_waits_is_still_reported() {
     app.mark(MarkKey::Clear);
     app.undo();
     app.mark(MarkKey::Delete);
-    assert_eq!(app.marks.poll().len(), 1);
+    // The last key clears the marks, which fails once more. A failure lost in its wait leaves only that one.
+    wait_until_written(&app);
+    assert_eq!(app.marks.poll().len(), 2);
 }

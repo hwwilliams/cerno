@@ -305,7 +305,7 @@ pub struct App {
     /// it to be the current one.
     drawn: Option<PathBuf>,
     marks: Marks,
-    /// How long a mark key may wait for the marks it acts on. A test sets it, so that no busy computer
+    /// How long a mark key or U may wait for the marks it acts on. A test sets it, so that no busy computer
     /// changes what it finds.
     marks_read_for: Duration,
     details: Details,

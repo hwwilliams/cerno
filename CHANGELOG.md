@@ -6,7 +6,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 
 ### Fixed
 
-- With photos selected, the key of a mark that they all have now clears it, however busy the computer is.
+- With photos selected, the key of a mark that they all have now clears it, also on a busy computer, once Cerno has read their marks.
 - After 0 and then undo, the key of a mark that the photos have again clears it.
 
 ## 0.1.0 – 2027-01-01

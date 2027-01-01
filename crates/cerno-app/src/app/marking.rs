@@ -11,19 +11,20 @@ use crate::list::{self, Row};
 use crate::marks::{self, Finished, Given, MarkKey, Marks, ToUndo};
 use crate::show::{Filter, Show};
 
-/// How long a mark key may read the selected photos' sidecars, which holds up the window.
+/// How long a mark key or U may hold up the window, to read sidecars or to wait for them to be written.
 pub(super) const MARKS_READ_FOR: Duration = Duration::from_millis(100);
 
 impl App {
     /// Goes to the next unmarked photo in view, or the previous one when `back`. With none that way,
     /// the view stays, and a message says so (D-101). A mark that hasn't come in yet is read now, so
     /// no marked photo passes for an unmarked one, and the next key acts on the photo gone to. One
-    /// that can't be read doesn't count as unmarked, as in the filter. A duplicate (D-86)
+    /// that undo is still putting back is waited for. One that can't be read doesn't count as unmarked, as in the filter. A duplicate (D-86)
     /// and a view-only file (D-180) are passed over, since they can't be marked.
     pub(super) fn go_to_unmarked(&mut self, back: bool) {
         if self.rows.is_empty() {
             return;
         }
+        (self.marks).wait_for_guessed(&self.rows, Instant::now() + self.marks_read_for);
         let other = self.other().map(|i| &self.rows[i].key);
         let has_other = other.is_some();
         let unmarked = |row: &Row| {
@@ -39,8 +40,9 @@ impl App {
         let way = if back { "before" } else { "after" };
         // The Unmarked filter shows a photo only once its mark has been read.
         let waiting = *self.show.filter() == Filter::Unmarked && self.show.is_reading();
+        let restoring = self.rows.iter().any(|row| self.marks.is_guessed(&row.key));
         let no = if has_other { "No other" } else { "No" };
-        let text = if waiting || self.is_scanning() {
+        let text = if waiting || restoring || self.is_scanning() {
             format!("{no} unmarked photo {way} this one yet. Cerno is still reading the folder.")
         } else {
             format!("{no} unmarked photo {way} this one.")
