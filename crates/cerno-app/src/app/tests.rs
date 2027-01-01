@@ -127,9 +127,7 @@ fn keys_dont_wait_for_a_linked_drive_that_never_answered() {
     let (nas, _tmp, rows) = crate::marks::tests::linked();
     let folder = rows[0].key.parent().unwrap().to_path_buf();
     nas.stop();
-    let app = App::new(&egui::Context::default(), Some(folder), None);
-    let mut app = app.with_settings(None, Settings::default(), None);
-    settle(&mut app);
+    let mut app = with_picks(&folder);
     app.crop_key(&app.ctx.clone());
     assert!(app.crop_mode.is_none());
     let mut texts = app.notice.texts();
