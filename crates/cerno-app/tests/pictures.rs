@@ -73,26 +73,28 @@ fn photos() -> Vec<Photo> {
     ]
 }
 
-/// The picture of `photo`, 300 × 200 or 200 × 300, with a white band across its middle for the clipped
-/// highlights.
+/// The picture of `photo`, 300 × 200 or 200 × 300 as it shows, with a white band across its middle
+/// for the clipped highlights. A camera stores both wider than tall and turns the portrait.
 fn picture(photo: &Photo) -> Vec<u8> {
-    let (width, height) = if photo.portrait {
-        (200, 300)
-    } else {
-        (300, 200)
-    };
-    let band = height / 2 - 10..height / 2 + 10;
+    let (width, height) = (300, 200);
+    // The band runs across the picture as it shows, so down the stored portrait.
+    let across = if photo.portrait { width } else { height };
+    let band = across / 2 - 10..across / 2 + 10;
     let pixels: Vec<u8> = (0..height)
         .flat_map(|y| {
-            let colour = if band.contains(&y) {
-                [255; 3]
-            } else {
-                photo.rgb
-            };
-            colour.repeat(width)
+            let band = &band;
+            (0..width).flat_map(move |x| {
+                let at = if photo.portrait { x } else { y };
+                if band.contains(&at) {
+                    [255; 3]
+                } else {
+                    photo.rgb
+                }
+            })
         })
         .collect();
-    cerno_test_files::upright_camera_jpeg(width, height, &pixels)
+    let orientation = if photo.portrait { 8 } else { 1 };
+    cerno_test_files::turned_camera_jpeg(width, height, &pixels, orientation)
 }
 
 /// Writes `photos` into `{view}/shoot`, a minute apart, and gives that path. The top bar shows

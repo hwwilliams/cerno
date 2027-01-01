@@ -10,7 +10,7 @@ use jiff::civil::DateTime;
 use crate::capture::{camera_time, jpeg_exif, raf_exif, text};
 use crate::maker_notes::{maker_notes, number, pair};
 use crate::pairing::Photo;
-use crate::preview::{JpegHeader, header_of, jpeg_header};
+use crate::preview::{header_of, jpeg_header, orientation_in};
 use crate::recipe::RecipeSettings;
 use crate::settings::ShutterUnit;
 
@@ -82,7 +82,8 @@ impl Frame {
 
 /// The photo's shot details, from the EXIF of its JPEG. A photo with only a RAF, or whose JPEG gives
 /// none but the camera, uses the EXIF in the RAF's built-in preview. So does the focus point of a
-/// JPEG that an editor may have turned. A photo with no EXIF gives no details. When a file can't be read and no other gives any, it's an error.
+/// JPEG that an editor may have turned. A photo with no EXIF gives no details. When a file can't be
+/// read and no other gives any, it's an error.
 pub fn shot_details(photo: &Photo) -> io::Result<ShotDetails> {
     details_with(photo, |_, read| read())
 }
@@ -93,15 +94,16 @@ pub(crate) fn details_with(
     photo: &Photo,
     mut get: impl FnMut(&Path, &dyn Fn() -> io::Result<ShotDetails>) -> io::Result<ShotDetails>,
 ) -> io::Result<ShotDetails> {
-    let files = [(photo.jpg(), true), (photo.raf(), false)];
+    type Read = fn(&Path) -> io::Result<ShotDetails>;
+    let files = [
+        (photo.jpg(), jpeg_details as Read),
+        (photo.raf(), raf_details),
+    ];
     let mut none = Ok(ShotDetails::default());
     let mut camera = None;
-    for (file, is_jpeg) in files {
+    for (file, read_file) in files {
         let Some(file) = file else { continue };
-        let read = || match is_jpeg {
-            true => jpeg_details(file),
-            false => raf_details(file),
-        };
+        let read = || read_file(file);
         let mut details = match get(file, &read) {
             Ok(details) => details,
             Err(e) => {
@@ -145,7 +147,7 @@ fn jpeg_details(jpg: &Path) -> io::Result<ShotDetails> {
         return Ok(ShotDetails::default());
     };
     let mut details = ShotDetails::from_exif(&exif);
-    if details.focus.is_some() && !as_the_camera_stored(&jpeg_header(jpg)?, &exif) {
+    if details.focus.is_some() && !as_the_camera_stored(jpg, &exif)? {
         details.focus = None;
         details.focus_turned = true;
     }
@@ -156,15 +158,19 @@ fn jpeg_details(jpg: &Path) -> io::Result<ShotDetails> {
 /// on. An editor that turns them upright leaves no orientation or writes 1. The JPEG is then stored
 /// tall or square, or its thumbnail still asks for a turn. A camera that stores such a JPEG gives it a
 /// thumbnail that's wider than tall and asks for no turn.
-fn as_the_camera_stored(header: &JpegHeader, exif: &Exif) -> bool {
-    if !matches!(header.orientation, None | Some(1)) {
-        return true;
+fn as_the_camera_stored(jpg: &Path, exif: &Exif) -> io::Result<bool> {
+    let turn = |directory| orientation_in(exif, directory);
+    if !matches!(turn(In::PRIMARY), None | Some(1)) {
+        return Ok(true);
     }
-    if header.thumbnail_orientation.is_some_and(|turn| turn != 1) {
-        return false;
+    match turn(In::THUMBNAIL) {
+        Some(1) if has_wide_thumbnail(exif) => return Ok(true),
+        Some(1) | None => {}
+        Some(_) => return Ok(false),
     }
-    let upright = header.size.is_some_and(|(width, height)| height >= width);
-    !upright || (header.thumbnail_orientation == Some(1) && has_wide_thumbnail(exif))
+    // Only now is the JPEG's size needed, so a camera's JPEG isn't read a second time.
+    let size = jpeg_header(jpg)?.size;
+    Ok(!size.is_some_and(|(width, height)| height >= width))
 }
 
 /// Whether the small JPEG inside an EXIF block is wider than tall.

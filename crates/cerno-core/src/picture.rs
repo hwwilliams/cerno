@@ -13,10 +13,10 @@ use crate::develop::{cut_to_shape, develop_raw};
 use crate::file::refused;
 use crate::pairing::Photo;
 use crate::preview::{
-    Preview, camera_and_already, jpeg_header, raf_preview, raf_raw_size, turned_already, whole_jpeg,
+    Preview, camera_and_already, jpeg_header, raf_preview, raf_raw_size, whole_jpeg,
 };
 use crate::sidecar::{shown_orientation, turn_of};
-use crate::thumb::{Rgb, decompressor, rest_of_turn, scale_for};
+use crate::thumb::{Rgb, decompressor, scale_for};
 use crate::view_only::{self, For};
 
 /// The most pixels a developed raw, a view-only file or a picture to copy may decode to. The view and
@@ -126,14 +126,10 @@ fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     let header = photo.jpg().map(jpeg_header);
     let stood_in = matches!(&header, Some(Err(e)) if refused(e));
     let header = header.and_then(Result::ok);
-    let already = header.map_or(1, |header| turned_already(photo, &header));
-    // A JPEG that was turned already asks for no turn of its own. Its RAF's preview still needs the
-    // one that the JPEG was given.
-    let own = match already {
-        1 => header.and_then(|header| header.orientation),
-        turn => Some(turn),
-    };
-    let preview = preview.turned_by(turned.or(own));
+    let found = header.map(|header| camera_and_already(photo, &header));
+    let already = found.map_or(1, |(_, already)| already);
+    // The RAF's preview is turned the camera's way up, even for a JPEG that was turned already.
+    let preview = preview.turned_by(turned.or(found.map(|(camera, _)| camera)));
     // The bigger picture's size: the camera JPEG's, or for a photo with only a RAF, the raw's.
     // Only when it's bigger than the preview and of a size a picture can have.
     let bigger = match photo.jpg() {
@@ -256,11 +252,7 @@ pub(crate) fn raf_sizes(raf: &Path, turned: Option<u16>) -> io::Result<RafSizes>
 /// when it's given.
 fn whole(photo: &Photo, jpg: &Path, turned: Option<u16>, wanted: Size) -> io::Result<Picture> {
     let jpeg = whole_jpeg(jpg)?;
-    // The camera's way up, which a crop and a focus point count on, and how far the JPEG's pixels
-    // have been turned that way already.
-    let (camera, already) = camera_and_already(photo, &jpeg.header);
-    let shown = turned.unwrap_or(camera);
-    let jpeg = jpeg.turned_by(Some(rest_of_turn(already, shown)));
+    let (jpeg, shown, _) = jpeg.shown_as(photo, turned);
     let full = upright(size(&jpeg).map_err(invalid)?, jpeg.orientation);
     let rgb = picture(&jpeg, wanted.long(full)).map_err(invalid)?;
     Ok(Picture {
@@ -718,20 +710,14 @@ mod tests {
     /// the camera's thumbnail, which still asks for the `turn`.
     fn saved_keeping_the_thumbnail(jpg: &[u8], turn: u16) -> Vec<u8> {
         let upright = (exif::Tag::Orientation, exif::Value::Short(vec![1]));
-        let maker = (
-            exif::Tag::Make,
-            exif::Value::Ascii(vec![b"FUJIFILM".to_vec()]),
-        );
+        let maker = (exif::Tag::Make, crate::details::tests::ascii("FUJIFILM"));
         let small = solid_jpeg(160, 120, [0; 3]);
         jpeg_with_thumbnail(jpg, &[upright, maker], Some((turn, &small)))
     }
 
     /// `jpg` as an editor saves it again with neither an orientation nor a thumbnail.
     fn saved_bare(jpg: &[u8]) -> Vec<u8> {
-        let model = (
-            exif::Tag::Model,
-            exif::Value::Ascii(vec![b"X100VI".to_vec()]),
-        );
+        let model = (exif::Tag::Model, crate::details::tests::ascii("X100VI"));
         jpeg_with_thumbnail(jpg, &[model], None)
     }
 

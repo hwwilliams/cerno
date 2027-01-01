@@ -20,9 +20,7 @@ use crate::picture::{
     MOST_CAMERA_PIXELS, RafSizes, invalid, is_bigger, raf_sizes, raw_size, size, srgb_picture,
     upright,
 };
-use crate::preview::{
-    camera_and_already, exif_block, jpeg_header, raf_preview_header, turned_already, whole_jpeg,
-};
+use crate::preview::{exif_block, jpeg_header, raf_preview_header, turned_already, whole_jpeg};
 use crate::settings::{MB, export_folder_shape, full_folder};
 use crate::sidecar::{sidecar_path, turn_and_fields};
 use crate::thumb::{Rgb, fit, rest_of_turn};
@@ -283,10 +281,8 @@ fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
         (None, Some(jpg)) => {
             let jpeg = whole_jpeg(jpg)?;
             // The sidecar's turn and crop count on the picture as the camera stored it.
-            let (camera, already) = camera_and_already(photo, &jpeg.header);
-            let shown = saved.orientation.unwrap_or(camera);
+            let (jpeg, shown, already) = jpeg.shown_as(photo, saved.orientation);
             let crop = crop.map(|crop| crop.upright(already));
-            let jpeg = jpeg.turned_by(Some(rest_of_turn(already, shown)));
             let (cut, framed) = cut_for(size(&jpeg).map_err(invalid)?, crop, jpeg.orientation);
             let rgb = srgb_picture(&jpeg, &cut, MOST_CAMERA_PIXELS)?;
             (rgb, Source::Jpeg, jpeg, cut.crops(), framed, shown)
