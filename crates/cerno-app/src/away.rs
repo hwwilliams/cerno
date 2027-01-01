@@ -115,11 +115,50 @@ impl Routes {
 
 #[cfg(test)]
 pub mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+
+    use super::Routes;
 
     /// Moves `file` to `to`, which is on another drive, and leaves a link to it in its place.
     pub fn link_away(file: &Path, to: &Path) {
         std::fs::rename(file, to).unwrap();
         std::os::unix::fs::symlink(to, file).unwrap();
+    }
+
+    #[test]
+    fn no_worker_takes_a_photo_while_one_looks_where_its_links_lead() {
+        let mut routes = Routes::default();
+        let (key, nas) = (Path::new("/shoot/a.jpg"), [PathBuf::from("/nas")]);
+        assert!(routes.takes(&[], key) && !routes.takes(&nas, key));
+        routes.claim(key.to_path_buf());
+        assert!(!routes.takes(&[], key) && !routes.takes(&nas, key));
+        assert!(routes.learn(key, &nas), "its drive has no workers yet");
+        assert!(!routes.takes(&[], key) && routes.takes(&nas, key));
+    }
+
+    #[test]
+    fn a_photo_forgotten_since_it_was_claimed_is_looked_at_again() {
+        let mut routes = Routes::default();
+        let (key, nas) = (Path::new("/shoot/a.jpg"), [PathBuf::from("/nas")]);
+        routes.claim(key.to_path_buf());
+        routes.forget(key);
+        assert!(!routes.learn(key, &nas));
+        assert!(!routes.knows(key) && routes.takes(&[], key));
+    }
+
+    #[test]
+    fn each_set_of_drives_gets_workers_once() {
+        let mut routes = Routes::default();
+        let nas = [PathBuf::from("/nas")];
+        let [a, b, c] = ["/shoot/a.jpg", "/shoot/b.jpg", "/shoot/c.jpg"].map(Path::new);
+        routes.claim(a.to_path_buf());
+        assert!(routes.learn(a, &nas));
+        routes.claim(b.to_path_buf());
+        assert!(!routes.learn(b, &nas));
+        // The workers stay when everything starts over.
+        routes.clear();
+        assert!(!routes.knows(a));
+        routes.claim(c.to_path_buf());
+        assert!(!routes.learn(c, &nas));
     }
 }
