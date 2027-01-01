@@ -29,9 +29,9 @@ Cerno runs on x86_64 computers with glibc 2.35 or later, as on Ubuntu 22.04. Pic
 | Fedora | `.rpm` | `sudo dnf install ./Cerno-<version>-x86_64.rpm` |
 | openSUSE | `.rpm` | `sudo zypper install --allow-unsigned-rpm ./Cerno-<version>-x86_64.rpm` |
 | Arch | `.pkg.tar.zst` | `sudo pacman -U ./Cerno-<version>-x86_64.pkg.tar.zst` |
-| Any other | `.AppImage` | `chmod +x Cerno-<version>-x86_64.AppImage`, then run the file |
+| Any other | `.AppImage` | `chmod +x Cerno-<version>-x86_64.AppImage`, then `./Cerno-<version>-x86_64.AppImage` |
 
-To open photos in Cerno from your file manager, install one of the packages. An AppImage isn't installed, so your system doesn't offer it as an app for photos. If the AppImage won't start on a system without FUSE, run it with `--appimage-extract-and-run`.
+The AppImage uses your system's display and graphics libraries. To open photos in Cerno from your file manager, install one of the packages. An AppImage isn't installed, so your system doesn't offer it as an app for photos. If the AppImage won't start on a system without FUSE, run it with `--appimage-extract-and-run`.
 
 ### macOS
 
@@ -51,7 +51,7 @@ Cerno tells you when a newer version is out, and lists what changed. The AppImag
 
 ### Open a folder
 
-Press **Open folder** to pick a folder of photos. With a Linux package, `cerno <folder>` in a terminal opens one too. You can also drop a folder on the window, except on Wayland. A folder shows its own photos and those in all its subfolders, sorted by the time they were taken. Click a subfolder in the tree to see only that part.
+Press **Open folder** to pick a folder of photos. With a Linux package, `cerno <folder>` in a terminal opens one too. You can also drop a folder on the window, except on Wayland. A folder shows its own photos and those in all its subfolders, sorted by the time they were taken. A photo that doesn't record that time is sorted by when its file last changed. A folder without subfolders sorts by name instead. Click a subfolder in the tree to see only that part. The export folder set in Settings is left out of the folders above it, so click it to see your exports.
 
 A RAF and a JPEG with the same name count as one photo, so a mark applies to both. JPEGs can also end in `.jpeg`, `.jpe` or `.jfif`, and JPEGs from other cameras work too. Cerno also shows GIF, PNG, WebP, SVG, BMP and ICO files as still pictures. You can't mark or edit those, so Cerno never moves or deletes one.
 
@@ -97,7 +97,7 @@ S puts two photos next to each other, and zoom and pan move both. Select two pho
 | Ctrl+Z (Cmd+Z) | Take back the last mark |
 | U, Shift+U | Go to the next or previous unmarked photo |
 
-In Settings, you give up to nine folders a name and a number key. Cerno goes on to the next photo after each mark, unless you turn that off. With several photos selected in the strip or grid, a mark goes to all of them.
+In Settings, you give up to nine folders a name and a number key. Press a photo's mark key again to clear the mark. Cerno goes on to the next photo after you add one, unless you turn that off. With several photos selected in the strip or grid, a mark goes to all of them.
 
 A delete mark is saved as a rating of -1, which is the usual "rejected" rating. [XMP sidecars](docs/xmp.md) describes everything Cerno writes.
 
@@ -109,11 +109,11 @@ The **Show** list under the folder tree shows all photos, only the unmarked ones
 
 ### Apply the marks
 
-Nothing moves until you say so. Press **Apply** under the **Show** list, or Ctrl+Enter (Cmd+Enter), to see the whole plan first. The plan covers the photos shown, and a box adds the marks in other folders. You can leave out a photo or a whole group. Photos marked for delete go to the system trash, and the others move to their folders.
+Nothing moves until you say so. Press **Apply** under the **Show** list, or Ctrl+Enter (Cmd+Enter), to see the whole plan first. The plan covers the photos shown, and a box adds the marks in other folders. You can leave out a photo or a whole group. Photos marked for delete go to the system trash, and the others move to their folders. Each photo's XMP sidecar goes with it, and a moved photo loses its move mark. Ctrl+Z (Cmd+Z) can't undo Apply. A photo that you restore from the trash still has its delete mark.
 
 ![The Apply marks dialog, listing the photos to delete and the photos to move](docs/screenshots/apply.jpg)
 
-A photo can have other files with its name that Cerno doesn't show, such as the video of a Live Photo. Those stay where they are, and the plan counts and names them.
+A photo can have other files with its name that Cerno doesn't show, such as the video of a Live Photo. Those stay where they are, and the plan doesn't list them.
 
 ### Clear the marks
 
@@ -125,7 +125,7 @@ A photo can have other files with its name that Cerno doesn't show, such as the 
 
 ### Turn and crop
 
-[ and ] turn a photo by 90°. C starts crop mode. Draw a free crop by dragging, or press C again to pick 3:2, 1:1, 4:5, 3:4 or 16:9 and move that box into place. Enter saves the crop, and it's applied when you export.
+[ and ] turn a photo by 90°. C starts crop mode. Draw a free crop by dragging, or press C again to pick 3:2, 1:1, 4:5, 3:4 or 16:9 and move that box into place. Enter saves the crop, and it's applied when you export. To remove a saved crop, press Backspace in crop mode.
 
 ![Crop mode, with the outside of the crop darkened and the ratios under the photo](docs/screenshots/crop.jpg)
 
@@ -133,15 +133,15 @@ A crop saved by another app, such as Lightroom, shows as a dashed outline. Expor
 
 ### Add a border
 
-B starts border mode. Pick a color, width and shape, and the shot details to show as text, in one of four layouts. You see the photo as it will be exported. With several photos selected, Save gives each one the border, with its own shot details.
+B starts border mode. Pick a color, width and shape, and the shot details to show as text, in one of four layouts. You see the photo as it will be exported. With several photos selected, Save gives each one the border, with its own shot details. The photo in the preview gets it too, even when it isn't selected. Backspace removes the border from the photo in the preview.
 
 ![Border mode, showing a white border with the camera and exposure as text](docs/screenshots/border.jpg)
 
 ### Export
 
-E exports this photo, the selected photos or the photos shown, as sRGB JPEGs. You pick a size, and a folder and pattern for the file names. A RAF and JPEG pair exports from the camera's JPEG, or you can have the RAF converted. Export runs in the background, so you can go on culling.
+E exports this photo, the selected photos or the photos shown, as sRGB JPEGs. You pick a size, and a folder and pattern for the file names. If a file with that name already exists, Cerno adds a number, unless you choose to skip the photo or replace the file. You can also leave out crops or borders with the **Apply crops** and **Add borders** boxes. A RAF and JPEG pair exports from the camera's JPEG, or you can have the RAF converted. Export runs in the background, so you can go on culling.
 
-Export removes the GPS location and the serial numbers of the camera and lens. Settings can remove more, or add your name and a copyright line.
+By default, export removes the GPS location and the serial numbers of the camera and lens. **Metadata** in Settings can keep them or remove more, and it can add your name and a copyright line. The export dialog says what will be removed, so check it before you share.
 
 ![The export dialog, with the choices of photos, size and folder](docs/screenshots/export.jpg)
 
@@ -172,11 +172,13 @@ Logs and crash reports stay on your computer. They name photos and folders, so r
 
 ## Build from source
 
-Install Rust and `cmake`. On an x86_64 computer, install `nasm` too. Then build Cerno and run it on a folder of photos:
+Install stable Rust, `cmake`, and a C compiler with its linker. On a Mac, the Xcode Command Line Tools give you the compiler and linker. On an x86_64 computer, install `nasm` too. Then get the source, build Cerno and run it, with your folder of photos in place of `~/Pictures`:
 
 ```sh
+git clone https://github.com/hwwilliams/cerno.git
+cd cerno
 cargo build --release
-target/release/cerno <folder>
+target/release/cerno ~/Pictures
 ```
 
 ## Report a problem
