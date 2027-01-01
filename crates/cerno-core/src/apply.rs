@@ -1951,6 +1951,17 @@ mod tests {
         (tmp, a, tempfile::tempdir().unwrap())
     }
 
+    /// A folder for a trash. With `across`, one on another disk, so each file is copied there. Only
+    /// Linux has such a disk for the tests.
+    fn trash_folder(across: bool) -> tempfile::TempDir {
+        #[cfg(target_os = "linux")]
+        if across {
+            return crate::file::tests::folder_on_another_disk();
+        }
+        let _ = across;
+        tempfile::tempdir().unwrap()
+    }
+
     #[test]
     fn a_photo_goes_to_the_trash_with_its_sidecar() {
         let (tmp, a, bin) = deleted();
@@ -2042,10 +2053,10 @@ mod tests {
                 fs::write(path.join("theirs"), "").unwrap();
             },
         ];
-        for (change, copies) in [(changes[0], false), (changes[0], true), (changes[1], false)] {
-            let (tmp, a, bin) = deleted();
+        for (change, across) in [(changes[0], false), (changes[0], true), (changes[1], false)] {
+            let (tmp, a, _) = deleted();
+            let bin = trash_folder(across);
             let trash = Trash::in_folder(bin.path().to_owned());
-            hooks::ONLY_COPIES.set(copies);
             let jpg = a.jpg().unwrap();
             let error = trash_with(&a, |path| {
                 if path == jpg {
@@ -2075,13 +2086,13 @@ mod tests {
     #[test]
     fn another_file_with_the_same_size_and_time_doesnt_go() {
         // While the RAF goes, or right before the JPEG goes. Once the JPEG went, only Linux can tell.
-        for (when, copies) in [("raf", false), ("raf", true), ("jpg", true), ("jpg", false)] {
-            if when == "jpg" && !copies && !cfg!(target_os = "linux") {
+        for (when, across) in [("raf", false), ("raf", true), ("jpg", true), ("jpg", false)] {
+            if when == "jpg" && !cfg!(target_os = "linux") {
                 continue;
             }
-            let (tmp, a, bin) = deleted();
+            let (tmp, a, _) = deleted();
+            let bin = trash_folder(across);
             let trash = Trash::in_folder(bin.path().to_owned());
-            hooks::ONLY_COPIES.set(copies);
             let error = trash_with(&a, |path| {
                 if path.extension().unwrap() == when {
                     put_another_at(a.jpg().unwrap(), "other");
@@ -2094,7 +2105,7 @@ mod tests {
             assert!(error.starts_with("a.jpg: it changed"), "{error}");
             assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
             let jpg = fs::read_to_string(a.jpg().unwrap()).unwrap();
-            assert_eq!(jpg, "other", "{when} {copies}");
+            assert_eq!(jpg, "other", "{when} {across}");
             assert!(all(bin.path()).is_empty());
         }
     }
@@ -2120,11 +2131,12 @@ mod tests {
     }
 
     /// As a FAT disk does, which keeps the time to two seconds.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_trash_that_keeps_no_exact_time_takes_a_photo() {
-        let (tmp, a, bin) = deleted();
+        let (tmp, a, _) = deleted();
+        let bin = trash_folder(true);
         let trash = Trash::in_folder(bin.path().to_owned());
-        hooks::ONLY_COPIES.set(true);
         let result = trash_with(&a, |path| {
             let trashed = trash.put(path)?;
             let file = fs::File::options()
@@ -2416,10 +2428,10 @@ mod tests {
     /// Another app gets to the new name right after the RAF does, and then the JPEG can't follow.
     #[test]
     fn a_file_that_comes_right_after_a_rename_is_never_taken_for_the_photos() {
-        for only_copies in [false, true] {
+        for no_safe_rename in [false, true] {
             let (tmp, a) = marked("./picks");
             let to = tempfile::tempdir().unwrap();
-            hooks::ONLY_COPIES.set(only_copies);
+            hooks::NO_SAFE_RENAME.set(no_safe_rename);
             let (theirs, jpg) = (tmp.path().join("theirs"), to.path().join("a.jpg"));
             fs::write(&theirs, "theirs").unwrap();
             hooks::on_rename(move |raf| {
@@ -2537,10 +2549,10 @@ mod tests {
 
     #[test]
     fn an_undo_never_moves_a_file_that_another_app_put_there() {
-        for only_copies in [false, true] {
+        for no_safe_rename in [false, true] {
             let (tmp, a) = marked("./picks");
             let to = tempfile::tempdir().unwrap();
-            hooks::ONLY_COPIES.set(only_copies);
+            hooks::NO_SAFE_RENAME.set(no_safe_rename);
             going(&a, to.path(), |going| {
                 let mut steps = Steps::default();
                 for file in a.images() {
@@ -2586,9 +2598,8 @@ mod tests {
         assert!(text.contains("\"4\""));
     }
 
-    /// As on a disk that can only copy, where the new sidecar isn't the file it was written as.
     #[test]
-    fn a_copied_sidecar_goes_again_when_the_move_fails() {
+    fn a_sidecar_goes_again_when_a_move_with_no_safe_rename_fails() {
         let tmp = folder(&[
             ("a.raf", "a.raf"),
             ("a.xmp", &OTHER_APP.replace("RATING", "2")),
@@ -2596,7 +2607,7 @@ mod tests {
         mark(tmp.path(), "./picks");
         let a = photo(tmp.path(), "a");
         let (to, before) = (tempfile::tempdir().unwrap(), all(tmp.path()));
-        hooks::ONLY_COPIES.set(true);
+        hooks::NO_SAFE_RENAME.set(true);
         going(&a, to.path(), |going| {
             let mut steps = Steps::default();
             going
