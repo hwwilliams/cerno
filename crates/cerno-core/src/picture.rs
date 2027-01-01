@@ -128,7 +128,14 @@ fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     let header = photo.jpg().map(jpeg_header);
     let stood_in = matches!(&header, Some(Err(e)) if refused(e));
     let header = header.and_then(Result::ok);
-    let preview = preview.turned_by(turned.or(header.and_then(|h| h.orientation)));
+    let already = header.map_or(1, |header| turned_already(photo, &header));
+    // A JPEG that was turned already asks for no turn of its own. Its RAF's preview still needs the
+    // one that the JPEG was given.
+    let own = match already {
+        1 => header.and_then(|header| header.orientation),
+        turn => Some(turn),
+    };
+    let preview = preview.turned_by(turned.or(own));
     // The bigger picture's size: the camera JPEG's, or for a photo with only a RAF, the raw's.
     // Only when it's bigger than the preview and of a size a picture can have.
     let bigger = match photo.jpg() {
@@ -136,7 +143,7 @@ fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
             let size =
                 (header.size).filter(|&size| is_bigger_within(size, (w, h), MOST_JPEG_PIXELS))?;
             // The camera's way round, as the preview is.
-            Some(upright(size, turned_already(photo, &header)))
+            Some(upright(size, already))
         }),
         None => raw_size(raf, (w, h)).filter(|&size| is_bigger(size, (w, h))),
     };
@@ -397,7 +404,7 @@ mod tests {
     use crate::colour::tests::{ADOBE, adobe_in_srgb, adobe_jpeg, near};
     use crate::preview::tests::{
         all, camera_jpeg, jpeg, photo, raf_claiming, raf_with, red_quarters, solid_jpeg,
-        upright_pair,
+        tagged_upright_pair, upright_pair,
     };
     use crate::thumb::{Turn, orient};
 
@@ -680,9 +687,13 @@ mod tests {
 
     #[test]
     fn a_pair_whose_jpeg_was_turned_upright_is_not_turned_again() {
-        for (orientation, upright) in UPRIGHT {
+        let pairs = UPRIGHT.into_iter().flat_map(|(orientation, upright)| {
+            [upright_pair(orientation), tagged_upright_pair(orientation)]
+                .map(|files| (orientation, upright, files))
+        });
+        for (orientation, upright, files) in pairs {
             let tmp = tempfile::tempdir().unwrap();
-            let p = photo(tmp.path(), &upright_pair(orientation));
+            let p = photo(tmp.path(), &files);
             // The RAF's preview shows when it holds enough, and the JPEG past that, as at 100%.
             let preview = load_picture(&p, px(600)).unwrap();
             let zoomed = load_picture(&p, px(1200)).unwrap();
@@ -701,19 +712,22 @@ mod tests {
         }
     }
 
-    /// Only a JPEG with no orientation counts as turned already, and only when it has the other shape
-    /// than a RAF preview that a quarter turn turns. Any other one is turned as before.
+    /// Only a JPEG with no orientation, or 1, counts as turned already, and only when it has the other
+    /// shape than a RAF preview that a quarter turn turns. Any other one is turned as before.
     #[test]
     fn a_jpeg_that_may_not_be_turned_already_is_turned_as_before() {
         let tmp = tempfile::tempdir().unwrap();
         let (red, blue) = ([200, 0, 0], [0, 0, 200]);
         let top = jpeg(800, 1200, |_, y| if y < 600 { red } else { blue });
         let left = jpeg(800, 800, |x, _| if x < 400 { red } else { blue });
+        let wide = jpeg(1200, 800, |x, _| if x < 600 { red } else { blue });
+        let at_left = [true, false, true, false];
         let at_bottom = [false, false, true, true];
-        let at_top = [true, true, false, false];
         for (name, raf_says, jpg, shown) in [
-            // Its own orientation counts, though its shape isn't the RAF's.
-            ("tagged", 8, camera_jpeg(&top, Some(1), None, 0), at_top),
+            // Its own turn counts, though its shape isn't the RAF's.
+            ("tagged", 8, camera_jpeg(&top, Some(3), None, 0), at_bottom),
+            // It has the RAF's shape, so its own 1 counts.
+            ("upright", 8, camera_jpeg(&wide, Some(1), None, 0), at_left),
             // A square one may be a crop, and gets the RAF's quarter turn.
             ("square", 8, left, at_bottom),
             // A crop of another shape, beside a RAF that a half turn turns.

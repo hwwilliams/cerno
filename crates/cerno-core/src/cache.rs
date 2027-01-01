@@ -21,7 +21,7 @@ use crate::file::folder_of;
 use crate::folders::cerno_folder;
 use crate::lock::Locked;
 use crate::pairing::Photo;
-use crate::preview::jpeg_header;
+use crate::preview::{jpeg_header, may_be_turned};
 use crate::recipe::RecipeSettings;
 use crate::sidecar::shown_orientation;
 use crate::thumb::{Rgb, Thumbnail, make_turned};
@@ -488,13 +488,14 @@ impl Inner {
                 tx.execute(&add, [])?;
             }
         }
-        // A thumbnail from before Cerno knew a JPEG that an editor turned upright may be turned
-        // twice. Only one with a sidecar's turn or a RAF's time can be, so those are made again.
-        // The column marks a cache that has had this done, and holds nothing.
-        if tx.prepare("SELECT upright FROM thumbs").is_err() {
+        // A thumbnail from before Cerno knew a JPEG that an editor turned upright may be on its
+        // side. Only a tall one, or one with a sidecar's turn or a RAF's time, can be, so those
+        // are made again. The column marks a cache that has had this done, and holds nothing.
+        if tx.prepare("SELECT upright_2 FROM thumbs").is_err() {
             tx.execute_batch(
-                "DELETE FROM thumbs WHERE turned IS NOT NULL OR raf IS NOT NULL;
-                 ALTER TABLE thumbs ADD COLUMN upright INTEGER;",
+                "DELETE FROM thumbs
+                     WHERE turned IS NOT NULL OR raf IS NOT NULL OR height > width;
+                 ALTER TABLE thumbs ADD COLUMN upright_2 INTEGER;",
             )?;
         }
         tx.commit()?;
@@ -830,11 +831,11 @@ impl Stamp {
     }
 }
 
-/// Whether the photo has a JPEG with no orientation of its own, so its RAF's counts, or would if it
-/// had one (`camera_orientation`).
+/// Whether the photo has a JPEG whose RAF has a say in its orientation, or would if it had one
+/// (`camera_orientation`).
 fn goes_by_raf(photo: &Photo) -> bool {
-    let own = |jpg| jpeg_header(jpg).is_ok_and(|header| header.orientation.is_some());
-    photo.jpg().is_some_and(|jpg| !own(jpg))
+    let by_raf = |jpg| jpeg_header(jpg).map_or(true, |header| may_be_turned(&header));
+    photo.jpg().is_some_and(by_raf)
 }
 
 /// The file the photo's thumbnail is made from: its JPEG, or its RAF if it has no JPEG, or
@@ -1080,30 +1081,37 @@ mod tests {
     }
 
     #[test]
-    fn a_thumbnail_that_may_have_been_turned_twice_is_made_again() {
+    fn a_thumbnail_that_may_be_on_its_side_is_made_again() {
         let tmp = tempfile::tempdir().unwrap();
-        // A JPEG with an orientation of its own, one without, and one with a turn in its sidecar.
-        let [own, none, turned] =
-            [("own", Some(1)), ("none", None), ("turned", Some(1))].map(|(name, orientation)| {
-                let dir = tmp.path().join(name);
-                fs::create_dir(&dir).unwrap();
-                let jpg = camera_jpeg(&solid_jpeg(64, 48, [200, 0, 0]), orientation, None, 0);
-                photo(&dir, &[("a.jpg", jpg)])
-            });
+        // A JPEG with an orientation of its own, one without, one with a turn in its sidecar, and one
+        // stored tall.
+        let [own, none, turned, tall] = [
+            ("own", Some(1), (64, 48)),
+            ("none", None, (64, 48)),
+            ("turned", Some(1), (64, 48)),
+            ("tall", Some(1), (48, 64)),
+        ]
+        .map(|(name, orientation, (width, height))| {
+            let dir = tmp.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            let jpg = solid_jpeg(width, height, [200, 0, 0]);
+            photo(&dir, &[("a.jpg", camera_jpeg(&jpg, orientation, None, 0))])
+        });
         crate::turn_photo(&turned, Turn::Right).unwrap();
         {
             // A cache as an earlier Cerno left it.
             let cache = open(tmp.path());
-            for p in [&own, &none, &turned] {
+            for p in [&own, &none, &turned, &tall] {
                 cache.thumbnail(p).unwrap();
             }
-            let old = "ALTER TABLE thumbs DROP COLUMN upright";
+            let old = "ALTER TABLE thumbs DROP COLUMN upright_2";
             with(&cache, |i| i.db.execute(old, [])).unwrap();
         }
         let cache = open(tmp.path());
         assert!(cache.get(&own).unwrap().is_some());
         assert_eq!(cache.get(&none).unwrap(), None);
         assert_eq!(cache.get(&turned).unwrap(), None);
+        assert_eq!(cache.get(&tall).unwrap(), None);
         // Only once.
         cache.thumbnail(&none).unwrap();
         drop(cache);

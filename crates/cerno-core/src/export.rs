@@ -617,7 +617,7 @@ mod tests {
     use crate::preview::Preview;
     use crate::preview::tests::{
         all, camera_jpeg, holds, jpeg, jpeg_with, photo, raf_claiming, raf_with, red_quarters,
-        solid_jpeg, upright_pair,
+        solid_jpeg, tagged_upright_pair, upright_pair,
     };
     use crate::recipe::tests::notes;
     use crate::settings::ShutterUnit;
@@ -859,8 +859,14 @@ mod tests {
 
     #[test]
     fn an_export_doesnt_turn_an_upright_jpeg_again() {
+        for files in [upright_pair(8), tagged_upright_pair(8)] {
+            exports_upright(&files);
+        }
+    }
+
+    fn exports_upright(files: &[(&str, Vec<u8>)]) {
         let tmp = tempfile::tempdir().unwrap();
-        let p = photo(tmp.path(), &upright_pair(8));
+        let p = photo(tmp.path(), files);
         let upright = [false, false, true, true];
         for (from_raf, size) in [(false, (800, 1200)), (true, (400, 600))] {
             assert_eq!(full_size(&p, from_raf, true).unwrap(), size);

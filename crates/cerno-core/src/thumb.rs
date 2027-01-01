@@ -385,7 +385,9 @@ fn encode(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, turbojpeg::
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preview::tests::{camera_jpeg, jpeg, photo, raf_with, solid_jpeg, upright_pair};
+    use crate::preview::tests::{
+        camera_jpeg, jpeg, photo, raf_with, solid_jpeg, tagged_upright_pair, upright_pair,
+    };
     use turbojpeg::{Compressor, Image, PixelFormat};
 
     const RED: [u8; 3] = [220, 30, 30];
@@ -477,8 +479,14 @@ mod tests {
 
     #[test]
     fn a_pair_whose_jpeg_was_turned_upright_has_an_upright_thumbnail() {
+        for files in [upright_pair(8), tagged_upright_pair(8)] {
+            upright_thumbnail_of(&files);
+        }
+    }
+
+    fn upright_thumbnail_of(files: &[(&str, Vec<u8>)]) {
         let tmp = tempfile::tempdir().unwrap();
-        let p = photo(tmp.path(), &upright_pair(8));
+        let p = photo(tmp.path(), files);
         let upright = make_thumbnail(&p).unwrap();
         assert_eq!((upright.width, upright.height), (341, 512));
         let (red, blue) = ([200, 0, 0], [0, 0, 200]);
@@ -501,6 +509,22 @@ mod tests {
         assert_eq!((t.width, t.height), (341, 512));
         let (red, blue) = ([200, 0, 0], [0, 0, 200]);
         assert!(shows(&t, 170, 10, blue) && shows(&t, 170, 500, red));
+    }
+
+    /// So it does when the editor writes orientation 1, with a RAF beside the JPEG or without
+    /// one (#592).
+    #[test]
+    fn a_tagged_upright_jpegs_flashpix_preview_is_left_out() {
+        let [raf, (name, upright)] = upright_pair(8);
+        let small = solid_jpeg(640, 480, [0, 200, 0]);
+        let jpg = camera_jpeg(&upright, Some(1), Some(&small), 1000);
+        for files in [vec![raf, (name, jpg.clone())], vec![(name, jpg)]] {
+            let tmp = tempfile::tempdir().unwrap();
+            let t = make_thumbnail(&photo(tmp.path(), &files)).unwrap();
+            assert_eq!((t.width, t.height), (341, 512), "{}", files.len());
+            let (red, blue) = ([200, 0, 0], [0, 0, 200]);
+            assert!(shows(&t, 170, 10, blue) && shows(&t, 170, 500, red));
+        }
     }
 
     /// An orientation from another app's sidecar may mirror the photo.
