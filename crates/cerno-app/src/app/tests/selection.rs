@@ -254,6 +254,22 @@ fn the_0_key_clears_marks_that_undo_is_still_putting_back() {
 }
 
 #[test]
+fn the_0_key_clears_the_current_photo_while_undo_is_still_putting_its_mark_back() {
+    let (tmp, mut app) = two_marked(&Mark::Delete);
+    app.marks_read_for = Duration::ZERO;
+    let writes = crate::marks::tests::hold_writes(&app.marks, &app.rows[0]);
+    select_all(&mut app);
+    app.mark(MarkKey::Clear);
+    app.undo();
+    app.selection.clear();
+    app.current.pick(&app.rows, 0);
+    assert!(app.marks.is_guessed(&app.rows[0].key));
+    app.mark(MarkKey::Clear);
+    drop(writes);
+    assert_eq!(marks_of_two(&tmp, &app), [None, Some(Mark::Delete)]);
+}
+
+#[test]
 fn a_write_that_fails_while_a_mark_key_waits_is_still_reported() {
     let (_tmp, mut app) = two_marked(&Mark::Delete);
     app.marks_read_for = waits::PATIENCE;

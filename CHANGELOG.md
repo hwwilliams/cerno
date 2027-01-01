@@ -15,6 +15,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - When a photo or a sidecar is a link to a drive that has stopped answering, the folder now opens without waiting for that drive. Changes to your other photos still show.
 - With photos selected, the key of a mark that they all have now clears it, also on a busy computer, once Cerno has read their marks.
 - After 0 and then undo, the key of a mark that the photos have again clears it.
+- After 0 and then undo, 0 on one of those photos clears its mark, also while Cerno is still writing the marks back. Before, the mark could come back.
 - A photo that Cerno left in a hidden folder, because it was stopped during a move, now gets its name back when you open the folder again.
 - On a disk such as an exFAT card on a Mac, stopping Cerno during a move no longer leaves part of a photo under its name.
 - With photos selected, Save in border mode no longer gives a border to a photo whose picture can't be shown. The message counts it with the other selected files that can't have one.

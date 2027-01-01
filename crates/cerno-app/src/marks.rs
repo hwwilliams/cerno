@@ -1741,6 +1741,21 @@ pub(crate) mod tests {
         Marks::without_worker().0
     }
 
+    /// Keeps the worker from writing what's queued after this, until what this gives is dropped. It waits
+    /// for a check of `row`'s picture that never answers, so it writes nothing for it.
+    pub fn hold_writes(marks: &Marks, row: &Row) -> mpsc::Sender<bool> {
+        let (answer, check) = mpsc::channel();
+        marks.queue([Edit::Border {
+            number: 0,
+            batch: 0,
+            key: row.key.clone(),
+            photo: row.photo.clone(),
+            border: None,
+            check: Some(check),
+        }]);
+        answer
+    }
+
     #[test]
     fn a_mark_that_has_come_back_is_taken_in_when_the_other_writes_take_too_long() {
         let tmp = tempfile::tempdir().unwrap();
