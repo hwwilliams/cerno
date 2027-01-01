@@ -19,9 +19,8 @@ use crate::sidecar::{shown_orientation, turn_of};
 use crate::thumb::{Rgb, decompressor, scale_for};
 use crate::view_only::{self, For};
 
-/// The most pixels a developed raw, a view-only file or a picture to copy may decode to. The view and
-/// an export allow a camera JPEG `MOST_CAMERA_PIXELS`. More means a damaged file, or one made to use
-/// up memory.
+/// The most pixels a developed raw or a view-only file may decode to. A camera JPEG may have
+/// `MOST_CAMERA_PIXELS`. More means a damaged file, or one made to use up memory.
 pub const MOST_PIXELS: usize = 8192 * 8192;
 
 /// The most pixels a JPEG may have before it's scaled. A JPEG's header can claim up to
@@ -29,9 +28,9 @@ pub const MOST_PIXELS: usize = 8192 * 8192;
 /// memory is refused here instead. The biggest camera JPEGs, about 100 MP, fit with room to spare.
 const MOST_JPEG_PIXELS: usize = 16_384 * 16_384;
 
-/// The most pixels the view and an export may decode a JPEG to. The biggest camera JPEGs, about
-/// 100 MP, fit whole. They show at 100% that way, and a small crop of one exports from it at nearly
-/// its own size.
+/// The most pixels the view, a copy and an export may decode a JPEG to. The biggest camera JPEGs,
+/// about 100 MP, fit whole. They show at 100% that way, Copy image gives all of one, and a small crop
+/// of one exports from it at nearly its own size.
 pub const MOST_CAMERA_PIXELS: usize = 16_384 * 8192;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -276,7 +275,7 @@ pub fn picture_to_copy(photo: &Photo, file: &Path) -> io::Result<Rgb> {
     } else {
         whole_jpeg(file)?.turned_for(photo, turned)
     };
-    srgb_picture(&jpeg, &Cut::whole(u32::MAX), MOST_PIXELS)
+    srgb_picture(&jpeg, &Cut::whole(u32::MAX), MOST_CAMERA_PIXELS)
 }
 
 /// The JPEG's picture as `cut` says, upright and in sRGB. It may decode to at most `most` pixels.
@@ -462,6 +461,17 @@ mod tests {
         assert_eq!(picture.full, (14_000, 10_000));
         // At 7/8, the biggest scale that stays within `MOST_CAMERA_PIXELS`.
         assert_eq!((picture.rgb.width, picture.rgb.height), (12_250, 8750));
+    }
+
+    #[test]
+    fn a_copy_of_a_100_mp_camera_jpeg_is_the_whole_of_it() {
+        // The size of a Fujifilm GFX100's JPEG.
+        let (width, height) = (11_648, 8736);
+        let tmp = tempfile::tempdir().unwrap();
+        let files = [("a.jpg", cerno_test_files::gray_jpeg(width, height))];
+        let p = photo(tmp.path(), &files);
+        let copied = picture_to_copy(&p, p.key().unwrap()).unwrap();
+        assert_eq!((copied.width, copied.height), (width as u32, height as u32));
     }
 
     #[test]
