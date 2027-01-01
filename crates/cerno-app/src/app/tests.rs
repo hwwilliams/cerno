@@ -6,6 +6,7 @@ mod crashes;
 mod export;
 mod filters;
 mod folders;
+mod keys;
 mod menu;
 mod pictures;
 mod plan;

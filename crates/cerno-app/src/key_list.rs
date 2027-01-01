@@ -162,6 +162,8 @@ impl KeyList {
         let Some(open) = &mut self.open else {
             return;
         };
+        // A held Enter or Space would press Done, as the list opens with the keyboard on it.
+        dialog::only_new_presses(ctx);
         let room = dialog::room(ctx);
         let modal = dialog::show(ctx, "key list", |ui| open.contents(ui, room));
         if modal.should_close() || modal.inner {
