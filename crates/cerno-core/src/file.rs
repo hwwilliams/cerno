@@ -251,10 +251,10 @@ pub(crate) fn replace(
 }
 
 /// Writes `contents` where the file at `path` is, as `replace` does, but never over a file that
-/// another app saves there meanwhile (#601). The old file goes into a hidden folder first, where
-/// it's looked at again, and the new one gets its name only while nothing else has it (D-210 gives
-/// the one exception). So the name is missing for a moment. `bring_back` gives the old file its name
-/// after a kill in that moment.
+/// another app saves there meanwhile (#601). The new file and the old one trade names, so neither
+/// name is ever missing. The old file is then looked at under its hidden name, and gets its own
+/// name back when an app has saved into it. `replace_aside` does this on a disk that can't swap
+/// two files.
 ///
 /// `still_wanted` is asked just before. `false` means that nothing was written, because it said no or
 /// because another file has the name by now.
@@ -267,7 +267,7 @@ pub(crate) fn replace_unless_saved(
     let mut temp = TempFile::holding(folder_of(path), permissions, contents)?;
     // The file as it is before `still_wanted` looks at it, so no save after that goes unseen.
     let old = match fs::symlink_metadata(path) {
-        // A folder would go into the hidden folder as a file does.
+        // A folder would trade names with the new file as a file does.
         Ok(meta) if meta.is_dir() => return Err(Errno::ISDIR.into()),
         Ok(meta) => Some((hold_open(path), meta)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -278,42 +278,90 @@ pub(crate) fn replace_unless_saved(
     }
     #[cfg(test)]
     hooks::run(&hooks::BEFORE_REPLACE, path);
-    // Synced here, so the new name is safe before the old file is deleted.
-    let mut place = || match temp.place(path) {
+    let Some((open, old)) = old else {
+        return place_unless_taken(&mut temp, path);
+    };
+    // Taken before the swap, for `put_back` to know the new file by.
+    let new = Stamp::of_meta(&temp.file.metadata()?);
+    match swap(&temp.path, path) {
+        Ok(()) => {
+            // Synced here, so the new name is safe before the old file is deleted.
+            sync_folder(path);
+            // The hidden name is the old file's now, and dropping `temp` deletes it.
+            if is_unchanged(&temp.path, &old, open.as_ref()).unwrap_or(false) {
+                return Ok(true);
+            }
+            Kept(Some(temp)).put_back(path, &old.permissions(), contents, |at| {
+                Ok(Stamp::of_meta(&fs::symlink_metadata(at)?) == new)
+            })?;
+            Ok(false)
+        }
+        Err(e) if e == Errno::NOENT => place_unless_taken(&mut temp, path),
+        Err(e) if CANT_REFUSE.contains(&e) => replace_aside(temp, path, &old, open),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Does what `replace_unless_saved` does on a disk that can't swap two files, such as an NFS one on
+/// Linux. The old file goes into a hidden folder first, where it's looked at, and the new one gets
+/// its name only while nothing else has it (D-210 gives the one exception). So the name is missing
+/// for a moment. After a kill in that moment, the old file stays in the hidden folder, and
+/// `bring_back` gives it its name only when Cerno scans the folder as a shoot.
+fn replace_aside(
+    mut temp: TempFile,
+    path: &Path,
+    old: &fs::Metadata,
+    open: Option<File>,
+) -> io::Result<bool> {
+    let mut written = false;
+    let removed = remove_if(path, |hidden| {
+        let unchanged = is_unchanged(hidden, old, open.as_ref());
+        // It's closed before the delete. An NFS disk would keep a file that is open.
+        drop(open);
+        if !unchanged? {
+            return Ok(false);
+        }
+        // The old file goes either way. A file that another app has saved under the name meanwhile
+        // would have replaced it too.
+        written = place_unless_taken(&mut temp, path)?;
+        Ok(true)
+    });
+    match removed {
+        Ok(_) => Ok(written),
+        // It went before it could be moved.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => place_unless_taken(&mut temp, path),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether `at` holds the file that was `old`, with nothing saved into it since.
+fn is_unchanged(at: &Path, old: &fs::Metadata, open: Option<&File>) -> io::Result<bool> {
+    let there = fs::symlink_metadata(at)?;
+    // A disk may give a renamed file another number. The open file still tells which it is.
+    let now = open.and_then(|open| open.metadata().ok());
+    Ok(
+        Id::of_meta(&there) == Id::of_meta(now.as_ref().unwrap_or(old))
+            && Stamp::of_meta(&there).same_content(Stamp::of_meta(old)),
+    )
+}
+
+/// Gives `temp` the name `path`, unless another file has it by now. Gives whether it did.
+fn place_unless_taken(temp: &mut TempFile, path: &Path) -> io::Result<bool> {
+    match temp.place(path) {
         Ok(_) => {
             sync_folder(path);
             Ok(true)
         }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        Err(e) => Err(e),
-    };
-    match old {
-        None => place(),
-        Some((open, old)) => {
-            let mut written = false;
-            let removed = remove_if(path, |hidden| {
-                let there = fs::symlink_metadata(hidden)?;
-                // A disk may give a renamed file another number. The open file still tells which it is.
-                let now = open.as_ref().and_then(|open| open.metadata().ok());
-                let unchanged = Id::of_meta(&there) == Id::of_meta(now.as_ref().unwrap_or(&old))
-                    && Stamp::of_meta(&there).same_content(Stamp::of_meta(&old));
-                // It's closed before the delete. An NFS disk would keep a file that is open.
-                drop(open);
-                if !unchanged {
-                    return Ok(false);
-                }
-                // The old file goes either way. A file that another app has saved under the name
-                // meanwhile would have replaced it too.
-                written = place()?;
-                Ok(true)
-            });
-            match removed {
-                Ok(_) => Ok(written),
-                // It went before it could be moved.
-                Err(e) if e.kind() == io::ErrorKind::NotFound => place(),
-                Err(e) => Err(e),
-            }
+        // Some disks report a file saved just now this way. Unlike a name that Cerno has only
+        // claimed, it holds something.
+        Err(e)
+            if e.to_string() == new_name_taken().to_string()
+                && fs::symlink_metadata(path).is_ok_and(|there| there.len() > 0) =>
+        {
+            Ok(false)
         }
+        Err(e) => Err(e),
     }
 }
 
@@ -1296,14 +1344,14 @@ pub(crate) mod hooks {
         /// Every rename is a new link, as on a disk that has those and nothing better.
         pub(crate) static ONLY_LINKS: Cell<bool> = const { Cell::new(false) };
         pub(super) static BEFORE_CHECK: Act = const { RefCell::new(None) };
-        pub(super) static AFTER_COPY: Act = const { RefCell::new(None) };
+        pub(crate) static AFTER_COPY: Act = const { RefCell::new(None) };
         pub(crate) static AFTER_CHECK: Act = const { RefCell::new(None) };
         pub(crate) static AFTER_HIDE: Act = const { RefCell::new(None) };
         /// The disk fails whenever a folder is synced.
         pub(crate) static NO_SYNC: Cell<bool> = const { Cell::new(false) };
         pub(super) static AFTER_RENAME: Act = const { RefCell::new(None) };
         pub(crate) static BEFORE_REPLACE: Act = const { RefCell::new(None) };
-        pub(super) static AFTER_CLAIM: Act = const { RefCell::new(None) };
+        pub(crate) static AFTER_CLAIM: Act = const { RefCell::new(None) };
     }
 
     /// Has `act` called with the path of each file that is copied whole or has a second link, before

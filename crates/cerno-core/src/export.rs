@@ -1596,10 +1596,13 @@ mod tests {
             |to| saved_by_another_app(to, "theirs"),
             |to| fs::write(to, "theirs").unwrap(),
         ];
-        for (this, save) in [true, false]
-            .map(|this| saves.map(|save| (this, save)))
-            .concat()
+        for (this, save, links) in [true, false]
+            .map(|this| saves.map(|save| [false, true].map(|links| (this, save, links))))
+            .into_iter()
+            .flatten()
+            .flatten()
         {
+            hooks::ONLY_LINKS.set(links);
             fs::write(&to, "old").unwrap();
             let if_taken = match this {
                 true => IfTaken::ReplaceThis(Found::at(&to).unwrap().unwrap()),
@@ -1608,6 +1611,7 @@ mod tests {
             hooks::on_replace(save);
             let e = export_to(&p, &sized(None, false), &to, if_taken).unwrap_err();
             hooks::BEFORE_REPLACE.take();
+            hooks::ONLY_LINKS.set(false);
             assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{this}: {e}");
             assert!(!is_own_file_error(&e), "{this}: {e}");
             assert_eq!(fs::read(&to).unwrap(), b"theirs", "{this}");
@@ -1623,9 +1627,11 @@ mod tests {
         let to = out.path().join("taken.jpg");
         fs::write(&to, "old").unwrap();
         let found = Found::at(&to).unwrap().unwrap();
+        hooks::ONLY_LINKS.set(true);
         hooks::on_hide(|to| fs::write(to, "theirs").unwrap());
         let e = export_to(&p, &sized(None, false), &to, IfTaken::ReplaceThis(found)).unwrap_err();
         hooks::AFTER_HIDE.take();
+        hooks::ONLY_LINKS.set(false);
         assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
         assert_eq!(fs::read(&to).unwrap(), b"theirs");
         assert_eq!(names(out.path()), ["taken.jpg"]);
@@ -1650,6 +1656,109 @@ mod tests {
             assert_eq!(fs::read(&to).unwrap(), b"theirs");
             assert_eq!(names(out.path()), ["taken.jpg"]);
         }
+    }
+
+    #[test]
+    fn replace_never_moves_the_old_file_aside_on_a_disk_that_swaps_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("taken.jpg");
+        fs::write(&to, "old").unwrap();
+        // A kill while it was aside would leave its name with no file.
+        hooks::on_hide(|to| panic!("{} was moved aside", to.display()));
+        export_to(&p, &sized(None, false), &to, IfTaken::Replace).unwrap();
+        hooks::AFTER_HIDE.take();
+        assert_eq!(decoded_size(&fs::read(&to).unwrap()), (60, 40));
+        assert_eq!(names(out.path()), ["taken.jpg"]);
+    }
+
+    #[test]
+    fn a_file_saved_as_the_export_takes_its_name_is_kept_on_a_disk_with_no_safe_rename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("taken.jpg");
+        // A disk with hard links links the export under the name. One without them claims the name.
+        for links in [true, false] {
+            let set = match links {
+                true => &hooks::ONLY_LINKS,
+                false => &hooks::NO_SAFE_RENAME,
+            };
+            set.set(true);
+            fs::write(&to, "old").unwrap();
+            let save = |to: &Path| saved_by_another_app(to, "theirs");
+            match links {
+                true => hooks::on_copy(save),
+                false => hooks::on_claim(save),
+            }
+            let e = export_to(&p, &sized(None, false), &to, IfTaken::Replace).unwrap_err();
+            hooks::AFTER_COPY.take();
+            hooks::AFTER_CLAIM.take();
+            set.set(false);
+            assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{links}: {e}");
+            assert_eq!(fs::read(&to).unwrap(), b"theirs", "{links}");
+            assert_eq!(names(out.path()), ["taken.jpg"], "{links}");
+        }
+    }
+
+    #[test]
+    fn another_file_with_the_old_ones_size_and_time_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("taken.jpg");
+        fs::write(&to, "old").unwrap();
+        // As a copy that keeps the file's time does.
+        hooks::on_replace(|to| {
+            let modified = fs::metadata(to).unwrap().modified().unwrap();
+            saved_by_another_app(to, "new");
+            let file = fs::File::options().write(true).open(to).unwrap();
+            file.set_modified(modified).unwrap();
+        });
+        export_to(&p, &sized(None, false), &to, IfTaken::Replace).unwrap_err();
+        hooks::BEFORE_REPLACE.take();
+        assert_eq!(fs::read(&to).unwrap(), b"new");
+        assert_eq!(names(out.path()), ["taken.jpg"]);
+    }
+
+    #[test]
+    fn a_file_saved_while_replace_puts_one_back_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("taken.jpg");
+        fs::write(&to, "old").unwrap();
+        // One save before the names are swapped, and one before they're swapped back.
+        let mut saves = ["theirs", "later"].into_iter();
+        hooks::on_replace(move |to| saved_by_another_app(to, saves.next().unwrap()));
+        let e = export_to(&p, &sized(None, false), &to, IfTaken::Replace).unwrap_err();
+        hooks::BEFORE_REPLACE.take();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
+        assert_eq!(fs::read(&to).unwrap(), b"later");
+        assert_eq!(names(out.path()), ["taken.jpg"]);
+    }
+
+    #[test]
+    fn the_old_file_stays_when_the_name_claimed_for_the_export_is_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("taken.jpg");
+        fs::write(&to, "old").unwrap();
+        hooks::NO_SAFE_RENAME.set(true);
+        // Only the first claim. The old file needs one too, to get its name back.
+        let mut deleted = false;
+        hooks::on_claim(move |to| {
+            if !std::mem::replace(&mut deleted, true) {
+                fs::remove_file(to).unwrap();
+            }
+        });
+        export_to(&p, &sized(None, false), &to, IfTaken::Replace).unwrap_err();
+        hooks::AFTER_CLAIM.take();
+        hooks::NO_SAFE_RENAME.set(false);
+        assert_eq!(fs::read(&to).unwrap(), b"old");
+        assert_eq!(names(out.path()), ["taken.jpg"]);
     }
 
     #[test]
