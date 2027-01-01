@@ -73,18 +73,23 @@ impl Preview {
 /// layout. A half turn leaves the shape as it was, so it can't be told apart. `jpeg` is what the
 /// JPEG's header says.
 pub(crate) fn turned_already(photo: &Photo, jpeg: &JpegHeader) -> u16 {
-    let told = || {
-        photo.jpg()?;
-        if jpeg.orientation.is_some() {
-            return None;
-        }
-        let raf = raf_preview_header(photo.raf()?).ok()?;
+    camera_and_already(photo, jpeg).1
+}
+
+/// The orientation the camera gave the photo, as `camera_orientation` does, and `turned_already`, from
+/// one read of the RAF. Read apart, another app that takes the RAF away between the two would leave
+/// them at odds, and an export would turn the JPEG twice. `jpeg` is what the JPEG's header says.
+pub(crate) fn camera_and_already(photo: &Photo, jpeg: &JpegHeader) -> (u16, u16) {
+    let raf = (photo.raf().filter(|_| jpeg.orientation.is_none()))
+        .and_then(|raf| raf_preview_header(raf).ok());
+    let camera = (jpeg.orientation).or_else(|| raf?.orientation).unwrap_or(1);
+    let already = raf.and_then(|raf| {
         let turn = raf.orientation.filter(|o| (5..=8).contains(o))?;
         // Whether it's wider than tall. A square one is neither.
         let wide = |(width, height): (u32, u32)| (width != height).then_some(width > height);
         (wide(jpeg.size?)? != wide(raf.size?)?).then_some(turn)
-    };
-    told().unwrap_or(1)
+    });
+    (camera, already.unwrap_or(1))
 }
 
 /// The preview to make the photo's thumbnail from. A JPEG's FlashPix preview comes first. A

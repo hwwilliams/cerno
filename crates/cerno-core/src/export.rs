@@ -20,7 +20,9 @@ use crate::picture::{
     MOST_CAMERA_PIXELS, RafSizes, invalid, is_bigger, raf_sizes, raw_size, size, srgb_picture,
     upright,
 };
-use crate::preview::{exif_block, jpeg_header, raf_preview_header, turned_already, whole_jpeg};
+use crate::preview::{
+    camera_and_already, exif_block, jpeg_header, raf_preview_header, turned_already, whole_jpeg,
+};
 use crate::settings::{MB, export_folder_shape, full_folder};
 use crate::sidecar::{sidecar_path, turn_and_fields};
 use crate::thumb::{Rgb, fit, rest_of_turn};
@@ -154,12 +156,13 @@ fn frame(
     Some((BorderFrame::new(&border, &words, picture), lacks))
 }
 
-/// The orientation to turn the photo's files by, and what its sidecar holds: the crop when `crop` asks
-/// for it, and the border when `border` does. A sidecar that can't be read is an error, so that no photo
+/// The orientation to turn the photo's files by, and what its sidecar holds: its turn, the crop when
+/// `crop` asks for it, and the border when `border` does. A sidecar that can't be read is an error, so that no photo
 /// is exported without its turn, its crop or its border by mistake.
 fn saved_for(photo: &Photo, crop: bool, border: bool) -> io::Result<(Option<u16>, Fields)> {
     let (turned, saved) = turn_and_fields(photo)?;
     let asked = Fields {
+        orientation: saved.orientation,
         crop: saved.crop.filter(|_| crop),
         border: saved.border.filter(|_| border),
         ..Fields::default()
@@ -246,7 +249,7 @@ struct Made {
     source: Source,
     /// The EXIF block of the JPEG the picture came from: the camera JPEG, or the RAF's preview.
     exif: Option<Vec<u8>>,
-    /// Whether the picture was turned from the way it was stored, cropped, or given a border.
+    /// Whether the picture was turned from the way the camera stored it, cropped, or given a border.
     moved: bool,
     /// Whether the photo has a crop that wasn't applied, because it's tilted or damaged.
     uncropped: bool,
@@ -276,16 +279,17 @@ fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
         (Cut::new(stored, crop, long), framed)
     };
     let raf = start_raf(photo, export.from_raf);
-    let (rgb, source, jpeg, cropped, framed) = match (raf, photo.jpg()) {
+    let (rgb, source, jpeg, cropped, framed, shown) = match (raf, photo.jpg()) {
         (None, Some(jpg)) => {
             let jpeg = whole_jpeg(jpg)?;
-            // The sidecar's crop counts on the picture as the camera stored it.
-            let already = turned_already(photo, &jpeg.header);
+            // The sidecar's turn and crop count on the picture as the camera stored it.
+            let (camera, already) = camera_and_already(photo, &jpeg.header);
+            let shown = saved.orientation.unwrap_or(camera);
             let crop = crop.map(|crop| crop.upright(already));
-            let jpeg = jpeg.turned_by(turned.map(|shown| rest_of_turn(already, shown)));
+            let jpeg = jpeg.turned_by(Some(rest_of_turn(already, shown)));
             let (cut, framed) = cut_for(size(&jpeg).map_err(invalid)?, crop, jpeg.orientation);
             let rgb = srgb_picture(&jpeg, &cut, MOST_CAMERA_PIXELS)?;
-            (rgb, Source::Jpeg, jpeg, cut.crops(), framed)
+            (rgb, Source::Jpeg, jpeg, cut.crops(), framed, shown)
         }
         (Some(raf), _) => {
             let RafSizes {
@@ -302,7 +306,8 @@ fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
                 let rgb = develop_raw(raf, &preview, size, &cut, export.sharpen)?;
                 (rgb, Source::Raw)
             };
-            (rgb, source, preview, cut.crops(), framed)
+            let shown = preview.orientation;
+            (rgb, source, preview, cut.crops(), framed, shown)
         }
         (None, None) => unreachable!("a photo has a RAF or a JPEG"),
     };
@@ -317,7 +322,8 @@ fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
         rgb,
         source,
         exif: exif_block(&jpeg.jpeg),
-        moved: jpeg.orientation != 1 || cropped || bordered,
+        // A JPEG that was turned already is moved though nothing turns it here.
+        moved: shown != 1 || cropped || bordered,
         uncropped: saved.crop.is_some() && crop.is_none(),
         lacks_details,
     })
@@ -849,7 +855,19 @@ mod tests {
             let (rgb, _) = export_picture(&p, &sized(None, from_raf)).unwrap();
             assert_eq!((rgb.width, rgb.height), size);
             assert_eq!(red_quarters(&rgb), upright, "{from_raf}");
+            // The camera's focus and face positions don't fit it.
+            let made = made_picture(&p, &sized(None, from_raf)).unwrap();
+            assert!(made.moved, "{from_raf}");
         }
+        // A turn in the sidecar back to the camera's layout, where the red half is on the left.
+        crate::turn_photo(&p, Turn::Right).unwrap();
+        for (from_raf, size) in [(false, (1200, 800)), (true, (600, 400))] {
+            let made = made_picture(&p, &sized(None, from_raf)).unwrap();
+            assert_eq!((made.rgb.width, made.rgb.height), size);
+            assert_eq!(red_quarters(&made.rgb), [true, false, true, false]);
+            assert!(!made.moved, "{from_raf}");
+        }
+        crate::turn_photo(&p, Turn::Left).unwrap();
         // A crop counts on the picture as the camera stored it. Its left half is the red one.
         crate::write_crop(&p, Crop::new([0.0, 0.0, 0.5, 1.0])).unwrap();
         for (from_raf, size) in [(false, (800, 600)), (true, (400, 300))] {
