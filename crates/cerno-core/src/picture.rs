@@ -13,7 +13,7 @@ use crate::develop::{cut_to_shape, develop_raw};
 use crate::file::refused;
 use crate::pairing::Photo;
 use crate::preview::{
-    Preview, camera_orientation, jpeg_header, raf_preview, raf_raw_size, whole_jpeg,
+    Preview, camera_orientation, jpeg_header, raf_preview, raf_raw_size, turned_already, whole_jpeg,
 };
 use crate::sidecar::{shown_orientation, turn_of};
 use crate::thumb::{Rgb, decompressor, scale_for};
@@ -104,6 +104,7 @@ fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     let turned = shown_orientation(photo);
     let Some(raf) = photo.raf() else {
         return whole(
+            photo,
             photo.jpg().expect("a photo has a RAF or a JPEG"),
             turned,
             wanted,
@@ -115,7 +116,7 @@ fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
         (Err(e), Some(jpg)) => {
             // The RAF may still say which way up it is, for a JPEG that doesn't.
             let turned = turned.or_else(|| camera_orientation(photo).ok());
-            let picture = whole(jpg, turned, wanted)?;
+            let picture = whole(photo, jpg, turned, wanted)?;
             return Ok(Picture {
                 stood_in: refused(&e),
                 ..picture
@@ -127,28 +128,32 @@ fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     let header = photo.jpg().map(jpeg_header);
     let stood_in = matches!(&header, Some(Err(e)) if refused(e));
     let header = header.and_then(Result::ok);
-    let preview = preview.turned_by(turned.or(header.as_ref().and_then(|h| h.orientation)));
+    let preview = preview.turned_by(turned.or(header.and_then(|h| h.orientation)));
     // The bigger picture's size: the camera JPEG's, or for a photo with only a RAF, the raw's.
     // Only when it's bigger than the preview and of a size a picture can have.
     let bigger = match photo.jpg() {
-        Some(_) => (header.and_then(|h| h.size))
-            .filter(|&size| is_bigger_within(size, (w, h), MOST_JPEG_PIXELS)),
+        Some(_) => header.and_then(|header| {
+            let size =
+                (header.size).filter(|&size| is_bigger_within(size, (w, h), MOST_JPEG_PIXELS))?;
+            // The camera's way round, as the preview is.
+            Some(upright(size, turned_already(photo, &header)))
+        }),
         None => raw_size(raf, (w, h)).filter(|&size| is_bigger(size, (w, h))),
     };
     let full = upright(bigger.unwrap_or((w, h)), preview.orientation);
     let long = wanted.long(full);
-    // More than the preview holds shows the camera JPEG, or the preview if that won't load. It's
-    // turned as the preview is, so a JPEG with no orientation doesn't turn the photo on zoom.
+    // More than the preview holds shows the camera JPEG, or the preview if that won't load. It shows
+    // as the preview does, so a JPEG with no orientation doesn't turn the photo on zoom.
     if let Some(jpg) = photo.jpg()
         && bigger.is_some()
         && long > w.max(h)
-        && let Ok(picture) = whole(jpg, Some(preview.orientation), wanted)
+        && let Ok(picture) = whole(photo, jpg, Some(preview.orientation), wanted)
     {
         return Ok(picture);
     }
     let rgb = match (picture(&preview, long), photo.jpg()) {
         (Ok(rgb), _) => rgb,
-        (Err(_), Some(jpg)) => return whole(jpg, Some(preview.orientation), wanted),
+        (Err(_), Some(jpg)) => return whole(photo, jpg, Some(preview.orientation), wanted),
         (Err(e), None) => return Err(invalid(e)),
     };
     let raw_only = photo.jpg().is_none() && bigger.is_some();
@@ -242,16 +247,18 @@ pub(crate) fn raf_sizes(raf: &Path, turned: Option<u16>) -> io::Result<RafSizes>
     })
 }
 
-/// The JPEG's picture, turned by its own orientation, or by `turned` when it's given.
-fn whole(jpg: &Path, turned: Option<u16>, wanted: Size) -> io::Result<Picture> {
-    let jpeg = whole_jpeg(jpg)?.turned_by(turned);
+/// The picture of the photo's JPEG, `jpg`, turned by its own orientation, or shown as `turned` says
+/// when it's given.
+fn whole(photo: &Photo, jpg: &Path, turned: Option<u16>, wanted: Size) -> io::Result<Picture> {
+    let jpeg = whole_jpeg(jpg)?.turned_for(photo, turned);
     let full = upright(size(&jpeg).map_err(invalid)?, jpeg.orientation);
     let rgb = picture(&jpeg, wanted.long(full)).map_err(invalid)?;
     Ok(Picture {
         rgb,
         full,
         preview: None,
-        orientation: jpeg.orientation,
+        // The camera's way up, which a crop and a focus point count on.
+        orientation: turned.unwrap_or(jpeg.orientation),
         stood_in: false,
     })
 }
@@ -263,16 +270,13 @@ pub fn picture_to_copy(photo: &Photo, file: &Path) -> io::Result<Rgb> {
         return view_only::picture(format, path, Size::long_side(u32::MAX), For::Picture)
             .map(|picture| picture.rgb);
     }
+    let turned = turn_of(photo);
     let jpeg = if photo.raf() == Some(file) {
-        raf_preview(file)?
+        raf_preview(file)?.turned_by(turned)
     } else {
-        whole_jpeg(file)?
+        whole_jpeg(file)?.turned_for(photo, turned)
     };
-    srgb_picture(
-        &jpeg.turned_by(turn_of(photo)),
-        &Cut::whole(u32::MAX),
-        MOST_PIXELS,
-    )
+    srgb_picture(&jpeg, &Cut::whole(u32::MAX), MOST_PIXELS)
 }
 
 /// The JPEG's picture as `cut` says, upright and in sRGB. It may decode to at most `most` pixels.
@@ -392,7 +396,8 @@ mod tests {
     use super::*;
     use crate::colour::tests::{ADOBE, adobe_in_srgb, adobe_jpeg, near};
     use crate::preview::tests::{
-        all, camera_jpeg, jpeg, photo, raf_claiming, raf_with, solid_jpeg,
+        all, camera_jpeg, jpeg, photo, raf_claiming, raf_with, red_quarters, solid_jpeg,
+        upright_pair,
     };
     use crate::thumb::{Turn, orient};
 
@@ -665,6 +670,74 @@ mod tests {
         assert_eq!(picture.orientation, 8);
         // The JPEG is smaller than the preview, so 100% is the preview's size, turned.
         assert_eq!(load_picture(&p, px(600)).unwrap().full, (400, 600));
+    }
+
+    /// Red at the top, for a photo that orientation 6 turns upright, or at the bottom for 8.
+    const UPRIGHT: [(u16, [bool; 4]); 2] = [
+        (6, [true, true, false, false]),
+        (8, [false, false, true, true]),
+    ];
+
+    #[test]
+    fn a_pair_whose_jpeg_was_turned_upright_is_not_turned_again() {
+        for (orientation, upright) in UPRIGHT {
+            let tmp = tempfile::tempdir().unwrap();
+            let p = photo(tmp.path(), &upright_pair(orientation));
+            // The RAF's preview shows when it holds enough, and the JPEG past that, as at 100%.
+            let preview = load_picture(&p, px(600)).unwrap();
+            let zoomed = load_picture(&p, px(1200)).unwrap();
+            assert_eq!((preview.rgb.width, preview.rgb.height), (400, 600));
+            assert_eq!((zoomed.rgb.width, zoomed.rgb.height), (800, 1200));
+            for picture in [preview, zoomed] {
+                assert_eq!(picture.full, (800, 1200), "{orientation}");
+                assert_eq!(picture.orientation, orientation);
+                assert_eq!(red_quarters(&picture.rgb), upright, "{orientation}");
+            }
+            for file in [p.jpg().unwrap(), p.raf().unwrap()] {
+                let copied = picture_to_copy(&p, file).unwrap();
+                assert!(copied.width < copied.height, "{}", file.display());
+                assert_eq!(red_quarters(&copied), upright, "{}", file.display());
+            }
+        }
+    }
+
+    /// A turn in the sidecar counts on the picture as the camera stored it, so it turns the upright
+    /// JPEG as far as it turns the RAF's preview.
+    #[test]
+    fn a_turn_turns_an_upright_jpeg_with_its_raf() {
+        for (orientation, _) in UPRIGHT {
+            let tmp = tempfile::tempdir().unwrap();
+            let p = photo(tmp.path(), &upright_pair(orientation));
+            for _ in 0..4 {
+                crate::turn_photo(&p, Turn::Right).unwrap();
+                let preview = load_picture(&p, px(600)).unwrap();
+                let zoomed = load_picture(&p, px(1200)).unwrap();
+                assert_eq!(zoomed.full, preview.full, "{orientation}");
+                assert_eq!(zoomed.rgb.width.max(zoomed.rgb.height), 1200);
+                assert_eq!(
+                    zoomed.rgb.width < zoomed.rgb.height,
+                    preview.rgb.width < preview.rgb.height,
+                    "{orientation}"
+                );
+                assert_eq!(red_quarters(&zoomed.rgb), red_quarters(&preview.rgb));
+            }
+        }
+    }
+
+    #[test]
+    fn an_upright_jpeg_standing_in_for_a_damaged_preview_is_not_turned_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [(raf, mut bytes), jpg] = upright_pair(8);
+        // The preview still says its size and orientation, but its picture is cut off. It starts
+        // 100 bytes into the RAF.
+        let mut preview = bytes.split_off(100);
+        let scan = preview.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+        preview.truncate(scan + 20);
+        let p = photo(tmp.path(), &[(raf, raf_with(&preview)), jpg]);
+        let picture = load_picture(&p, px(600)).unwrap();
+        assert_eq!((picture.rgb.width, picture.rgb.height), (400, 600));
+        assert_eq!(red_quarters(&picture.rgb), [false, false, true, true]);
+        assert_eq!(picture.orientation, 8);
     }
 
     #[test]

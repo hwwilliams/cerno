@@ -11,6 +11,7 @@ use std::path::Path;
 use exif::{In, Reader, Tag};
 
 use crate::pairing::Photo;
+use crate::thumb::rest_of_turn;
 
 /// The most a FlashPix preview may hold. More is a damaged file.
 const MOST_PREVIEW_BYTES: usize = 16 << 20;
@@ -31,16 +32,59 @@ pub(crate) struct Preview {
     /// The photo's own width and height, before rotation. A preview of another shape has black
     /// bars to cut off. `None` when the preview is the photo itself.
     pub shape: Option<(u32, u32)>,
-    /// The EXIF orientation, from 1 to 8. The preview is stored unrotated.
+    /// The EXIF orientation that turns the preview upright, from 1 to 8.
     pub orientation: u16,
+    /// What the header of the JPEG it came from says of that JPEG's picture.
+    pub header: JpegHeader,
 }
 
 impl Preview {
+    /// A preview that its own header turns, or that stays as stored when the header has no
+    /// orientation.
+    pub fn new(jpeg: Vec<u8>, shape: Option<(u32, u32)>, header: JpegHeader) -> Preview {
+        Preview {
+            jpeg,
+            shape,
+            orientation: header.orientation.unwrap_or(1),
+            header,
+        }
+    }
+
     /// The preview, turned by `orientation` in place of its own when it's given.
     pub fn turned_by(mut self, orientation: Option<u16>) -> Preview {
         self.orientation = orientation.unwrap_or(self.orientation);
         self
     }
+
+    /// The preview of the photo's JPEG, turned so that the photo shows in `shown`, an orientation
+    /// that counts on the picture as the camera stored it. When that's None, it keeps its own.
+    pub fn turned_for(self, photo: &Photo, shown: Option<u16>) -> Preview {
+        let Some(shown) = shown else {
+            return self;
+        };
+        let already = turned_already(photo, &self.header);
+        self.turned_by(Some(rest_of_turn(already, shown)))
+    }
+}
+
+/// The EXIF orientation that the pixels of a pair's JPEG have been turned by since the camera stored
+/// them: the RAF's, from 5 to 8, or else 1. An editor may turn a JPEG upright and save it with no
+/// orientation. It's then stored the other way round from the RAF's preview, which keeps the camera's
+/// layout. A half turn leaves the shape as it was, so it can't be told apart. `jpeg` is what the
+/// JPEG's header says.
+pub(crate) fn turned_already(photo: &Photo, jpeg: &JpegHeader) -> u16 {
+    let told = || {
+        photo.jpg()?;
+        if jpeg.orientation.is_some() {
+            return None;
+        }
+        let raf = raf_preview_header(photo.raf()?).ok()?;
+        let turn = raf.orientation.filter(|o| (5..=8).contains(o))?;
+        // Whether it's wider than tall. A square one is neither.
+        let wide = |(width, height): (u32, u32)| (width != height).then_some(width > height);
+        (wide(jpeg.size?)? != wide(raf.size?)?).then_some(turn)
+    };
+    told().unwrap_or(1)
 }
 
 /// The preview to make the photo's thumbnail from. A JPEG's FlashPix preview comes first. A
@@ -65,7 +109,9 @@ pub(crate) fn exif_orientation(tiff: Vec<u8>) -> Option<u16> {
 }
 
 /// The EXIF orientation the camera gave the photo, from 1 to 8: its JPEG's, or its RAF's when the
-/// JPEG has none, as for the picture (D-97). A photo with neither is upright.
+/// JPEG has none, as for the picture (D-97). A photo with neither is upright. It counts on the
+/// picture as the camera stored it, and so do the turn and the crop in the sidecar. The pixels of a
+/// JPEG may already be turned (`turned_already`).
 pub(crate) fn camera_orientation(photo: &Photo) -> io::Result<u16> {
     let jpg = (photo.jpg()).map(|jpg| jpeg_header(jpg).map(|h| h.orientation));
     if let Some(Ok(Some(orientation))) = jpg {
@@ -87,22 +133,15 @@ pub(crate) fn camera_orientation(photo: &Photo) -> io::Result<u16> {
 
 fn jpeg_preview(path: &Path) -> io::Result<Preview> {
     let headers = Headers::read(&mut BufReader::new(File::open(path)?), true)?;
-    let orientation = headers.orientation();
+    let header = headers.header();
     match headers.flashpix_preview() {
-        Some(jpeg) => Ok(Preview {
-            jpeg,
-            shape: headers.size,
-            orientation,
-        }),
-        None => Ok(Preview {
-            jpeg: read_jpeg(path)?,
-            shape: None,
-            orientation,
-        }),
+        Some(jpeg) => Ok(Preview::new(jpeg, headers.size, header)),
+        None => Ok(Preview::new(read_jpeg(path)?, None, header)),
     }
 }
 
 /// What a JPEG's header says of its picture.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct JpegHeader {
     /// Its EXIF orientation, from 1 to 8, or None when it has none Cerno can read.
     pub orientation: Option<u16>,
@@ -114,31 +153,21 @@ pub(crate) struct JpegHeader {
 /// What the header of the JPEG at `path` says of its picture. Only the header is read.
 pub(crate) fn jpeg_header(path: &Path) -> io::Result<JpegHeader> {
     let headers = Headers::read(&mut BufReader::new(File::open(path)?), false)?;
-    Ok(JpegHeader {
-        orientation: headers.read_orientation(),
-        size: headers.size.filter(|&(w, h)| w > 0 && h > 0),
-    })
+    Ok(headers.header())
 }
 
 /// What the header of the JPEG built into the RAF at `path` says of its picture. Only the header is
 /// read.
 pub(crate) fn raf_preview_header(path: &Path) -> io::Result<JpegHeader> {
     let headers = Headers::read(&mut BufReader::new(open_raf_preview(path)?), false)?;
-    Ok(JpegHeader {
-        orientation: headers.read_orientation(),
-        size: headers.size.filter(|&(w, h)| w > 0 && h > 0),
-    })
+    Ok(headers.header())
 }
 
 /// The whole JPEG at `path`, as its own preview. For a JPEG whose FlashPix preview is damaged.
 pub(crate) fn whole_jpeg(path: &Path) -> io::Result<Preview> {
     let jpeg = read_jpeg(path)?;
-    let orientation = Headers::read(&mut io::Cursor::new(&jpeg), false)?.orientation();
-    Ok(Preview {
-        jpeg,
-        shape: None,
-        orientation,
-    })
+    let header = Headers::read(&mut io::Cursor::new(&jpeg), false)?.header();
+    Ok(Preview::new(jpeg, None, header))
 }
 
 /// The whole JPEG at `path`, if it's no bigger than `MOST_JPEG_BYTES`.
@@ -241,12 +270,8 @@ pub(crate) fn raf_preview(path: &Path) -> io::Result<Preview> {
     if jpeg.len() as u64 != len {
         return Err(invalid("the RAF's preview runs past the end of the file"));
     }
-    let orientation = Headers::read(&mut io::Cursor::new(&jpeg), false)?.orientation();
-    Ok(Preview {
-        jpeg,
-        shape: None,
-        orientation,
-    })
+    let header = Headers::read(&mut io::Cursor::new(&jpeg), false)?.header();
+    Ok(Preview::new(jpeg, None, header))
 }
 
 fn invalid(why: &str) -> io::Error {
@@ -358,6 +383,14 @@ impl Headers {
                 }
                 _ => skip(r, len.into())?,
             }
+        }
+    }
+
+    /// What these headers say of the picture.
+    fn header(&self) -> JpegHeader {
+        JpegHeader {
+            orientation: self.read_orientation(),
+            size: self.size.filter(|&(w, h)| w > 0 && h > 0),
         }
     }
 
@@ -473,6 +506,37 @@ pub(crate) mod tests {
                 .pixels
                 .chunks(3)
                 .all(|px| (0..3).all(|i| px[i].abs_diff(rgb[i]) < 20))
+    }
+
+    /// A pair whose JPEG an editor has turned upright and saved with no orientation (#545). The
+    /// RAF's 600 × 400 preview is stored as the camera stores it, red on the left and blue on the
+    /// right, and `orientation` turns it upright. The JPEG is that picture at twice the size, with
+    /// the turn already in its pixels.
+    pub(crate) fn upright_pair(orientation: u16) -> [(&'static str, Vec<u8>); 2] {
+        assert!(matches!(orientation, 6 | 8), "a quarter turn");
+        let (red, blue) = ([200, 0, 0], [0, 0, 200]);
+        let stored = jpeg(600, 400, |x, _| if x < 300 { red } else { blue });
+        let raf = camera_jpeg(&stored, Some(orientation), None, 0);
+        // 6 puts the stored left side at the top, and 8 at the bottom.
+        let top_is_red = orientation == 6;
+        let jpg = jpeg(
+            800,
+            1200,
+            |_, y| {
+                if (y < 600) == top_is_red { red } else { blue }
+            },
+        );
+        [("a.raf", raf_with(&raf)), ("a.jpg", jpg)]
+    }
+
+    /// Which quarters of the picture are red: the top left, the top right, the bottom left and the
+    /// bottom right.
+    pub(crate) fn red_quarters(picture: &crate::Rgb) -> [bool; 4] {
+        let (width, height) = (picture.width as usize, picture.height as usize);
+        [(1, 1), (3, 1), (1, 3), (3, 3)].map(|(x, y)| {
+            let at = (y * height / 4 * width + x * width / 4) * 3;
+            picture.pixels[at] > 100
+        })
     }
 
     /// A JPEG of `width` × `height` pixels, each coloured by `colour(x, y)`.
