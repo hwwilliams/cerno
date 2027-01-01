@@ -1,6 +1,7 @@
 //! Saves a photo as a resized sRGB JPEG in another folder (D-51). The photo's own files never
 //! change.
 
+use std::fmt;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -527,11 +528,26 @@ fn save(photo: &Photo, file: &[u8], to: &Path, if_taken: IfTaken) -> io::Result<
     }
 }
 
+/// Why an export's name won't do when it's one of the photo's own files.
+#[derive(Debug)]
+struct OwnFile;
+
+impl fmt::Display for OwnFile {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("that's the name of one of the photo's own files")
+    }
+}
+
+impl std::error::Error for OwnFile {}
+
 fn own_file() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "that's the name of one of the photo's own files",
-    )
+    io::Error::new(io::ErrorKind::AlreadyExists, OwnFile)
+}
+
+/// Whether `error` says that an export's name is one of the photo's own files. That's of the kind
+/// `AlreadyExists`, as a name that any other file has is.
+pub fn is_own_file_error(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<OwnFile>())
 }
 
 /// Whether `to` is one of `photo`'s files, or a name the next scan would give to the photo: its
