@@ -22,10 +22,9 @@ use crate::xmp::{self, Fields, Mark};
 const TRIES: usize = 3;
 
 /// Held through each write, so a mark and a turn written at the same moment both stay. There's one for
-/// the photos on their folder's own drive, and one for each set of other drives that links lead to.
+/// each set of other drives that links lead to, and the empty set is for photos with no such link.
 /// So a write that waits with a drive that has stopped answering holds up no write elsewhere.
-static WRITING: Mutex<()> = Mutex::new(());
-static LINKED: Mutex<BTreeMap<Vec<PathBuf>, &Mutex<()>>> = Mutex::new(BTreeMap::new());
+static WRITING: Mutex<BTreeMap<Vec<PathBuf>, &Mutex<()>>> = Mutex::new(BTreeMap::new());
 
 /// Where a photo's sidecar is, or goes when it has none yet: the base name with `.xmp`, in the
 /// photo's folder. None for a photo that can't be marked.
@@ -281,15 +280,12 @@ fn write_locked_to(
 /// Keeps the photo's sidecar from being written for as long as it's held.
 pub(crate) fn lock(photo: &Photo) -> MutexGuard<'static, ()> {
     let drives = linked_drives(photo);
-    let writing = if drives.is_empty() {
-        &WRITING
-    } else {
-        let mut linked = LINKED.lock().unwrap_or_else(|e| e.into_inner());
-        // One is made for each set of drives that comes up, and stays.
-        *linked
-            .entry(drives)
-            .or_insert_with(|| Box::leak(Box::default()))
-    };
+    // One is made for each set of drives that comes up, and stays.
+    let writing: &Mutex<()> = WRITING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(drives)
+        .or_insert_with(|| Box::leak(Box::default()));
     // A write that panicked leaves the sidecar whole.
     writing.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -1891,14 +1887,8 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_write_that_waits_for_a_linked_drive_holds_up_no_write_elsewhere() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::watch::tests::shoot(&["shoot/a.jpg", "shoot/b.jpg", "away/a.xmp"]);
         let (shoot, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
-        for folder in [&shoot, &away] {
-            fs::create_dir(folder).unwrap();
-        }
-        for name in ["a.jpg", "b.jpg"] {
-            fs::write(shoot.join(name), "").unwrap();
-        }
         fs::write(away.join("a.xmp"), OTHER_APP.replace("RATING", "3")).unwrap();
         std::os::unix::fs::symlink(away.join("a.xmp"), shoot.join("a.xmp")).unwrap();
         // Scanned before the drive stops, since a scan follows links.
