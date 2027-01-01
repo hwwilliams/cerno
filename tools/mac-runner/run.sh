@@ -44,10 +44,6 @@ if ! tart get "$image" >/dev/null 2>&1; then
     echo "There's no $image image yet. Run tools/mac-runner/build-image.sh first." >&2
     exit 1
 fi
-if ! security find-generic-password -s "$service" -w >/dev/null 2>&1; then
-    echo "No token in the keychain. tools/mac-runner/README.md says how to add it." >&2
-    exit 1
-fi
 
 mkdir -p "$state_dir"
 # One copy at a time, since each one deletes the VMs it finds at its start, the other's included.
