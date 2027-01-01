@@ -754,6 +754,14 @@ impl Marks {
         self.shared.wake.notify_one();
     }
 
+    /// Reads the sidecar of `photo` again, unless it has been read: what kept it from that may be gone.
+    /// `key` is its row's.
+    pub fn retry(&mut self, key: PathBuf, photo: Photo) {
+        if !(self.marks.get(key.as_os_str())).is_some_and(|held| held.mark.is_ok()) {
+            self.renew(key, photo);
+        }
+    }
+
     /// Lets go of what's known of the photos with these rows' keys, which are gone or may be others now.
     /// Another one by the same name is read afresh. Edits still waiting are written all the same.
     pub fn forget<'a>(&mut self, keys: impl IntoIterator<Item = &'a PathBuf>) {

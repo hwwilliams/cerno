@@ -1134,23 +1134,23 @@ impl<'a> Follower<'a> {
             .filter(move |photo| photo.view_only_file() == alone)
     }
 
-    /// Sends the photos whose files had their attributes changed, and those anywhere under a folder that
-    /// had. Returns false when the scan was cancelled.
+    /// Sends the photos whose files or sidecars had their attributes changed, and those anywhere under a
+    /// folder that had. Returns false when the scan was cancelled.
     fn send_attributes(&mut self) -> bool {
-        let mut keys = HashSet::new();
+        let mut heard = HashMap::new();
+        let by_key = |photo: &Photo| Some((photo.key()?.to_path_buf(), photo.clone()));
         for path in std::mem::take(&mut self.attributes) {
             if self.folders.contains_key(&path) {
                 // A folder that can't be entered keeps everything under it from being read.
                 let photos = self.under(&path).flat_map(|folder| &self.folders[folder]);
-                keys.extend(photos.filter_map(Photo::key).map(Path::to_path_buf));
+                heard.extend(photos.filter_map(by_key));
             } else {
-                // The sidecar isn't one of a photo's images.
                 let photos = self.photos_with(&path);
-                let photos = photos.filter(|photo| photo.images().any(|file| file == path));
-                keys.extend(photos.filter_map(Photo::key).map(Path::to_path_buf));
+                let photos = photos.filter(|photo| photo.files().any(|file| file == path));
+                heard.extend(photos.filter_map(by_key));
             }
         }
-        keys.is_empty() || self.out.send(Update::Attributes(keys))
+        heard.is_empty() || self.out.send(Update::Attributes(heard))
     }
 
     /// Sends the sort times that haven't been sent. A tree of one folder needs none (D-32). Returns
@@ -1532,7 +1532,7 @@ pub(crate) mod tests {
                 assert!(Instant::now() < deadline, "{touched}: only {heard:?}");
                 thread::sleep(Duration::from_millis(5));
                 scan.poll();
-                heard.extend(scan.take_maybe_readable());
+                heard.extend(scan.take_maybe_readable().into_keys());
             }
             // On macOS, the news of a file goes on telling what happened to it before.
             if cfg!(target_os = "linux") {
@@ -1541,8 +1541,8 @@ pub(crate) mod tests {
             }
         };
         told("a.raf", 0o600, &["a.jpeg"]);
-        // Nothing comes of the sidecar, or it would be there with the next.
-        told("a.xmp", 0o600, &[]);
+        // The sidecar is that of one of the three photos named `a`.
+        told("a.xmp", 0o600, &["a.jpeg"]);
         told("a.gif", 0o600, &["a.gif"]);
         told("a.jpg", 0o600, &["a.jpg"]);
         // The system tells of this folder alone, and it also kept the one under it from being read.

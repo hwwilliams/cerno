@@ -9,6 +9,8 @@ mod folders;
 mod menu;
 mod pictures;
 mod plan;
+#[cfg(unix)]
+mod readable;
 mod requests;
 mod selection;
 mod settings;

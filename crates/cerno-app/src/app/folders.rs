@@ -113,11 +113,12 @@ impl App {
             self.marks.forget(&others);
         }
         let mut details_failed = false;
-        for key in scan.take_maybe_readable() {
+        for (key, photo) in scan.take_maybe_readable() {
             self.thumbs.retry(&key);
             self.picture.retry(&key);
             details_failed |= self.details.retry(&key);
             self.export.retry(&key);
+            self.marks.retry(key, photo);
         }
         if details_failed {
             let photos = self.show.photos().iter();
