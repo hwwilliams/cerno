@@ -491,12 +491,12 @@ impl Inner {
             }
         }
         // A thumbnail from before Cerno knew a JPEG that an editor turned upright may be on its
-        // side. Only a tall one, or one with a sidecar's turn or a RAF's time, can be, so those
-        // are made again. The column marks a cache that has had this done, and holds nothing.
+        // side. Only a tall or square one, or one with a sidecar's turn or a RAF's time, can be, so
+        // those are made again. The column marks a cache that has had this done, and holds nothing.
         if tx.prepare("SELECT upright_2 FROM thumbs").is_err() {
             tx.execute_batch(
                 "DELETE FROM thumbs
-                     WHERE turned IS NOT NULL OR raf IS NOT NULL OR height > width;
+                     WHERE turned IS NOT NULL OR raf IS NOT NULL OR height >= width;
                  ALTER TABLE thumbs ADD COLUMN upright_2 INTEGER;",
             )?;
         }
@@ -1087,13 +1087,14 @@ mod tests {
     #[test]
     fn a_thumbnail_that_may_be_on_its_side_is_made_again() {
         let tmp = tempfile::tempdir().unwrap();
-        // A JPEG with an orientation of its own, one without, one with a turn in its sidecar, and one
-        // stored tall.
-        let [own, none, turned, tall] = [
+        // A JPEG with an orientation of its own, one without, one with a turn in its sidecar, one
+        // stored tall and one stored square.
+        let [own, none, turned, tall, square] = [
             ("own", Some(1), (64, 48)),
             ("none", None, (64, 48)),
             ("turned", Some(1), (64, 48)),
             ("tall", Some(1), (48, 64)),
+            ("square", Some(1), (64, 64)),
         ]
         .map(|(name, orientation, (width, height))| {
             let dir = tmp.path().join(name);
@@ -1105,17 +1106,23 @@ mod tests {
         {
             // A cache as an earlier Cerno left it.
             let cache = open(tmp.path());
-            for p in [&own, &none, &turned, &tall] {
+            for p in [&own, &none, &turned, &tall, &square] {
                 cache.thumbnail(p).unwrap();
             }
-            let old = "ALTER TABLE thumbs DROP COLUMN upright_2";
-            with(&cache, |i| i.db.execute(old, [])).unwrap();
+            // An earlier Cerno kept no RAF's time for a JPEG whose orientation says 1.
+            for old in [
+                "UPDATE thumbs SET raf = NULL WHERE height = width",
+                "ALTER TABLE thumbs DROP COLUMN upright_2",
+            ] {
+                with(&cache, |i| i.db.execute(old, [])).unwrap();
+            }
         }
         let cache = open(tmp.path());
         assert!(cache.get(&own).unwrap().is_some());
         assert_eq!(cache.get(&none).unwrap(), None);
         assert_eq!(cache.get(&turned).unwrap(), None);
         assert_eq!(cache.get(&tall).unwrap(), None);
+        assert_eq!(cache.get(&square).unwrap(), None);
         // Only once.
         cache.thumbnail(&none).unwrap();
         drop(cache);
