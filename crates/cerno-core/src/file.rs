@@ -93,6 +93,11 @@ impl Stamp {
         }
     }
 
+    /// Whether the size and the time saved are the same, whatever the file's number.
+    fn same_content(self, other: Stamp) -> bool {
+        (self.size, self.modified) == (other.size, other.modified)
+    }
+
     /// Whether the file was saved less than `within` away from now. A network drive's clock may be
     /// ahead.
     pub(crate) fn is_recent(&self, within: Duration) -> bool {
@@ -234,6 +239,72 @@ pub(crate) fn replace(
     temp.renamed = true;
     sync_folder(path);
     Ok(true)
+}
+
+/// Writes `contents` where the file at `path` is, as `replace` does, but never over a file that
+/// another app saves there meanwhile (#601). The old file goes into a hidden folder first, where
+/// it's looked at again, and the new one gets its name only while nothing else has it (D-210 gives
+/// the one exception). So the name is missing for a moment. `bring_back` gives the old file its name
+/// after a kill in that moment.
+///
+/// `still_wanted` is asked just before. `false` means that nothing was written, because it said no or
+/// because another file has the name by now.
+pub(crate) fn replace_unless_saved(
+    path: &Path,
+    permissions: Option<&fs::Permissions>,
+    contents: &[u8],
+    still_wanted: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<bool> {
+    let mut temp = TempFile::holding(folder_of(path), permissions, contents)?;
+    // The file as it is before `still_wanted` looks at it, so no save after that goes unseen.
+    let old = match fs::symlink_metadata(path) {
+        // A folder would go into the hidden folder as a file does.
+        Ok(meta) if meta.is_dir() => return Err(Errno::ISDIR.into()),
+        Ok(meta) => Some((hold_open(path), meta)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    if !still_wanted()? {
+        return Ok(false);
+    }
+    #[cfg(test)]
+    hooks::run(&hooks::BEFORE_REPLACE, path);
+    let mut place = || match temp.place(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
+    };
+    let written = match old {
+        None => place()?,
+        Some((open, old)) => {
+            let mut placed = None;
+            let removed = remove_if(path, |hidden| {
+                let there = fs::symlink_metadata(hidden)?;
+                // A disk may give a renamed file another number. The open file still tells which it is.
+                let now = open.as_ref().and_then(|open| open.metadata().ok());
+                let unchanged = Id::of_meta(&there) == Id::of_meta(now.as_ref().unwrap_or(&old))
+                    && Stamp::of_meta(&there).same_content(Stamp::of_meta(&old));
+                // It's closed before the delete. An NFS disk would keep a file that is open.
+                drop(open);
+                if !unchanged {
+                    return Ok(false);
+                }
+                // The old file goes either way. A file that another app has saved under the name
+                // meanwhile would have replaced it too.
+                placed = Some(place()?);
+                sync_folder(path);
+                Ok(true)
+            });
+            match removed {
+                Ok(_) => placed.unwrap_or(false),
+                // It went before it could be moved.
+                Err(e) if e.kind() == io::ErrorKind::NotFound && placed.is_none() => place()?,
+                Err(e) => return Err(e),
+            }
+        }
+    };
+    sync_folder(path);
+    Ok(written)
 }
 
 /// Does what `replace` does to a file that is there, and keeps the old one until the result is dropped.
@@ -1217,11 +1288,11 @@ pub(crate) mod hooks {
         pub(super) static BEFORE_CHECK: Act = const { RefCell::new(None) };
         pub(super) static AFTER_COPY: Act = const { RefCell::new(None) };
         pub(crate) static AFTER_CHECK: Act = const { RefCell::new(None) };
-        pub(super) static AFTER_HIDE: Act = const { RefCell::new(None) };
+        pub(crate) static AFTER_HIDE: Act = const { RefCell::new(None) };
         /// The disk fails whenever a folder is synced.
         pub(crate) static NO_SYNC: Cell<bool> = const { Cell::new(false) };
         pub(super) static AFTER_RENAME: Act = const { RefCell::new(None) };
-        pub(super) static BEFORE_REPLACE: Act = const { RefCell::new(None) };
+        pub(crate) static BEFORE_REPLACE: Act = const { RefCell::new(None) };
         pub(super) static AFTER_CLAIM: Act = const { RefCell::new(None) };
     }
 

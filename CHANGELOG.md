@@ -11,6 +11,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 ### Fixed
 
 - Replace no longer overwrites a file that another app saves just after you press Export.
+- Replace no longer overwrites a file that another app saves while Cerno writes the export.
 - When an editor turns the JPEG of a RAF and JPEG pair upright and leaves out its orientation, Cerno no longer turns it a second time.
 - When a photo is a link to a file in another folder, its thumbnail and picture now follow that file. Before, they stayed as they were until you opened the folder again.
 - When a photo or a sidecar is a link to a drive that has stopped answering, the folder now opens without waiting for that drive. Changes to your other photos still show.

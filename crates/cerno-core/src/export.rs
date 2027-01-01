@@ -12,7 +12,7 @@ use crate::apply::{make_folder, missing_folder};
 use crate::border::{BorderFrame, BorderWords, WordChoices};
 use crate::crop::{Crop, Cut, SavedCrop};
 use crate::develop::develop_raw;
-use crate::file::{Id, exists, folder_of, place_new, replace};
+use crate::file::{Id, exists, folder_of, place_new, replace_unless_saved};
 use crate::metadata::{MetadataChoices, Shape, header};
 use crate::mounts::missing_disk;
 use crate::pairing::{Photo, file_type};
@@ -544,19 +544,23 @@ fn save(photo: &Photo, file: &[u8], to: &Path, if_taken: IfTaken) -> io::Result<
         IfTaken::Replace | IfTaken::ReplaceThis(_) => {
             // The new file keeps the old one's permissions, as a sidecar does.
             let permissions = fs::metadata(to).ok().map(|meta| meta.permissions());
-            let mut why = own_file();
+            let mut own = false;
             let still_wanted = || {
                 if let IfTaken::ReplaceThis(found) = if_taken
                     && Found::at(to)? != Some(found)
                 {
-                    why = io::Error::new(why.kind(), "the file with that name has changed");
                     return Ok(false);
                 }
-                Ok(!is_own_file(photo, to)?)
+                own = is_own_file(photo, to)?;
+                Ok(!own)
             };
-            match replace(to, permissions.as_ref(), file, still_wanted)? {
+            match replace_unless_saved(to, permissions.as_ref(), file, still_wanted)? {
                 true => Ok(()),
-                false => Err(why),
+                false if own => Err(own_file()),
+                false => {
+                    let why = "the file with that name has changed";
+                    Err(io::Error::new(io::ErrorKind::AlreadyExists, why))
+                }
             }
         }
     }
@@ -608,6 +612,7 @@ mod tests {
     use crate::capture::text;
     use crate::colour::tests::{ADOBE, adobe_jpeg};
     use crate::details::tests::ascii;
+    use crate::file::hooks;
     use crate::picture::picture;
     use crate::preview::Preview;
     use crate::preview::tests::{
@@ -1571,6 +1576,86 @@ mod tests {
         assert!(found.is_since(UNIX_EPOCH));
         export_to(&p, &sized(None, false), &to, IfTaken::ReplaceThis(found)).unwrap();
         assert_eq!(decoded_size(&fs::read(&to).unwrap()), (60, 40));
+    }
+
+    /// Another app saves `text` at `to` as many apps do, in a new file that takes the name.
+    fn saved_by_another_app(to: &Path, text: &str) {
+        let new = to.with_extension("saving");
+        fs::write(&new, text).unwrap();
+        fs::rename(new, to).unwrap();
+    }
+
+    #[test]
+    fn a_file_saved_as_replace_is_about_to_write_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("taken.jpg");
+        for this in [true, false] {
+            fs::write(&to, "old").unwrap();
+            let if_taken = match this {
+                true => IfTaken::ReplaceThis(Found::at(&to).unwrap().unwrap()),
+                false => IfTaken::Replace,
+            };
+            hooks::on_replace(|to| saved_by_another_app(to, "theirs"));
+            let e = export_to(&p, &sized(None, false), &to, if_taken).unwrap_err();
+            hooks::BEFORE_REPLACE.take();
+            assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{this}: {e}");
+            assert!(!is_own_file_error(&e), "{this}: {e}");
+            assert_eq!(fs::read(&to).unwrap(), b"theirs", "{this}");
+            assert_eq!(names(out.path()), ["taken.jpg"], "{this}");
+        }
+    }
+
+    #[test]
+    fn a_file_saved_while_replace_has_the_old_one_aside_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("taken.jpg");
+        fs::write(&to, "old").unwrap();
+        let found = Found::at(&to).unwrap().unwrap();
+        hooks::on_hide(|to| fs::write(to, "theirs").unwrap());
+        let e = export_to(&p, &sized(None, false), &to, IfTaken::ReplaceThis(found)).unwrap_err();
+        hooks::AFTER_HIDE.take();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
+        assert_eq!(fs::read(&to).unwrap(), b"theirs");
+        assert_eq!(names(out.path()), ["taken.jpg"]);
+    }
+
+    #[test]
+    fn a_file_is_replaced_or_kept_on_a_disk_with_no_safe_rename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("taken.jpg");
+        for set in [&hooks::NO_SAFE_RENAME, &hooks::ONLY_LINKS] {
+            set.set(true);
+            fs::write(&to, "old").unwrap();
+            export_to(&p, &sized(None, false), &to, IfTaken::Replace).unwrap();
+            assert_eq!(decoded_size(&fs::read(&to).unwrap()), (60, 40));
+            hooks::on_replace(|to| saved_by_another_app(to, "theirs"));
+            let e = export_to(&p, &sized(None, false), &to, IfTaken::Replace).unwrap_err();
+            hooks::BEFORE_REPLACE.take();
+            set.set(false);
+            assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
+            assert_eq!(fs::read(&to).unwrap(), b"theirs");
+            assert_eq!(names(out.path()), ["taken.jpg"]);
+        }
+    }
+
+    #[test]
+    fn a_folder_under_the_exports_name_stays() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("taken.jpg");
+        fs::create_dir(&to).unwrap();
+        fs::write(to.join("kept"), "kept").unwrap();
+        let e = export_to(&p, &sized(None, false), &to, IfTaken::Replace).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::IsADirectory, "{e}");
+        assert_eq!(fs::read(to.join("kept")).unwrap(), b"kept");
+        assert_eq!(names(out.path()), ["taken.jpg"]);
     }
 
     #[test]
