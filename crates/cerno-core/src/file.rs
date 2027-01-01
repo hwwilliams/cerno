@@ -167,6 +167,15 @@ fn touched_at(meta: &fs::Metadata) -> SystemTime {
     }
 }
 
+/// The time on the clock of the drive that holds `folder`, as it stamps a new file. A network drive's
+/// is its server's, which may be far off this computer's. A hidden file is made and deleted to ask.
+pub fn drive_time(folder: &Path) -> io::Result<SystemTime> {
+    let probe = TempFile::new(folder, false)?;
+    let meta = probe.file.metadata()?;
+    let seconds = meta.ctime().max(0) as u64;
+    Ok(SystemTime::UNIX_EPOCH + Duration::new(seconds, meta.ctime_nsec() as u32))
+}
+
 /// Whether the file at `path` was `touched` at `time` or later. For a link, only the link itself
 /// counts. Its file isn't looked at, since the drive that holds it may not answer.
 pub(crate) fn touched_since(path: &Path, time: SystemTime) -> bool {

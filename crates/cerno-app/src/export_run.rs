@@ -16,7 +16,7 @@ use cerno_core::export::{
     Export, Exported, Found, IfTaken, OutputFolder, export_photo, is_own_file_error,
 };
 use cerno_core::names::{Named, Names, file_name};
-use cerno_core::{ExportFolder, MetadataChoices, Photo, Scanned};
+use cerno_core::{ExportFolder, MetadataChoices, Photo, Scanned, drive_time};
 use eframe::egui;
 
 use crate::run::{cant, count};
@@ -257,6 +257,10 @@ impl Folders {
     /// saved there. One that came after `pressed` isn't among them.
     fn find_old(&mut self, jobs: &[Job], pressed: SystemTime, progress: &Progress) {
         let list = |folder: &Path| -> io::Result<HashSet<Found>> {
+            // A network drive stamps files with its server's clock (#600).
+            let there = drive_time(folder)?;
+            // Read after the drive's, so that a slow drive only counts more files as new.
+            let pressed = on_drive_clock(pressed, computer_now(), there);
             let mut old = HashSet::new();
             for file in fs::read_dir(folder)? {
                 let file = file?;
@@ -327,6 +331,31 @@ impl Folders {
         self.ready
             .insert(folder.to_owned(), Err((error.kind(), error.to_string())));
     }
+}
+
+/// `time`, which this computer's clock gave, as the drive's clock would have, which reads `there`
+/// when this one reads `here`.
+fn on_drive_clock(time: SystemTime, here: SystemTime, there: SystemTime) -> SystemTime {
+    let moved = match there.duration_since(here) {
+        Ok(ahead) => time.checked_add(ahead),
+        Err(behind) => time.checked_sub(behind.duration()),
+    };
+    moved.unwrap_or(time)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Sets this computer's clock off from the drive's, for a test.
+    static COMPUTER_CLOCK: std::cell::Cell<fn(SystemTime) -> SystemTime> =
+        const { std::cell::Cell::new(|now| now) };
+}
+
+/// The time on this computer's clock.
+fn computer_now() -> SystemTime {
+    let now = SystemTime::now();
+    #[cfg(test)]
+    let now = COMPUTER_CLOCK.get()(now);
+    now
 }
 
 /// Whether a file can be made in `folder`. A file is made and taken away again, since a folder's
@@ -768,6 +797,44 @@ mod tests {
         let why = "Can't export a: a new file in the folder has that name";
         assert_eq!(run(replace).problems(), [why]);
         assert_eq!(fs::read(out.join("a.jpg")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_file_saved_after_the_press_is_kept_on_a_drive_whose_clock_is_behind() {
+        COMPUTER_CLOCK.set(|now| now + Duration::from_secs(3600));
+        let (_tmp, shoot, photos, mut scan) = shoot(&["a", "b"]);
+        let out = shoot.join("export");
+        fs::create_dir(&out).unwrap();
+        fs::write(out.join("a.jpg"), b"old").unwrap();
+        #[expect(clippy::disallowed_methods, reason = "the press has to be later")]
+        thread::sleep(Duration::from_millis(200));
+        let mut replace = order(&mut scan, &shoot, &photos, "./export", "{name}");
+        replace.if_exists = IfExists::Replace;
+        // This computer's clock is an hour ahead of the drive's, so the press is too.
+        replace.pressed = computer_now();
+        fs::write(out.join("b.jpg"), b"new").unwrap();
+        let outcome = carry_out(replace, &Progress::default(), || (), export_photo);
+        assert_eq!(fs::read(out.join("b.jpg")).unwrap(), b"new");
+        assert_ne!(fs::read(out.join("a.jpg")).unwrap(), b"old");
+        let why = "Can't export b: a new file in the folder has that name";
+        assert_eq!(outcome.problems(), [why]);
+    }
+
+    #[test]
+    fn an_old_file_is_replaced_on_a_drive_whose_clock_is_ahead() {
+        COMPUTER_CLOCK.set(|now| now - Duration::from_secs(3600));
+        let (_tmp, shoot, photos, mut scan) = shoot(&["a"]);
+        let out = shoot.join("export");
+        fs::create_dir(&out).unwrap();
+        fs::write(out.join("a.jpg"), b"old").unwrap();
+        #[expect(clippy::disallowed_methods, reason = "the press has to be later")]
+        thread::sleep(Duration::from_millis(200));
+        let mut replace = order(&mut scan, &shoot, &photos, "./export", "{name}");
+        replace.if_exists = IfExists::Replace;
+        replace.pressed = computer_now();
+        let outcome = carry_out(replace, &Progress::default(), || (), export_photo);
+        assert_ne!(fs::read(out.join("a.jpg")).unwrap(), b"old");
+        assert_eq!(outcome.exported, 1);
     }
 
     #[test]
