@@ -309,7 +309,7 @@ S shows two photos next to each other (D-26, D-29), and so does the Side by side
 **Zoom:** zoom and pan stay in step on both sides, in the browser view too. One pixel of a photo is always as big on one side as on the other. The two photos can differ in size or shape, such as a landscape photo beside a portrait one. Panning then goes on until the edge of the larger photo, and the smaller one stops at its own edge (D-208).
 
 **Captions:** a caption under each side shows the file name, its mark, and its shutter, aperture and ISO (D-60). A value that differs from the other side is underlined, so a change of exposure stands out. The captions sit below the photos and never cover them (D-113).
-- While the photos are zoomed, each caption shows the zoom level too. A side whose photo is too big to show sharp at that zoom says so in the top right corner of its picture.
+- While the photos are zoomed, each caption shows the zoom level too. When a side's photo is too big to show sharp at that zoom, its caption says "Too big to show sharp" in place of the level. Crop mode says it in its bar.
 - What has too little room is cut short, and a very narrow caption leaves the zoom level out. The caption is as high for every photo, so the pictures keep their size while stepping.
 - In full view, the captions replace the shot details overlay, the photo's place in the view and the Exit full view button.
 
@@ -335,7 +335,7 @@ The crop bar takes the place of the strip, or of the grid, while crop mode is on
 - **Cancel** (Esc) leaves crop mode and drops the changes made since C was pressed. A crop saved earlier stays as it was.
 - **Remove crop** (Backspace) deletes the crop saved in the sidecar, so the photo goes back to its full frame. The button shows only when the photo has a saved crop. It's there for one that can't be read too (#471).
 
-The bar also says what a drag does, and how far the photo is zoomed in. When the bar is too narrow for one row, its buttons wrap onto more rows.
+The bar also says what a drag does, and how far the photo is zoomed in. While the photo is too big to show sharp at that zoom, the bar says so in place of what a drag does. When the bar is too narrow for one row, its buttons wrap onto more rows.
 
 - **A saved crop opens as a free crop**, with its box and its handles, whichever kind it was made with.
 - **A saved crop that can't be read** opens with no box, because the photo shows whole. The bar says that the crop can't be read. Remove crop then deletes it, and Save writes a new crop in its place. A crop that another app has switched off counts as no crop.

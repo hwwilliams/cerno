@@ -159,7 +159,6 @@ impl Thumbs {
             queue.wanted.clear();
         }
         self.asked = false;
-        let added = !done.is_empty();
         for Done {
             key,
             generation,
@@ -191,7 +190,7 @@ impl Thumbs {
             self.slots.insert(key, slot);
         }
         drop(queue);
-        if added && self.slots.len() > MOST_SLOTS {
+        if self.slots.len() > MOST_SLOTS {
             // One shown in the last frame is on screen. Dropped, it would be made again at once.
             let last = self.frame - 1;
             let mut off: Vec<(u64, &PathBuf)> = self
@@ -652,13 +651,10 @@ pub(crate) mod tests {
         assert_eq!(made, keys.len(), "each was made once");
         let ready = |key| matches!(thumbs.get(key), Thumb::Ready(_));
         assert!(keys.iter().map(PathBuf::as_path).all(ready));
-        // Once they're off screen, the next one to come takes the count back down.
+        // Once they're off screen, the count comes back down, with no other thumbnail to come.
         thumbs.poll();
-        thumbs.poll();
-        done(&thumbs, Path::new("another"), 0);
         thumbs.poll();
         assert_eq!(thumbs.slots.len(), MOST_SLOTS);
-        assert!(matches!(thumbs.get(Path::new("another")), Thumb::Ready(_)));
     }
 
     #[test]

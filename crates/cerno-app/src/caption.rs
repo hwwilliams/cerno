@@ -12,7 +12,7 @@ use eframe::egui::{
 use cerno_core::{Mark, MoveTarget};
 
 use crate::overlay::{TAG_PADDING, Tag};
-use crate::{list, look, slots};
+use crate::{list, look, slots, zoom_level};
 
 /// The space between the caption's text and its edges.
 const MARGIN: egui::Vec2 = egui::vec2(8.0, 6.0);
@@ -74,6 +74,8 @@ pub struct Caption<'a> {
     pub exposure: [Option<Value>; 3],
     /// How far it's zoomed in, such as "100%".
     pub zoom: Option<String>,
+    /// It can't show sharp that far in, which is said in place of `zoom`.
+    pub too_big: bool,
 }
 
 /// How a caption is laid out, by its width. It doesn't depend on the photo, so the picture over it keeps
@@ -203,6 +205,9 @@ fn label(side: &str, caption: &Caption<'_>) -> String {
     if let Some(zoom) = &caption.zoom {
         label.push_str(&format!(", zoomed to {zoom}"));
     }
+    if caption.too_big {
+        label.push_str(", too big to show sharp");
+    }
     label
 }
 
@@ -283,23 +288,33 @@ fn lay_out(ui: &egui::Ui, rect: egui::Rect, caption: &Caption<'_>) -> Vec<(Part,
         }
     };
     let zoom = caption.zoom.clone().map(|text| Value {
-        text,
+        text: match caption.too_big {
+            true => zoom_level::TOO_BIG.to_owned(),
+            false => text,
+        },
         differs: false,
     });
+    // What the zoom leaves for the mark's tag, which only the longer `TOO_BIG` can take.
+    let tag_least = caption.mark.map_or(0.0, |_| TAG_MIN + 2.0 * TAG_PADDING.x);
     let [shutter, aperture, iso] = caption.exposure.clone();
     match shape {
         Shape::One => {
             let exposure = widest_exposure(ui);
             let after = 2.0 * GAP.x + slot(ui, WIDEST_ZOOM) + TAG_ROOM;
             // In the middle, as far as the name and what comes after it leave it there.
-            let before = PartKind::Dotted.indent() + NAME_MIN_ON_ONE + GAP.x;
+            // The name gives way further to `TOO_BIG`, which is longer than a zoom level.
+            let name_least = match caption.too_big {
+                true => NAME_MIN,
+                false => NAME_MIN_ON_ONE,
+            };
+            let before = PartKind::Dotted.indent() + name_least + GAP.x;
             let middle = rect.center().x - exposure / 2.0;
             let start = middle.max(inner.left() + before);
             let start = start.min(inner.right() - after - exposure);
             let name = name(start - GAP.x - inner.left());
             place(0, start - GAP.x - name.width, GAP.x, vec![name]);
             let room = inner.right() - start;
-            let mut parts = values(&[shutter, aperture, iso, zoom], room);
+            let mut parts = values(&[shutter, aperture, iso, zoom], room - tag_least - GAP.x);
             let used = width(&parts, GAP.x) + GAP.x;
             parts.extend(tag(room - used));
             place(0, start, GAP.x, parts);
@@ -309,7 +324,8 @@ fn lay_out(ui: &egui::Ui, rect: egui::Rect, caption: &Caption<'_>) -> Vec<(Part,
             // shortest text always has its room.
             let least = PartKind::Dotted.indent() + NAME_LEAST + TAG_MIN + 2.0 * GAP.x;
             let zoom = zoom.filter(|_| least + slot(ui, WIDEST_ZOOM) <= room);
-            let zoom = values(&[zoom], room);
+            let name_least = PartKind::Dotted.indent() + NAME_LEAST + GAP.x;
+            let zoom = values(&[zoom], room - name_least - tag_least - GAP.x);
             let rest = room - width(&zoom, GAP.x) - GAP.x;
             let beside_name = rest - GAP.x - NAME_MIN - PartKind::Dotted.indent();
             let tag = tag(beside_name.max(TAG_MIN));
@@ -366,6 +382,7 @@ mod tests {
             targets: &[],
             exposure: values(texts(exposure), None),
             zoom: None,
+            too_big: false,
         }
     }
 
@@ -422,10 +439,11 @@ mod tests {
             let widths = (0..).map(|step| NARROWEST + 7.0 * step as f32);
             for width in widths.take_while(|width| *width < 1000.0) {
                 for (name, speed) in names.into_iter().flat_map(|n| speeds.map(|s| (n, s))) {
-                    for mark in [&mark, &Mark::Delete] {
+                    for (mark, too_big) in [(&mark, false), (&Mark::Delete, false), (&mark, true)] {
                         let mut shown = caption(name, [speed, "f/2.8", "ISO 102400"], true);
                         shown.mark = Some(mark);
                         shown.zoom = Some("100%".to_owned());
+                        shown.too_big = too_big;
                         let (rect, parts) = placed(ui, width, &shown);
                         let at = format!("{width}, {name}, {speed}");
                         let mut tags = 0;
@@ -446,9 +464,10 @@ mod tests {
                         }
                         assert_eq!(tags, 1, "{at}");
                         let is_cut = |(part, _): &(Part, Rect)| part.galley.elided;
-                        let exposure_is_cut = parts
-                            .iter()
-                            .any(|it| is_cut(it) && !names.contains(&it.0.galley.text()));
+                        let exposure_is_cut = parts.iter().any(|it| {
+                            let text = it.0.galley.text();
+                            is_cut(it) && !names.contains(&text) && text != zoom_level::TOO_BIG
+                        });
                         let has_room = width >= SMALLEST_WINDOW;
                         assert!(!exposure_is_cut || !has_room, "{at}: the exposure is cut");
                     }
@@ -469,6 +488,23 @@ mod tests {
                 assert!(texts.contains(&"100%"), "{width}: {texts:?}");
                 let is_cut = parts.iter().any(|(part, _)| part.galley.elided);
                 assert!(!is_cut, "{width}: {texts:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_photo_too_big_to_show_sharp_says_so_in_the_smallest_window() {
+        in_a_window(|ui| {
+            let mut shown = caption("DSCF1234", ["1/8000 s", "f/2.8", "ISO 12800"], true);
+            shown.zoom = Some("100%".to_owned());
+            shown.too_big = true;
+            for width in [SMALLEST_WINDOW, 520.0, 900.0] {
+                let (_, parts) = placed(ui, width, &shown);
+                let note = parts
+                    .iter()
+                    .find(|(part, _)| part.galley.text() == zoom_level::TOO_BIG);
+                let (note, _) = note.unwrap_or_else(|| panic!("{width}: no note"));
+                assert!(!note.galley.elided, "{width}: the note is cut");
             }
         });
     }

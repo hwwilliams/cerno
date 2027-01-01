@@ -25,7 +25,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - Holding the key that opens the key list no longer closes it again at once.
 - The example in the Copyright box in Settings no longer has a year in it.
 - A JPEG from a 100 MP camera is now sharp at 100%. It was stretched from a smaller picture, and beside a RAF it showed the RAF's preview.
-- When a photo is too big to show sharp at 100%, such as on an old graphics card, Cerno now says so.
+- When the graphics card can't hold a photo at its full size, Cerno now says that it's too big to show sharp.
 - With more than 300 photos on screen, all of their thumbnails now stay. Some went missing, and Cerno made them again and again.
 
 ## 0.1.0 – 2027-01-01
