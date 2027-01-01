@@ -142,17 +142,21 @@ impl Id {
 /// time a file was saved, but not this one. For a link, it's the later of its own time and its file's. Now
 /// where the system doesn't keep it.
 pub fn touched(path: &Path) -> io::Result<SystemTime> {
-    let meta = fs::metadata(path)?;
+    let file = touched_at(&fs::metadata(path)?);
+    Ok(file.max(touched_at(&fs::symlink_metadata(path)?)))
+}
+
+/// What `touched` gives for the file or the link with this `meta` alone.
+fn touched_at(meta: &fs::Metadata) -> SystemTime {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        let at = meta.ctime().max(fs::symlink_metadata(path)?.ctime());
-        Ok(SystemTime::UNIX_EPOCH + Duration::from_secs(at.max(0) as u64))
+        let at = std::os::unix::fs::MetadataExt::ctime(meta).max(0);
+        SystemTime::UNIX_EPOCH + Duration::from_secs(at as u64)
     }
     #[cfg(not(unix))]
     {
         let _ = meta;
-        Ok(SystemTime::now())
+        SystemTime::now()
     }
 }
 
@@ -161,17 +165,8 @@ pub fn touched(path: &Path) -> io::Result<SystemTime> {
 pub(crate) fn touched_since(path: &Path, time: SystemTime) -> bool {
     let since = time.duration_since(SystemTime::UNIX_EPOCH);
     let since = Duration::from_secs(since.unwrap_or_default().as_secs());
-    let at = match fs::symlink_metadata(path) {
-        #[cfg(unix)]
-        Ok(meta) => {
-            let at = std::os::unix::fs::MetadataExt::ctime(&meta).max(0);
-            SystemTime::UNIX_EPOCH + Duration::from_secs(at as u64)
-        }
-        #[cfg(not(unix))]
-        Ok(_) => SystemTime::now(),
-        Err(_) => return false,
-    };
-    at >= SystemTime::UNIX_EPOCH + since
+    let meta = fs::symlink_metadata(path);
+    meta.is_ok_and(|meta| touched_at(&meta) >= SystemTime::UNIX_EPOCH + since)
 }
 
 /// Whether anything is at `path`, a link to nothing included.

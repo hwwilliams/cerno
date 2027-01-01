@@ -109,7 +109,7 @@ A photo file or a sidecar can be a link. The system tells of a change to the lin
 - A photo file that is a link to nothing is left out of its folder. A sidecar that is one stays, as a sidecar that can't be read (D-91).
 - A change of permissions behind a link counts as a change to the photo's files, so it is loaded again (`a_change_of_the_permissions_behind_a_photo_link_is_found`).
 
-A link can lead to a drive that stops answering, as a network drive does. So each drive has threads of its own that follow its links, and the watch thread waits for them only so long. A drive is a mount point that links lead to (`a_link_leads_to_the_deepest_drive_on_its_way`). Whether it answers is implicit in `stuck`.
+A link can lead to a drive that stops answering, as a network drive does. So each drive has threads of its own that follow its links, and the watch thread waits for them only so long. A drive is a mount point that links lead to (`a_link_leads_to_the_deepest_drive_on_its_way`). On macOS, only what is mounted in `/Volumes` counts as one. Whether it answers is implicit in `stuck`.
 
 | From | Event | To |
 |---|---|---|

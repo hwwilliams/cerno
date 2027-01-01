@@ -1,12 +1,14 @@
 //! Reads folders and pairs their files into photos, one folder at a time or a whole tree.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::io;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use crate::file::is_temp_name;
+use crate::file::{Stamp, is_temp_name};
+use crate::links::linked_file;
 use crate::pairing::{Photo, file_type, pair};
 
 /// A folder in the tree, with its own photos and its subfolders.
@@ -108,10 +110,21 @@ pub(crate) struct Listing {
     pub(crate) dirs: Vec<PathBuf>,
     /// The photo files and sidecars that are links, those to nothing included, and the file each one
     /// leads to as it was then.
-    pub(crate) links: Vec<(PathBuf, Option<Metadata>)>,
+    pub(crate) links: HashMap<PathBuf, Option<Metadata>>,
     /// The hidden folders that a file goes into to be deleted. One that is still there may hold a
     /// file that a kill left (#548).
     pub(crate) hidden_rooms: Vec<PathBuf>,
+}
+
+impl Listing {
+    /// The stamp of the file at `path`. That of a link is as it was followed then, so that no link
+    /// is followed here.
+    pub(crate) fn stamp(&self, path: &Path) -> Option<Stamp> {
+        match self.links.get(path) {
+            Some(file) => file.as_ref().map(Stamp::of_meta),
+            None => Stamp::of(path),
+        }
+    }
 }
 
 pub(crate) fn is_hidden(name: &OsStr) -> bool {
@@ -123,8 +136,7 @@ pub(crate) fn is_hidden(name: &OsStr) -> bool {
 /// listing or a link to nothing, is skipped. An error on the folder itself is returned.
 pub(crate) fn list(dir: &Path) -> io::Result<Listing> {
     list_with(dir, |links| {
-        // `fs::metadata` follows the link, so a link to a file counts.
-        let file = |link| std::fs::metadata(link).ok().filter(Metadata::is_file);
+        let file = |link: &PathBuf| linked_file(link).ok().flatten();
         links.iter().map(file).collect()
     })
 }
@@ -148,7 +160,7 @@ pub(crate) fn list_with(
     let mut listing = Listing {
         files: Vec::new(),
         dirs: Vec::new(),
-        links: Vec::new(),
+        links: HashMap::new(),
         hidden_rooms: Vec::new(),
     };
     let mut links = Vec::new();
@@ -176,7 +188,7 @@ pub(crate) fn list_with(
         if file.is_some() {
             listing.files.push(link.clone());
         }
-        listing.links.push((link, file));
+        listing.links.insert(link, file);
     }
     listing.dirs.sort();
     Ok(listing)
