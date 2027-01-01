@@ -9,6 +9,9 @@ use cerno_test_files::{
     bmp, camera_jpeg, camera_raf, developable_raf, gif, ico, ico_bitmap, lossy_webp, png,
     private_jpeg, private_raf, raf, solid_jpeg, webp,
 };
+// Only the fuzz targets call libfuzzer-sys, and `cargo test` doesn't build them. Naming it here
+// keeps Cargo from calling it unused.
+use libfuzzer_sys as _;
 
 pub mod export;
 pub mod read;
