@@ -19,9 +19,9 @@ use crate::sidecar::{shown_orientation, turn_of};
 use crate::thumb::{Rgb, decompressor, scale_for};
 use crate::view_only::{self, For};
 
-/// The most pixels a picture may decode to, other than from a JPEG on disk (`MOST_CAMERA_PIXELS`):
-/// a developed raw, a view-only file or a picture to copy. More means a damaged file, or one made to
-/// use up memory.
+/// The most pixels a developed raw, a view-only file or a picture to copy may decode to. The view and
+/// an export allow a camera JPEG `MOST_CAMERA_PIXELS`. More means a damaged file, or one made to use
+/// up memory.
 pub const MOST_PIXELS: usize = 8192 * 8192;
 
 /// The most pixels a JPEG may have before it's scaled. A JPEG's header can claim up to
@@ -429,24 +429,11 @@ mod tests {
         assert_eq!(px(100).long((0, 0)), 1);
     }
 
-    /// A gray JPEG of this size, which takes a third of the memory of a colour one to make.
-    fn gray_jpeg(width: usize, height: usize) -> Vec<u8> {
-        let image = Image {
-            pixels: vec![128; width * height],
-            width,
-            pitch: width,
-            height,
-            format: PixelFormat::GRAY,
-        };
-        let jpeg = turbojpeg::compress(image.as_deref(), 90, turbojpeg::Subsamp::Gray);
-        jpeg.unwrap().to_vec()
-    }
-
     #[test]
     fn a_100_mp_camera_jpeg_shows_whole_at_100_percent() {
         // The size of a Fujifilm GFX100's JPEG.
         let (width, height) = (11_648, 8736);
-        let big = gray_jpeg(width, height);
+        let big = cerno_test_files::gray_jpeg(width, height);
         let whole = (width as u32, height as u32);
         // A photo with a JPEG alone, and a pair, whose RAF's preview is smaller.
         let preview = solid_jpeg(600, 450, [200, 0, 0]);
@@ -466,7 +453,7 @@ mod tests {
     fn a_jpeg_too_big_to_decode_whole_comes_as_big_as_it_can() {
         // 140 million pixels, asked for first at 100%.
         let tmp = tempfile::tempdir().unwrap();
-        let files = [("a.jpg", gray_jpeg(14_000, 10_000))];
+        let files = [("a.jpg", cerno_test_files::gray_jpeg(14_000, 10_000))];
         let picture = load_picture(&photo(tmp.path(), &files), px(16_384)).unwrap();
         assert_eq!(picture.full, (14_000, 10_000));
         // At 7/8, the biggest scale that stays within `MOST_CAMERA_PIXELS`.

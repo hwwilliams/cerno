@@ -25,6 +25,20 @@ pub fn solid_jpeg(width: usize, height: usize, rgb: [u8; 3]) -> Vec<u8> {
     picture_jpeg(width, height, &pixels)
 }
 
+/// A gray JPEG of `width` × `height` pixels. A big one takes a third of the memory of a colour one
+/// to make.
+pub fn gray_jpeg(width: usize, height: usize) -> Vec<u8> {
+    let image = Image {
+        pixels: vec![128; width * height],
+        width,
+        pitch: width,
+        height,
+        format: PixelFormat::GRAY,
+    };
+    let jpeg = turbojpeg::compress(image.as_deref(), 90, turbojpeg::Subsamp::Gray);
+    jpeg.expect("the picture encodes").to_vec()
+}
+
 /// A GIF of `width` × `height` pixels, with a frame for each of `colours`, all one colour.
 pub fn gif(width: u16, height: u16, colours: &[[u8; 3]]) -> Vec<u8> {
     let mut file = Vec::new();

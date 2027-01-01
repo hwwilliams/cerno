@@ -563,23 +563,11 @@ fn a_100_mp_jpeg_is_sharp_at_100_percent() {
     // The size of a Fujifilm GFX100's JPEG, in gray so that it takes less to make.
     let (width, height) = (11_648, 8736);
     let tmp = shoot(&["a.jpg"]);
-    let image = turbojpeg::Image {
-        pixels: vec![128; width * height],
-        width,
-        pitch: width,
-        height,
-        format: turbojpeg::PixelFormat::GRAY,
-    };
-    let jpeg = turbojpeg::compress(image.as_deref(), 90, turbojpeg::Subsamp::Gray);
-    fs::write(tmp.path().join("a.jpg"), &*jpeg.unwrap()).unwrap();
+    let jpeg = cerno_test_files::gray_jpeg(width, height);
+    fs::write(tmp.path().join("a.jpg"), jpeg).unwrap();
     // A graphics card whose textures can be as big as Cerno asks for, and one that stops at 8192 px.
     for (side, shows) in [(16_384, [width, height]), (8192, [8192, 6144])] {
-        let ctx = egui::Context::default();
-        ctx.begin_pass(egui::RawInput {
-            max_texture_side: Some(side),
-            ..Default::default()
-        });
-        ctx.end_pass().textures_delta.clear();
+        let ctx = crate::picture::context_with_textures(side);
         let mut app = App::new(&ctx, Some(tmp.path().to_path_buf()), None);
         settle(&mut app);
         let space = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
