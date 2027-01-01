@@ -4,7 +4,6 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::thread;
-use std::time::SystemTime;
 
 use cerno_core::border::WordChoices;
 use cerno_core::export::{self, Export, FullSize, OutputFolder};
@@ -20,7 +19,7 @@ use eframe::egui;
 use crate::details::Details;
 use crate::dialog;
 use crate::export_run::{
-    ExportRun, IfExists, Job, MOST_NUMBERS, Order, Outcome, Protected, folder_text,
+    ExportRun, IfExists, Job, MOST_NUMBERS, Order, Outcome, Press, Protected, folder_text,
 };
 use crate::list::{self, Row};
 use crate::look;
@@ -422,7 +421,7 @@ impl<'a> Plan<'a> {
     /// folder.
     pub fn order(self, picked: &Picked, window: &Window) -> Option<Order> {
         // Read first, as the rest takes a while on a slow drive, and a file saved meanwhile is new.
-        let pressed = SystemTime::now();
+        let pressed = Press::now();
         if !self.is_ready() {
             return None;
         }

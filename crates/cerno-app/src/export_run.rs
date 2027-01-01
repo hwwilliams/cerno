@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use cerno_core::export::{
     Export, Exported, Found, IfTaken, OutputFolder, export_photo, is_own_file_error,
@@ -45,6 +45,41 @@ pub struct Job {
     pub named: Named,
 }
 
+/// When Export was pressed, on two clocks.
+#[derive(Debug, Clone, Copy)]
+pub struct Press {
+    /// On this computer's clock, which can be set.
+    clock: SystemTime,
+    /// On a clock that can't be set, which stops while the computer sleeps.
+    timed: Instant,
+    /// Counts the press as this much later, for a test whose files are all to be older than it.
+    #[cfg(test)]
+    later: Duration,
+}
+
+impl Press {
+    pub fn now() -> Press {
+        Press::at(computer_now())
+    }
+
+    /// A press that this computer's clock puts at `clock`.
+    fn at(clock: SystemTime) -> Press {
+        Press {
+            clock,
+            timed: Instant::now(),
+            #[cfg(test)]
+            later: Duration::ZERO,
+        }
+    }
+
+    /// How long ago it was. Either clock can fall short, so the longer time counts. That only makes
+    /// more files count as new.
+    fn ago(self) -> Duration {
+        let on_clock = computer_now().duration_since(self.clock);
+        self.timed.elapsed().max(on_clock.unwrap_or_default())
+    }
+}
+
 /// Everything an export needs, made when Export is pressed.
 pub struct Order {
     /// The photos, in the order they're exported.
@@ -60,7 +95,7 @@ pub struct Order {
     /// The photos an export must never take a name from, from `protected`.
     pub protected: Protected,
     /// When Export was pressed.
-    pub pressed: SystemTime,
+    pub pressed: Press,
     /// Gives a word, or closes, once the turns and crops made so far are in their sidecars, which the
     /// export reads (`Marks::when_written`).
     pub written: mpsc::Receiver<()>,
@@ -255,7 +290,7 @@ struct Folders {
 impl Folders {
     /// Finds the files that Replace may take the place of, in the folders of `jobs`, before anything is
     /// saved there. One that came after `pressed` isn't among them.
-    fn find_old(&mut self, jobs: &[Job], pressed: SystemTime, progress: &Progress) {
+    fn find_old(&mut self, jobs: &[Job], pressed: Press, progress: &Progress) {
         let list = |folder: &Path| -> io::Result<HashSet<Found>> {
             let mut old = HashSet::new();
             for file in fs::read_dir(folder)? {
@@ -269,14 +304,15 @@ impl Folders {
                 }
             }
             if !old.is_empty() {
-                // A network drive stamps files with its server's clock, which may be behind (#600).
+                // A network drive stamps files with its server's clock, which may be far off this
+                // computer's (#600, #607). So the press is counted back from the drive's time.
                 let there = drive_time(folder)?;
-                // Read after the drive's, so that a slow drive only counts more files as new.
-                let behind = computer_now().duration_since(there).unwrap_or_default();
-                // The press only ever moves back. A clock that's set between the press and here
-                // would otherwise count a file saved after the press as old.
-                let pressed = pressed.checked_sub(behind).unwrap_or(pressed);
-                old.retain(|file| !file.is_since(pressed));
+                // Asked after the drive's time, so that a slow drive only counts more files as new.
+                let press = there.checked_sub(pressed.ago());
+                let press = press.unwrap_or(SystemTime::UNIX_EPOCH);
+                #[cfg(test)]
+                let press = press + pressed.later;
+                old.retain(|file| !file.is_since(press));
             }
             Ok(old)
         };
@@ -575,8 +611,12 @@ pub(crate) mod props;
 
 /// A press well after the files written so far, which Replace may then take the place of.
 #[cfg(test)]
-fn well_after_now() -> SystemTime {
-    SystemTime::now() + std::time::Duration::from_secs(3)
+fn well_after_now() -> Press {
+    let later = Duration::from_secs(3);
+    Press {
+        later,
+        ..Press::now()
+    }
 }
 
 #[cfg(test)]
@@ -653,7 +693,7 @@ mod tests {
             folder_text: folder_text(folder),
             if_exists: IfExists::Number,
             protected: Protected::new(scan.scanned(), root, &export_folder).unwrap(),
-            pressed: SystemTime::now(),
+            pressed: Press::now(),
             written: mpsc::channel().1,
         }
     }
@@ -788,7 +828,7 @@ mod tests {
         // file's time can be a few milliseconds before the press.
         let meta = fs::metadata(out.join("a.jpg")).unwrap();
         let stamp = Duration::new(meta.ctime() as u64, meta.ctime_nsec() as u32);
-        replace.pressed = SystemTime::UNIX_EPOCH + stamp + Duration::from_millis(4);
+        replace.pressed = Press::at(SystemTime::UNIX_EPOCH + stamp + Duration::from_millis(4));
         let why = "Can't export a: a new file in the folder has that name";
         assert_eq!(run(replace).problems(), [why]);
         assert_eq!(fs::read(out.join("a.jpg")).unwrap(), b"new");
@@ -806,7 +846,7 @@ mod tests {
         let mut replace = order(&mut scan, &shoot, &photos, "./export", "{name}");
         replace.if_exists = IfExists::Replace;
         // This computer's clock is an hour ahead of the drive's, so the press is too.
-        replace.pressed = computer_now();
+        replace.pressed = Press::now();
         fs::write(out.join("b.jpg"), b"new").unwrap();
         let outcome = carry_out(replace, &Progress::default(), || (), export_photo);
         assert_eq!(fs::read(out.join("b.jpg")).unwrap(), b"new");
@@ -824,8 +864,49 @@ mod tests {
         fs::create_dir(&out).unwrap();
         let mut replace = order(&mut scan, &shoot, &photos, "./export", "{name}");
         replace.if_exists = IfExists::Replace;
-        replace.pressed = SystemTime::now();
+        replace.pressed = Press::at(SystemTime::now());
         fs::write(out.join("a.jpg"), b"new").unwrap();
+        // The look comes long enough after that the file's time alone doesn't make it new.
+        #[expect(clippy::disallowed_methods, reason = "the look has to be later")]
+        thread::sleep(Duration::from_millis(200));
+        let outcome = carry_out(replace, &Progress::default(), || (), export_photo);
+        assert_eq!(fs::read(out.join("a.jpg")).unwrap(), b"new");
+        assert_eq!(outcome.exported, 0);
+    }
+
+    #[test]
+    fn an_old_file_is_replaced_on_a_drive_whose_clock_is_ahead() {
+        COMPUTER_CLOCK.set(|now| now - Duration::from_secs(3600));
+        let (_tmp, shoot, photos, mut scan) = shoot(&["a", "b"]);
+        let out = shoot.join("export");
+        fs::create_dir(&out).unwrap();
+        fs::write(out.join("a.jpg"), b"old").unwrap();
+        #[expect(clippy::disallowed_methods, reason = "the press has to be later")]
+        thread::sleep(Duration::from_millis(200));
+        let mut replace = order(&mut scan, &shoot, &photos, "./export", "{name}");
+        replace.if_exists = IfExists::Replace;
+        // This computer's clock is an hour behind the drive's, so the press is too.
+        replace.pressed = Press::now();
+        fs::write(out.join("b.jpg"), b"new").unwrap();
+        let outcome = carry_out(replace, &Progress::default(), || (), export_photo);
+        assert_eq!(fs::read(out.join("b.jpg")).unwrap(), b"new");
+        assert_ne!(fs::read(out.join("a.jpg")).unwrap(), b"old");
+        let why = "Can't export b: a new file in the folder has that name";
+        assert_eq!(outcome.problems(), [why]);
+    }
+
+    #[test]
+    fn a_file_saved_while_the_computer_slept_is_kept() {
+        let (_tmp, shoot, photos, mut scan) = shoot(&["a"]);
+        let out = shoot.join("export");
+        fs::create_dir(&out).unwrap();
+        let mut replace = order(&mut scan, &shoot, &photos, "./export", "{name}");
+        replace.if_exists = IfExists::Replace;
+        fs::write(out.join("a.jpg"), b"new").unwrap();
+        #[expect(clippy::disallowed_methods, reason = "the look has to be later")]
+        thread::sleep(Duration::from_millis(200));
+        // Pressed an hour ago by this computer's clock, and just now by the one that stopped.
+        replace.pressed = Press::at(SystemTime::now() - Duration::from_secs(3600));
         let outcome = carry_out(replace, &Progress::default(), || (), export_photo);
         assert_eq!(fs::read(out.join("a.jpg")).unwrap(), b"new");
         assert_eq!(outcome.exported, 0);
@@ -918,7 +999,7 @@ mod tests {
             let mut replace = order(&mut scan, &shoot, &photos, "./export", "{name}");
             replace.if_exists = IfExists::Replace;
             replace.pressed = if came_after {
-                SystemTime::UNIX_EPOCH
+                Press::at(SystemTime::UNIX_EPOCH)
             } else {
                 well_after_now()
             };

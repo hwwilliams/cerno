@@ -13,6 +13,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - Replace no longer overwrites a file that another app saves just after you press Export.
 - Replace no longer overwrites a file that another app saves while Cerno writes the export.
 - On a network drive whose clock is behind your computer's, Replace no longer overwrites a file saved after you pressed Export.
+- On a network drive whose clock is ahead of your computer's, Replace no longer takes recent exports for new files and leaves them in place.
 - When an editor turns the JPEG of a RAF and JPEG pair upright and leaves out its orientation or writes 1, the photo no longer shows on its side. Its thumbnail no longer comes from the small preview that the editor kept.
 - On a JPEG that an editor turned upright, the focus square and Shift+Z no longer miss the spot. Without a RAF beside it, such a JPEG has no focus square.
 - Cerno no longer turns an upright JPEG a second time after a crop to a square. Nor does it after a half turn or a crop back to the camera's shape, when the files show that an editor saved the JPEG again.
