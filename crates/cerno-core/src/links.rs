@@ -998,6 +998,7 @@ pub mod test_drives {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+    use std::time::{Duration, Instant};
 
     use crate::mounts;
 
@@ -1011,6 +1012,8 @@ pub mod test_drives {
 
     static DRIVES: Mutex<Vec<State>> = Mutex::new(Vec::new());
     static CHANGED: Condvar = Condvar::new();
+    /// How long a thread waits for a stopped drive before it panics. Longer than a test waits.
+    const LONGEST: Duration = Duration::from_secs(180);
 
     fn drives() -> MutexGuard<'static, Vec<State>> {
         // A test that failed while it held the lock leaves the list whole.
@@ -1080,10 +1083,17 @@ pub mod test_drives {
             let holds = |drive: &State| drive.stopped && to.starts_with(&drive.folder);
             drives.iter().position(holds)
         };
+        // A test that lets this wait for good would hang, so it fails instead.
+        let until = Instant::now() + LONGEST;
         while let Some(i) = stopped(&drives) {
             let folder = drives[i].folder.clone();
+            let left = until.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "{} never started", folder.display());
             drives[i].waiting += 1;
-            drives = CHANGED.wait(drives).unwrap_or_else(PoisonError::into_inner);
+            drives = CHANGED
+                .wait_timeout(drives, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
             if let Some(drive) = drives.iter_mut().find(|drive| drive.folder == folder) {
                 drive.waiting -= 1;
             }
