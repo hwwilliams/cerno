@@ -112,9 +112,65 @@ fn make_default(install: Install) -> Result<(), String> {
     let config = folder("XDG_CONFIG_HOME", ".config")?;
     fs::create_dir_all(&config)
         .map_err(|e| format!("can't make the folder {}: {e}", config.display()))?;
-    let mut command = Command::new("xdg-mime");
-    command.args(["default", "cerno.desktop", "image/jpeg", "image/x-fuji-raf"]);
-    crate::other_apps::run(&mut command, "xdg-mime couldn't set it").map_err(|e| e.to_string())
+    let desktops = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    set_types(&config, &desktops, |mime| {
+        let mut command = Command::new("xdg-mime");
+        command.args(["default", "cerno.desktop", mime]);
+        crate::other_apps::run(&mut command, "xdg-mime couldn't set it").map_err(|e| e.to_string())
+    })
+}
+
+/// Sets each type with `set`, and then checks the lists under `config` that the desktops named in
+/// `desktops` read. `xdg-mime` says that all went well even when it wrote nothing, and on LXQt it
+/// takes only one type at a time.
+#[cfg(not(target_os = "macos"))]
+fn set_types(
+    config: &Path,
+    desktops: &str,
+    set: impl Fn(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    const TYPES: [(&str, &str); 2] = [("image/jpeg", "JPEG"), ("image/x-fuji-raf", "RAF")];
+    for (mime, _) in TYPES {
+        set(mime)?;
+    }
+    // A desktop's own list counts before the one that all desktops share.
+    let own = desktops.split(':').filter(|desktop| !desktop.is_empty());
+    let lists: Vec<PathBuf> = own
+        .map(|desktop| config.join(format!("{}-mimeapps.list", desktop.to_lowercase())))
+        .chain([config.join("mimeapps.list")])
+        .collect();
+    for (mime, name) in TYPES {
+        let chosen = lists.iter().find_map(|list| {
+            let app = default_in(&fs::read_to_string(list).ok()?, mime)?;
+            Some((list, app))
+        });
+        match chosen {
+            Some((_, app)) if app == "cerno.desktop" => {}
+            Some((list, _)) => {
+                let list = list.display();
+                return Err(format!("{list} still picks another app for {name} files"));
+            }
+            None => {
+                let list = config.join("mimeapps.list");
+                return Err(format!("nothing was written to {}", list.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The app that the list `text` picks for `mime`.
+#[cfg(not(target_os = "macos"))]
+fn default_in(text: &str, mime: &str) -> Option<String> {
+    let mut defaults = false;
+    text.lines().map(str::trim).find_map(|line| {
+        if line.starts_with('[') {
+            defaults = line == "[Default Applications]";
+        }
+        let (key, apps) = line.split_once('=').filter(|_| defaults)?;
+        let app = apps.split(';').next()?.trim();
+        (key.trim() == mime).then(|| app.to_owned())
+    })
 }
 
 /// One of the user's XDG folders: the one the variable names, or `usual` in the home folder.
@@ -130,8 +186,17 @@ fn user_folder(xdg: Option<OsString>, home: Option<PathBuf>, usual: &str) -> Opt
 fn add_entry(data: &Path, appimage: &Path, appdir: Option<&Path>) -> Result<(), String> {
     const ICON: &str = "icons/hicolor/scalable/apps/cerno.svg";
     let entry = data.join("applications/cerno.desktop");
-    if fs::read_to_string(&entry).is_ok_and(|there| !is_ours(&there)) {
-        return Ok(());
+    if let Ok(there) = fs::read_to_string(&entry)
+        && !is_ours(&there)
+    {
+        if starts(&there, appimage) {
+            return Ok(());
+        }
+        let entry = entry.display();
+        return Err(format!(
+            "{entry} wasn't written by Cerno and doesn't open photos with this AppImage, so Cerno \
+             left it. Delete it and try again"
+        ));
     }
     let write = |to: &Path, bytes: &[u8]| {
         to.parent()
@@ -149,6 +214,45 @@ fn add_entry(data: &Path, appimage: &Path, appdir: Option<&Path>) -> Result<(), 
 #[cfg(not(target_os = "macos"))]
 fn is_ours(entry: &str) -> bool {
     entry.lines().any(|line| line == OURS)
+}
+
+/// Whether `entry` starts `appimage` and hands it the files.
+#[cfg(not(target_os = "macos"))]
+fn starts(entry: &str, appimage: &Path) -> bool {
+    let takes_files = |line: &str| {
+        ["%f", "%F", "%u", "%U"]
+            .iter()
+            .any(|code| line.contains(code))
+    };
+    let path = appimage.to_string_lossy();
+    (entry.lines().filter(|line| line.starts_with("Exec=")))
+        .any(|line| line.contains(path.as_ref()) && takes_files(line))
+}
+
+/// In a package, removes the entry of an AppImage that's gone. It has the same name as the package's
+/// entry, so it would keep Cerno out of the system's list of apps.
+pub fn remove_stale_entry(install: Install) {
+    #[cfg(not(target_os = "macos"))]
+    if install == Install::Package {
+        let home = crate::list::home().map(Path::to_path_buf);
+        let data = user_folder(std::env::var_os("XDG_DATA_HOME"), home, ".local/share");
+        if let Some(Err(why)) = data.map(|data| remove_if_stale(&data)) {
+            log::warn!("{why}");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    let _ = install;
+}
+
+/// `remove_entry`, when the file that the entry starts is gone.
+#[cfg(not(target_os = "macos"))]
+fn remove_if_stale(data: &Path) -> Result<(), String> {
+    let there = fs::read_to_string(data.join("applications/cerno.desktop")).unwrap_or_default();
+    let mut lines = there.lines();
+    match lines.find_map(|line| line.strip_prefix("TryExec=")) {
+        Some(path) if !Path::new(&path.replace(r"\\", r"\")).exists() => remove_entry(data),
+        _ => Ok(()),
+    }
 }
 
 /// Removes the entry an AppImage added under `data`. It would hide a package's entry, which has the
@@ -185,7 +289,15 @@ fn entry_for(appimage: &Path) -> Result<String, String> {
             c => quoted.push(c),
         }
     }
-    let lines = format!("Exec=\"{quoted}\" %F\nTryExec={plain}\n{OURS}");
+    // `xdg-open` and `xdg-mime` read quotes as part of the program's name, so a path that needs none
+    // gets none.
+    let reserved = |c: char| " \"'\\><~|&;$*?#()`=%".contains(c);
+    let exec = if path.contains(reserved) {
+        format!("\"{quoted}\"")
+    } else {
+        path.to_owned()
+    };
+    let lines = format!("Exec={exec} %F\nTryExec={plain}\n{OURS}");
     Ok(ENTRY.replace(EXEC, &lines))
 }
 
@@ -223,6 +335,8 @@ mod tests {
         assert_eq!(line("TryExec="), r#"TryExec=/a b/$5 "x" 100%\\.AppImage"#);
         assert!(entry.contains("MimeType=image/jpeg;image/x-fuji-raf;"));
         assert!(entry_for(Path::new("/a\nb.AppImage")).is_err());
+        let plain = entry_for(Path::new("/apps/Cerno-1.0.AppImage")).unwrap();
+        assert!(plain.contains("Exec=/apps/Cerno-1.0.AppImage %F\n"));
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -244,10 +358,54 @@ mod tests {
         remove_entry(&data).unwrap();
         assert!(!entry.exists(), "a package takes the AppImage's entry out");
 
-        fs::write(&entry, "the user's own").unwrap();
-        remove_entry(&data).unwrap();
-        add_entry(&data, Path::new("/new.AppImage"), None).unwrap();
-        assert_eq!(read(), "the user's own");
+        // Its AppImage is still there, and then it's gone.
+        let appimage = tmp.path().join(r"a\b.AppImage");
+        fs::write(&appimage, "").unwrap();
+        add_entry(&data, &appimage, None).unwrap();
+        remove_if_stale(&data).unwrap();
+        assert!(entry.exists());
+        fs::remove_file(&appimage).unwrap();
+        remove_if_stale(&data).unwrap();
+        assert!(!entry.exists());
+
+        for (own, works) in [
+            ("Exec=/new.AppImage %F", true),
+            ("Exec=/new.AppImage", false),
+            ("Exec=/old.AppImage %F", false),
+        ] {
+            fs::write(&entry, own).unwrap();
+            remove_entry(&data).unwrap();
+            let added = add_entry(&data, Path::new("/new.AppImage"), None);
+            assert_eq!(added.is_ok(), works, "{own}");
+            assert_eq!(read(), own);
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_default_counts_only_when_the_desktop_will_read_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path();
+        let shared = config.join("mimeapps.list");
+        let set = |mime: &str| {
+            let mut text = fs::read_to_string(&shared)
+                .unwrap_or_else(|_| "[Default Applications]\n".to_owned());
+            text.push_str(&format!("{mime}=cerno.desktop;\n"));
+            fs::write(&shared, text).map_err(|e| e.to_string())
+        };
+        // Nothing was written, though nothing failed either.
+        let nothing = set_types(config, "KDE", |_| Ok(())).unwrap_err();
+        assert!(nothing.starts_with("nothing was written"), "{nothing}");
+        assert_eq!(set_types(config, "KDE", set), Ok(()));
+        let own = "[Added Associations]\nimage/x-fuji-raf=a.desktop\n\
+                   [Default Applications]\nimage/x-fuji-raf=b.desktop\n";
+        fs::write(config.join("kde-mimeapps.list"), own).unwrap();
+        let outranked = set_types(config, "KDE", set).unwrap_err();
+        assert!(
+            outranked.ends_with("another app for RAF files"),
+            "{outranked}"
+        );
+        assert_eq!(set_types(config, "GNOME", set), Ok(()));
     }
 
     #[cfg(not(target_os = "macos"))]
