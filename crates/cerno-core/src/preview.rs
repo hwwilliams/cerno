@@ -1032,6 +1032,19 @@ pub(crate) mod tests {
         assert!(raf_raw_size(&path).is_err());
     }
 
+    /// An editor that saves a camera JPEG again drops the camera's small preview (#594).
+    #[test]
+    fn a_jpeg_without_the_cameras_preview_was_saved_again() {
+        let main = solid_jpeg(60, 40, [0; 3]);
+        let small = solid_jpeg(16, 12, [0; 3]);
+        for (preview, saved_again) in [(Some(small.as_slice()), false), (None, true)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("a.jpg");
+            fs::write(&path, camera_jpeg(&main, Some(1), preview, 1000)).unwrap();
+            assert_eq!(jpeg_header(&path).unwrap().saved_again, saved_again);
+        }
+    }
+
     #[test]
     fn the_cameras_orientation_is_the_jpegs_or_else_the_rafs() {
         let picture = |o| camera_jpeg(&solid_jpeg(60, 40, [0; 3]), o, None, 0);

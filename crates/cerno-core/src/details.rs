@@ -703,7 +703,7 @@ pub(crate) mod tests {
 
     /// The portrait that orientation 8 turns upright, after an editor turned its pixels. The
     /// editors differ in the size that the EXIF then gives and in what they do to the thumbnail.
-    pub(crate) fn turned_upright() -> [(&'static str, Vec<u8>); 5] {
+    pub(crate) fn turned_upright() -> [(&'static str, Vec<u8>); 6] {
         let (tall, wide) = ((60, 80), (80, 60));
         let (swapped, kept) = ((300, 400), (400, 300));
         [
@@ -721,6 +721,11 @@ pub(crate) mod tests {
             (
                 "padded",
                 focused_jpeg(tall, swapped, Some(1), Some((1, wide))),
+            ),
+            // The EXIF's old sizes beside a thumbnail that isn't wider than tall.
+            (
+                "square thumbnail",
+                focused_jpeg(tall, kept, Some(1), Some((1, (80, 80)))),
             ),
         ]
     }
@@ -780,6 +785,12 @@ pub(crate) mod tests {
             let p = photo(tmp.path(), &[("a.jpg", jpg)]);
             assert_eq!(shot_details(&p).unwrap().focus, Some(FOCUSED), "{name}");
         }
+        // The camera's own square format, with a thumbnail padded to 4:3.
+        let square = focused_jpeg((60, 60), (300, 300), Some(1), Some((1, (80, 60))));
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", square)]);
+        let focus = shot_details(&p).unwrap().focus;
+        assert_eq!(focus, Some([99.5 / 300.0, 149.5 / 300.0]));
     }
 
     #[test]

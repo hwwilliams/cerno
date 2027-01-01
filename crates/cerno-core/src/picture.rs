@@ -731,6 +731,12 @@ mod tests {
         jpeg_with_thumbnail(jpg, &[model], None)
     }
 
+    /// `jpg` as an editor saves it again with orientation 1 and no thumbnail.
+    fn saved_saying_1(jpg: &[u8]) -> Vec<u8> {
+        let upright = (exif::Tag::Orientation, exif::Value::Short(vec![1]));
+        jpeg_with_thumbnail(jpg, &[upright], None)
+    }
+
     /// A turn that the JPEG's shape doesn't tell of shows by other signs (#594).
     #[test]
     fn a_turned_jpeg_of_any_shape_is_not_turned_again() {
@@ -744,6 +750,7 @@ mod tests {
         for (name, raf_says, jpg, shown) in [
             ("square", 8, square.clone(), at_bottom),
             ("square saved", 8, saved_bare(&square), at_bottom),
+            ("square saved with 1", 8, saved_saying_1(&square), at_bottom),
             (
                 "cropped",
                 8,
