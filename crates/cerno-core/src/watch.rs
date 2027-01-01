@@ -1159,10 +1159,8 @@ impl<'a> Follower<'a> {
         for key in heard.keys().filter(|key| self.untimed.contains(*key)) {
             again |= self.timed.remove(key);
         }
-        if again && !self.send_times() {
-            return false;
-        }
-        heard.is_empty() || self.out.send(Update::Attributes(heard))
+        (heard.is_empty() || self.out.send(Update::Attributes(heard)))
+            && (!again || self.send_times())
     }
 
     /// Sends the sort times that haven't been sent. A tree of one folder needs none (D-32). Returns
@@ -1179,10 +1177,11 @@ impl<'a> Follower<'a> {
                 photos.push(photo.clone());
             }
         }
-        let refused = send_times(&photos, self.out);
-        let sent = refused.is_some();
-        self.untimed.extend(refused.into_iter().flatten());
-        sent
+        let Some(refused) = send_times(&photos, self.out) else {
+            return false;
+        };
+        self.untimed.extend(refused);
+        true
     }
 
     /// Says that not every change can be seen, once for each reason to say so. That a folder will be

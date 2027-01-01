@@ -757,7 +757,10 @@ impl Marks {
     /// Reads the sidecar of `photo` again, unless it has been read: what kept it from that may be gone.
     /// `key` is its row's.
     pub fn retry(&mut self, key: PathBuf, photo: Photo) {
-        if !(self.marks.get(key.as_os_str())).is_some_and(|held| held.mark.is_ok()) {
+        let read = (self.marks.get(key.as_os_str())).is_some_and(|held| held.mark.is_ok());
+        // A read that still waits sees the permissions as they are now.
+        let waiting = lock(&self.shared).photos.contains_key(key.as_os_str());
+        if !read && !waiting {
             self.renew(key, photo);
         }
     }
@@ -1910,6 +1913,17 @@ pub(crate) mod tests {
         assert!(holds(&rows[0], Some(&picks)));
         assert!(holds(&rows[1], None));
         assert!(!tmp.path().join("b.xmp").exists());
+    }
+
+    #[test]
+    fn a_sidecar_still_waiting_to_be_read_isnt_asked_for_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a"]);
+        let (mut marks, _send) = Marks::without_worker();
+        marks.want(&rows);
+        marks.retry(rows[0].key.clone(), rows[0].photo.clone());
+        assert!(marks.take_turned().is_empty());
+        assert_eq!(lock(&marks.shared).reads.len(), 1);
     }
 
     #[test]

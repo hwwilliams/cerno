@@ -284,11 +284,11 @@ impl Picture {
             let mut again = false;
             if let Some(i) = self.retry.iter().position(|a| *a == asked) {
                 self.retry.swap_remove(i);
-                if image.is_none() {
+                let Some(image) = &image else {
                     continue;
-                }
+                };
                 // A file may have been refused just before. This one shows until the next comes.
-                again = image.as_ref().is_some_and(|image| image.stood_in);
+                again = image.stood_in;
             }
             // Asked for before the window started over or the photo turned or changed.
             if asked.generation != self.generations.of(&asked.key) {

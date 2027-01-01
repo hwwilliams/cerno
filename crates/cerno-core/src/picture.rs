@@ -10,6 +10,7 @@ use turbojpeg::{Image, PixelFormat, ScalingFactor};
 use crate::colour::to_srgb;
 use crate::crop::Cut;
 use crate::develop::{cut_to_shape, develop_raw};
+use crate::file::refused;
 use crate::pairing::Photo;
 use crate::preview::{
     Preview, camera_orientation, jpeg_header, raf_preview, raf_raw_size, whole_jpeg,
@@ -156,11 +157,6 @@ fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
         orientation: preview.orientation,
         stood_in,
     })
-}
-
-/// Whether a file couldn't be read for lack of permission, which the user can put right.
-fn refused(e: &io::Error) -> bool {
-    e.kind() == io::ErrorKind::PermissionDenied
 }
 
 /// The developed raw of a photo with only a RAF, at the `wanted` size (D-106), turned as
