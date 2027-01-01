@@ -166,6 +166,8 @@ fn main() -> eframe::Result {
                 home: list::home().map(Path::to_path_buf),
             });
             let app = app.with_homes(Homes::of_user());
+            let make_default = cerno_app::default_app::for_install(details.details().install);
+            let app = app.with_default_app(make_default);
             let app = app.with_crashes(ending, marker).with_details(details);
             Ok(Box::new(app.with_log_folder(log_folder)))
         }),

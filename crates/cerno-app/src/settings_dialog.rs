@@ -11,6 +11,7 @@ use eframe::egui;
 
 use self::cache::Held;
 use self::recipes::CurrentPhoto;
+use crate::default_app::DefaultApp;
 use crate::dialog;
 use crate::look;
 use crate::task::Task;
@@ -104,6 +105,8 @@ pub struct SettingsDialog {
     pub(crate) logs_asked: bool,
     /// Whether Copy system info was clicked since the window last took this.
     pub(crate) copy_asked: bool,
+    /// The button that makes Cerno the default app (D-176).
+    pub(crate) default_app: DefaultApp,
     /// Whether settings were saved since the window last took this.
     pub(crate) saved: bool,
     /// Whether the focus point shows, when a save changed that since the window last took this (D-98).
@@ -253,6 +256,7 @@ impl SettingsDialog {
             log_folder: None,
             logs_asked: false,
             copy_asked: false,
+            default_app: DefaultApp::default(),
             saved: false,
             focus_saved: None,
             open: None,
@@ -286,6 +290,8 @@ impl SettingsDialog {
                 Err(e) => (self.in_use.clone(), Some(cant_read(&e))),
             },
         };
+        // How an earlier try went may no longer be true.
+        self.default_app.ended = None;
         let (presets, recipes) = (saved.presets.clone(), saved.recipes.clone());
         let open = self.open.insert(Open {
             draft: saved.clone(),
@@ -338,6 +344,7 @@ impl SettingsDialog {
     #[must_use]
     pub fn show(&mut self, ctx: &egui::Context) -> bool {
         let emptied = self.held.as_mut().is_some_and(|held| held.poll(ctx));
+        self.default_app.poll();
         let Some(open) = &mut self.open else {
             return emptied;
         };
@@ -373,6 +380,7 @@ impl SettingsDialog {
             held: self.held.as_ref(),
             photo: self.photo.as_ref(),
             update_line: self.update_line.as_ref(),
+            default_app: &self.default_app,
         };
         let modal = dialog::show(ctx, "settings", |ui| {
             open.contents(ui, size, section, &around)
@@ -418,6 +426,7 @@ impl SettingsDialog {
             Some(Button::CheckNow) => self.check_asked = true,
             Some(Button::ShowLogs) => self.logs_asked = true,
             Some(Button::CopySystemInfo) => self.copy_asked = true,
+            Some(Button::MakeDefault) => self.default_app.start(ctx),
             None => {}
         }
         emptied
@@ -431,6 +440,7 @@ struct Around<'a> {
     held: Option<&'a Held>,
     photo: Option<&'a CurrentPhoto>,
     update_line: Option<&'a Line>,
+    default_app: &'a DefaultApp,
 }
 
 /// The buttons that need more than what the open dialog holds.
@@ -444,6 +454,7 @@ enum Button {
     ShowLogs,
     CopySystemInfo,
     CheckNow,
+    MakeDefault,
 }
 
 impl Open {
@@ -591,7 +602,7 @@ impl Open {
                                 clicked = self.cache_section(ui, can_save, around.held);
                             }
                             Section::About => {
-                                clicked = self.about_section(ui, can_save, around.update_line);
+                                clicked = self.about_section(ui, can_save, around);
                             }
                         })
                     })

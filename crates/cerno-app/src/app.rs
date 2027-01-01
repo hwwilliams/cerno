@@ -20,6 +20,7 @@ use crate::compare::Compare;
 use crate::copy_image::CopyImage;
 use crate::crash_warning::CrashWarning;
 use crate::crop_mode::{BarButton, CropMode};
+use crate::default_app::MakeDefault;
 use crate::details::Details;
 use crate::export_dialog::ExportDialog;
 use crate::flash::Flash;
@@ -608,6 +609,12 @@ impl App {
     /// Says whether the window takes drops. Where it doesn't, nothing on screen offers it.
     pub fn with_drops(mut self, takes_drops: bool) -> App {
         self.takes_drops = takes_drops;
+        self
+    }
+
+    /// Gives Settings the button that makes Cerno the default app, where that can be done (D-176).
+    pub fn with_default_app(mut self, make: Option<MakeDefault>) -> App {
+        self.settings.default_app.make = make;
         self
     }
 
