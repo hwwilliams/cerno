@@ -343,7 +343,7 @@ impl App {
         for failed in self.marks.poll() {
             self.notice.warn(failed.to_string());
         }
-        if let Some(name) = self.marks.take_stalled() {
+        if let Some(name) = self.marks.take_stalled(&self.ctx) {
             let name = name.to_string_lossy();
             self.notice.warn(format!(
                 "The drive of {name} doesn't answer. Cerno saves your change when it does, so keep \
