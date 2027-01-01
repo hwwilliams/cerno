@@ -25,6 +25,10 @@ roxmltree = "0.21.3"
 [lints.rust]
 unsafe_code = "forbid"
 
+# The fuzz targets use libfuzzer-sys. `cargo test` doesn't build them, so Cargo calls it unused.
+[lints.cargo]
+unused_dependencies = "allow"
+
 # Not part of Cerno's workspace.
 [workspace]
 
