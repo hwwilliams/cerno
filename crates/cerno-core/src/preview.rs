@@ -88,11 +88,19 @@ pub(crate) fn turned_already(photo: &Photo, jpeg: &JpegHeader) -> u16 {
 }
 
 /// The preview to make the photo's thumbnail from. A JPEG's FlashPix preview comes first. A
-/// JPEG without one gives the whole JPEG, and a photo with only a RAF gives the RAF's preview. A
-/// view-only file has none.
+/// JPEG without one, or with pixels that an editor turned, gives the whole JPEG. A photo with only a
+/// RAF gives the RAF's preview. A view-only file has none.
 pub(crate) fn preview(photo: &Photo) -> io::Result<Preview> {
     match (photo.jpg(), photo.raf()) {
-        (Some(jpg), _) => jpeg_preview(jpg),
+        (Some(jpg), _) => {
+            let preview = jpeg_preview(jpg)?;
+            // An editor that turned the JPEG's pixels may have kept the camera's small preview as it
+            // was, so a turned JPEG is used whole.
+            if preview.shape.is_some() && turned_already(photo, &preview.header) != 1 {
+                return whole_jpeg(jpg);
+            }
+            Ok(preview)
+        }
         (None, Some(raf)) => raf_preview(raf),
         (None, None) => Err(invalid("a view-only file has no preview")),
     }

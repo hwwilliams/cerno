@@ -701,6 +701,34 @@ mod tests {
         }
     }
 
+    /// Only a JPEG with no orientation counts as turned already, and only when it has the other shape
+    /// than a RAF preview that a quarter turn turns. Any other one is turned as before.
+    #[test]
+    fn a_jpeg_that_may_not_be_turned_already_is_turned_as_before() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (red, blue) = ([200, 0, 0], [0, 0, 200]);
+        let top = jpeg(800, 1200, |_, y| if y < 600 { red } else { blue });
+        let left = jpeg(800, 800, |x, _| if x < 400 { red } else { blue });
+        let at_bottom = [false, false, true, true];
+        let at_top = [true, true, false, false];
+        for (name, raf_says, jpg, shown) in [
+            // Its own orientation counts, though its shape isn't the RAF's.
+            ("tagged", 8, camera_jpeg(&top, Some(1), None, 0), at_top),
+            // A square one may be a crop, and gets the RAF's quarter turn.
+            ("square", 8, left, at_bottom),
+            // A crop of another shape, beside a RAF that a half turn turns.
+            ("half", 3, top, at_bottom),
+        ] {
+            let stored = jpeg(600, 400, |x, _| if x < 300 { red } else { blue });
+            let raf = raf_with(&camera_jpeg(&stored, Some(raf_says), None, 0));
+            let dir = tmp.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            let p = photo(&dir, &[("a.raf", raf), ("a.jpg", jpg)]);
+            let picture = load_picture(&p, px(1200)).unwrap();
+            assert_eq!(red_quarters(&picture.rgb), shown, "{name}");
+        }
+    }
+
     /// A turn in the sidecar counts on the picture as the camera stored it, so it turns the upright
     /// JPEG as far as it turns the RAF's preview.
     #[test]
