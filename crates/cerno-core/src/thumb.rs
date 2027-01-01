@@ -158,11 +158,11 @@ pub(crate) fn make_turned(photo: &Photo, turned: Option<u16>) -> io::Result<Thum
         return view_only_thumbnail(format, path);
     }
     let turned = turned.or_else(|| camera_orientation(photo).ok());
-    let preview = preview(photo)?.turned_by(turned);
+    let preview = preview(photo)?.turned_for(photo, turned);
     let made = match (thumbnail(&preview), photo.jpg()) {
         // A FlashPix preview that won't decode. The whole JPEG may still.
         (Err(_), Some(jpg)) if preview.shape.is_some() => {
-            thumbnail(&whole_jpeg(jpg)?.turned_by(turned))
+            thumbnail(&whole_jpeg(jpg)?.turned_for(photo, turned))
         }
         (made, _) => made,
     };
@@ -357,6 +357,17 @@ pub fn orient_point([x, y]: [f64; 2], orientation: u16) -> [f64; 2] {
     }
 }
 
+/// The EXIF orientation that makes pixels already turned by `already` show as `shown` shows the
+/// stored ones. Both are from 1 to 8.
+pub(crate) fn rest_of_turn(already: u16, shown: u16) -> u16 {
+    // A point that each of the eight orientations puts somewhere else.
+    let point = [0.125, 0.25];
+    let turned = orient_point(point, already);
+    (1..=8)
+        .find(|&rest| orient_point(turned, rest) == orient_point(point, shown))
+        .expect("one of the eight orientations gets from any to any other")
+}
+
 fn encode(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, turbojpeg::Error> {
     let mut c = Compressor::new()?;
     c.set_quality(QUALITY)?;
@@ -373,7 +384,7 @@ fn encode(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, turbojpeg::
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preview::tests::{camera_jpeg, jpeg, photo, raf_with, solid_jpeg};
+    use crate::preview::tests::{camera_jpeg, jpeg, photo, raf_with, solid_jpeg, upright_pair};
     use turbojpeg::{Compressor, Image, PixelFormat};
 
     const RED: [u8; 3] = [220, 30, 30];
@@ -461,6 +472,38 @@ mod tests {
         );
         let t = make_thumbnail(&p).unwrap();
         assert_eq!((t.width, t.height), (40, 60));
+    }
+
+    #[test]
+    fn a_pair_whose_jpeg_was_turned_upright_has_an_upright_thumbnail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &upright_pair(8));
+        let upright = make_thumbnail(&p).unwrap();
+        assert_eq!((upright.width, upright.height), (341, 512));
+        let (red, blue) = ([200, 0, 0], [0, 0, 200]);
+        assert!(shows(&upright, 170, 10, blue) && shows(&upright, 170, 500, red));
+
+        crate::turn_photo(&p, Turn::Right).unwrap();
+        let turned = make_thumbnail(&p).unwrap();
+        assert_eq!((turned.width, turned.height), (512, 341));
+        assert!(shows(&turned, 10, 170, red) && shows(&turned, 500, 170, blue));
+    }
+
+    /// An orientation from another app's sidecar may mirror the photo.
+    #[test]
+    fn the_rest_of_a_turn_shows_what_the_whole_one_does() {
+        let (width, height) = (3, 2);
+        let stored: Vec<u8> = (0..width * height * 3).map(|i| i as u8).collect();
+        for already in 1..=8 {
+            let (w, h, turned) = orient(width, height, stored.clone(), already);
+            for shown in 1..=8 {
+                assert_eq!(
+                    orient(w, h, turned.clone(), rest_of_turn(already, shown)),
+                    orient(width, height, stored.clone(), shown),
+                    "{already} then {shown}"
+                );
+            }
+        }
     }
 
     #[test]

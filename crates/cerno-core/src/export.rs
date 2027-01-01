@@ -20,10 +20,10 @@ use crate::picture::{
     MOST_CAMERA_PIXELS, RafSizes, invalid, is_bigger, raf_sizes, raw_size, size, srgb_picture,
     upright,
 };
-use crate::preview::{exif_block, jpeg_header, raf_preview_header, whole_jpeg};
+use crate::preview::{exif_block, jpeg_header, raf_preview_header, turned_already, whole_jpeg};
 use crate::settings::{MB, export_folder_shape, full_folder};
 use crate::sidecar::{sidecar_path, turn_and_fields};
-use crate::thumb::{Rgb, fit};
+use crate::thumb::{Rgb, fit, rest_of_turn};
 use crate::xmp::Fields;
 
 /// The lowest JPEG quality an export uses, also to fit a size limit (D-49).
@@ -118,7 +118,14 @@ pub fn full_size(
     let bigger = raf.and_then(|raf| raw_size(raf, size).filter(|&raw| is_bigger(raw, size)));
     let orientation = turned.or(header.orientation).unwrap_or(1);
     let stored = bigger.unwrap_or(size);
-    let picture = kept(stored, saved.crop.and_then(SavedCrop::applied), orientation);
+    // 1 for a RAF. A camera JPEG may be turned already, and the crop counts on it as it was.
+    let already = turned_already(photo, &header);
+    let crop = saved.crop.and_then(SavedCrop::applied);
+    let picture = kept(
+        stored,
+        crop.map(|crop| crop.upright(already)),
+        rest_of_turn(already, orientation),
+    );
     Ok(FullSize {
         picture,
         frame: frame(photo, &saved, picture, border).map(|(frame, _)| frame),
@@ -255,7 +262,7 @@ fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
     // The part to keep of a picture stored in this size, and the border around it. The photo is made as
     // much smaller as its border needs.
     let mut lacks_details = false;
-    let mut cut_for = |stored, orientation| {
+    let mut cut_for = |stored, crop: Option<Crop>, orientation| {
         let picture = kept(stored, crop, orientation);
         let framed = frame(photo, &saved, picture, export.border.as_ref()).map(|(frame, lacks)| {
             lacks_details = lacks;
@@ -271,8 +278,12 @@ fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
     let raf = start_raf(photo, export.from_raf);
     let (rgb, source, jpeg, cropped, framed) = match (raf, photo.jpg()) {
         (None, Some(jpg)) => {
-            let jpeg = whole_jpeg(jpg)?.turned_by(turned);
-            let (cut, framed) = cut_for(size(&jpeg).map_err(invalid)?, jpeg.orientation);
+            let jpeg = whole_jpeg(jpg)?;
+            // The sidecar's crop counts on the picture as the camera stored it.
+            let already = turned_already(photo, &jpeg.header);
+            let crop = crop.map(|crop| crop.upright(already));
+            let jpeg = jpeg.turned_by(turned.map(|shown| rest_of_turn(already, shown)));
+            let (cut, framed) = cut_for(size(&jpeg).map_err(invalid)?, crop, jpeg.orientation);
             let rgb = srgb_picture(&jpeg, &cut, MOST_CAMERA_PIXELS)?;
             (rgb, Source::Jpeg, jpeg, cut.crops(), framed)
         }
@@ -283,7 +294,7 @@ fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
                 bigger,
                 ..
             } = raf_sizes(raf, turned)?;
-            let (cut, framed) = cut_for(bigger.unwrap_or(size), preview.orientation);
+            let (cut, framed) = cut_for(bigger.unwrap_or(size), crop, preview.orientation);
             let (rgb, source) = if cut.fits_in(size) {
                 let rgb = srgb_picture(&preview, &cut, MOST_CAMERA_PIXELS)?;
                 (rgb, Source::RafPreview)
@@ -587,7 +598,8 @@ mod tests {
     use crate::picture::picture;
     use crate::preview::Preview;
     use crate::preview::tests::{
-        all, camera_jpeg, holds, jpeg, jpeg_with, photo, raf_claiming, raf_with, solid_jpeg,
+        all, camera_jpeg, holds, jpeg, jpeg_with, photo, raf_claiming, raf_with, red_quarters,
+        solid_jpeg, upright_pair,
     };
     use crate::recipe::tests::notes;
     use crate::settings::ShutterUnit;
@@ -824,6 +836,27 @@ mod tests {
             crate::turn_photo(&p, Turn::Right).unwrap();
             let (rgb, _) = export_picture(&p, &export).unwrap();
             assert_eq!(top(&rgb), (300, 200, false), "{files:?}");
+        }
+    }
+
+    #[test]
+    fn an_export_doesnt_turn_an_upright_jpeg_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &upright_pair(8));
+        let upright = [false, false, true, true];
+        for (from_raf, size) in [(false, (800, 1200)), (true, (400, 600))] {
+            assert_eq!(full_size(&p, from_raf, true).unwrap(), size);
+            let (rgb, _) = export_picture(&p, &sized(None, from_raf)).unwrap();
+            assert_eq!((rgb.width, rgb.height), size);
+            assert_eq!(red_quarters(&rgb), upright, "{from_raf}");
+        }
+        // A crop counts on the picture as the camera stored it. Its left half is the red one.
+        crate::write_crop(&p, Crop::new([0.0, 0.0, 0.5, 1.0])).unwrap();
+        for (from_raf, size) in [(false, (800, 600)), (true, (400, 300))] {
+            assert_eq!(full_size(&p, from_raf, true).unwrap(), size);
+            let (rgb, _) = export_picture(&p, &sized(None, from_raf)).unwrap();
+            assert_eq!((rgb.width, rgb.height), size);
+            assert!(all(&rgb, RED), "{from_raf}");
         }
     }
 
@@ -1788,11 +1821,7 @@ mod tests {
     /// The JPEG at `path`, decoded whole.
     fn decoded(path: &Path) -> Rgb {
         let jpeg = fs::read(path).unwrap();
-        let preview = Preview {
-            jpeg,
-            shape: None,
-            orientation: 1,
-        };
+        let preview = Preview::new(jpeg, None, jpeg_header(path).unwrap()).turned_by(Some(1));
         picture(&preview, u32::MAX).unwrap()
     }
 
