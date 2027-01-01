@@ -257,10 +257,7 @@ fn the_0_key_clears_marks_that_undo_is_still_putting_back() {
 fn a_write_that_fails_while_a_mark_key_waits_is_still_reported() {
     let (_tmp, mut app) = two_marked(&Mark::Delete);
     app.marks_read_for = waits::PATIENCE;
-    let sidecar = app.rows[0].key.with_extension("xmp");
-    let mut permissions = fs::metadata(&sidecar).unwrap().permissions();
-    permissions.set_readonly(true);
-    fs::set_permissions(&sidecar, permissions).unwrap();
+    crate::marks::tests::set_read_only(&app.rows[0], true);
     select_all(&mut app);
     app.mark(MarkKey::Clear);
     app.undo();

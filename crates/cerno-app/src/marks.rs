@@ -545,12 +545,10 @@ impl Marks {
                     // One forgotten and read again since may have been read before this write.
                     if is_newest && let Some(held) = self.marks.get_mut(key) {
                         held.writing = None;
-                        // `known` can tell it now, even when the guess was right.
-                        if std::mem::take(&mut held.guessed) {
-                            self.version += 1;
-                        }
-                        // One from before the window started over is known from now on.
-                        if held.mark != holds || write.number <= self.old_writes {
+                        let was_guess = std::mem::take(&mut held.guessed);
+                        // `known` can tell a guess now, even a right one, and a write from before the
+                        // window started over.
+                        if was_guess || held.mark != holds || write.number <= self.old_writes {
                             held.mark = holds;
                             self.version += 1;
                         }
@@ -777,7 +775,7 @@ impl Marks {
     /// written to the sidecar in the background. `poll` says when that fails.
     pub fn set(&mut self, row: &Row, mark: Option<Mark>) {
         let before = self.read_now(row);
-        let guessed = !matches!(self.known(&row.key), Some(Ok(_)));
+        let guessed = self.is_guess(&row.key);
         let edit = self.write(row, mark.clone(), What::Mark(mark), None);
         self.queue([edit]);
         self.changes.push(Change {
@@ -831,7 +829,7 @@ impl Marks {
         let mut edits = Vec::with_capacity(photos.len());
         for (row, before) in photos {
             let what = What::Mark(mark.clone());
-            let guessed = !matches!(self.known(&row.key), Some(Ok(_)));
+            let guessed = self.is_guess(&row.key);
             edits.push(self.write(row, mark.clone(), what, Some(batch)));
             self.changes.push(Change {
                 row: row.clone(),
@@ -844,6 +842,12 @@ impl Marks {
             });
         }
         self.queue(edits);
+    }
+
+    /// Whether the mark the photo shows now is only a guess at what its sidecar holds: it hasn't been read,
+    /// can't be, or is what undo is still putting back on one that wasn't read.
+    fn is_guess(&self, key: &Path) -> bool {
+        !matches!(self.known(key), Some(Ok(_)))
     }
 
     /// Starts a batch of `writes` writes, and gives its number.
@@ -1584,6 +1588,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn undo_only_guesses_the_mark_of_a_photo_that_hadnt_been_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a"]);
+        let key = &rows[0].key;
+        let mut marks = Marks::new(&egui::Context::default());
+        let written = |marks: &mut Marks| {
+            let written = marks.when_written();
+            written.recv_timeout(crate::waits::PATIENCE).unwrap();
+            assert!(marks.poll().is_empty());
+        };
+        let guess = |marks: &mut Marks| {
+            marks.clear();
+            marks.set_selected(&rows, None, 0);
+            marks.undo(Row::clone);
+            assert_eq!(marks.known(key), None);
+            assert!(!marks.is_known(key));
+        };
+        guess(&mut marks);
+        let version = marks.version();
+        written(&mut marks);
+        // The guess of no mark was right, and `known` can tell it now.
+        assert_eq!(marks.known(key), Some(Ok(None)));
+        assert!(marks.version() > version);
+
+        // What one more key had before it is a guess too.
+        guess(&mut marks);
+        marks.set(&rows[0], Some(Mark::Delete));
+        marks.undo(Row::clone);
+        assert_eq!(marks.known(key), None);
+        written(&mut marks);
+
+        // A mark made on a guess is known at once, and so is what it had once its write is back.
+        guess(&mut marks);
+        marks.set_selected(&rows, Some(Mark::Delete), 0);
+        assert_eq!(marks.known(key), Some(Ok(Some(&Mark::Delete))));
+        written(&mut marks);
+        marks.undo(Row::clone);
+        assert_eq!(marks.known(key), Some(Ok(None)));
+
+        // Nothing is guessed on a photo that has been read, also before the write is back.
+        written(&mut marks);
+        marks.set_selected(&rows, Some(Mark::Delete), 0);
+        marks.undo(Row::clone);
+        assert_eq!(marks.known(key), Some(Ok(None)));
+    }
+
+    #[test]
     fn a_photo_asked_for_again_isnt_read_again() {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a", "b"]);
@@ -2286,7 +2337,7 @@ pub(crate) mod tests {
     }
 
     /// Makes `row`'s sidecar read-only, or lets it be written again.
-    fn set_read_only(row: &Row, read_only: bool) {
+    pub fn set_read_only(row: &Row, read_only: bool) {
         let sidecar = row.key.with_extension("xmp");
         let mut permissions = std::fs::metadata(&sidecar).unwrap().permissions();
         #[allow(clippy::permissions_set_readonly_false)]
