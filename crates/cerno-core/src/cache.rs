@@ -1082,24 +1082,28 @@ mod tests {
     #[test]
     fn a_thumbnail_that_may_have_been_turned_twice_is_made_again() {
         let tmp = tempfile::tempdir().unwrap();
-        // One JPEG with an orientation of its own, and one without.
-        let [own, none] = [Some(1), None].map(|orientation| {
-            let dir = tmp.path().join(format!("{orientation:?}"));
-            fs::create_dir(&dir).unwrap();
-            let jpg = camera_jpeg(&solid_jpeg(64, 48, [200, 0, 0]), orientation, None, 0);
-            photo(&dir, &[("a.jpg", jpg)])
-        });
+        // A JPEG with an orientation of its own, one without, and one with a turn in its sidecar.
+        let [own, none, turned] =
+            [("own", Some(1)), ("none", None), ("turned", Some(1))].map(|(name, orientation)| {
+                let dir = tmp.path().join(name);
+                fs::create_dir(&dir).unwrap();
+                let jpg = camera_jpeg(&solid_jpeg(64, 48, [200, 0, 0]), orientation, None, 0);
+                photo(&dir, &[("a.jpg", jpg)])
+            });
+        crate::turn_photo(&turned, Turn::Right).unwrap();
         {
             // A cache as an earlier Cerno left it.
             let cache = open(tmp.path());
-            cache.thumbnail(&own).unwrap();
-            cache.thumbnail(&none).unwrap();
+            for p in [&own, &none, &turned] {
+                cache.thumbnail(p).unwrap();
+            }
             let old = "ALTER TABLE thumbs DROP COLUMN upright";
             with(&cache, |i| i.db.execute(old, [])).unwrap();
         }
         let cache = open(tmp.path());
         assert!(cache.get(&own).unwrap().is_some());
         assert_eq!(cache.get(&none).unwrap(), None);
+        assert_eq!(cache.get(&turned).unwrap(), None);
         // Only once.
         cache.thumbnail(&none).unwrap();
         drop(cache);
