@@ -529,9 +529,9 @@ impl Outcome {
                 "The border of {name} lacks shot details that Cerno couldn't read."
             )),
             [first, ..] => parts.push(format!(
-                "The borders of {} photos lack shot details that Cerno couldn't read. The first is \
+                "The borders of {} lack shot details that Cerno couldn't read. The first is \
                  {first}.",
-                self.lacking_details.len()
+                count(self.lacking_details.len(), "photo")
             )),
         }
         (!parts.is_empty()).then(|| parts.join(" "))
@@ -569,11 +569,17 @@ mod tests {
         for name in names {
             fs::write(shoot.join(format!("{name}.jpg")), jpeg(60, 40)).unwrap();
         }
-        let mut scan = Scan::start(shoot.clone(), || {});
-        while scan.wait() {}
-        let view = scan.scanned().view(&shoot).unwrap();
-        let photos = view.entries().iter().map(|e| e.photo().clone()).collect();
+        let (photos, scan) = scanned(&shoot);
         (tmp, shoot, photos, scan)
+    }
+
+    /// The photos of the folder `shoot` as it is now, and the scan that found them.
+    fn scanned(shoot: &Path) -> (Vec<Photo>, Scan) {
+        let mut scan = Scan::start(shoot.to_owned(), || {});
+        while scan.wait() {}
+        let view = scan.scanned().view(shoot).unwrap();
+        let photos = view.entries().iter().map(|e| e.photo().clone()).collect();
+        (photos, scan)
     }
 
     /// The order that exports `photos` to `folder`, named by `pattern`.
@@ -843,10 +849,7 @@ mod tests {
             let raf = cerno_test_files::raf(&preview, None);
             fs::write(shoot.join(format!("{name}.raf")), raf).unwrap();
         }
-        let mut rescan = Scan::start(shoot.clone(), || {});
-        while rescan.wait() {}
-        let view = rescan.scanned().view(&shoot).unwrap();
-        let photos: Vec<Photo> = view.entries().iter().map(|e| e.photo().clone()).collect();
+        let (photos, _) = scanned(&shoot);
         let shows = |camera, file_name| {
             let mut border = Border::default();
             border.text = BorderText {

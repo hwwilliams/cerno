@@ -998,7 +998,7 @@ impl Marks {
         border: Option<Border>,
         left_out: usize,
     ) {
-        self.write_borders(rows, border, left_out, |_| false);
+        self.write_borders(rows, border, left_out, None);
     }
 
     /// Gives the selected photos this border, as `set_borders` does. A photo whose picture can't be shown
@@ -1011,17 +1011,17 @@ impl Marks {
         left_out: usize,
         shown: &Path,
     ) {
-        self.write_borders(rows, Some(border), left_out, |row| row.key != shown);
+        self.write_borders(rows, Some(border), left_out, Some(shown));
     }
 
-    /// Writes `border` to each of these photos as one batch. Those that `check` picks get it only if their
-    /// pictures load.
+    /// Writes `border` to each of these photos as one batch. With `shown`, the row on the screen, each
+    /// of the others gets it only if its picture loads.
     fn write_borders<'a>(
         &mut self,
         rows: impl IntoIterator<Item = &'a Row>,
         border: Option<Border>,
         left_out: usize,
-        check: impl Fn(&Row) -> bool,
+        shown: Option<&Path>,
     ) {
         let rows: Vec<_> = rows.into_iter().collect();
         if rows.is_empty() {
@@ -1043,7 +1043,7 @@ impl Marks {
                 key: row.key.clone(),
                 photo: row.photo.clone(),
                 border,
-                check: check(row),
+                check: shown.is_some_and(|shown| row.key != shown),
             });
         }
         self.shared.wake.notify_one();
