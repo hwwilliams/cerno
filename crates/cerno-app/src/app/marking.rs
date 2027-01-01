@@ -104,7 +104,8 @@ impl App {
         (self.marks).wait_for_guessed([row], Instant::now() + self.marks_read_for);
         let now = self.marks.read_now(row);
         let mark = mark.filter(|mark| !list::is_mark(now.as_ref(), Some(mark)));
-        if mark == now {
+        // What undo is still putting back is only a guess, so a cleared mark is written all the same.
+        if mark == now && !self.marks.is_guessed(&row.key) {
             // There's no mark to clear, or there's one that can't be read.
             if let Err(error) = marks::try_read(&row.photo) {
                 let name = row.photo.base().to_string_lossy();
