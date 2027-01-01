@@ -10,6 +10,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - After 0 and then undo, the key of a mark that the photos have again clears it.
 - A photo that Cerno left in a hidden folder, because it was stopped during a move, now gets its name back when you open the folder again.
 - On a disk such as an exFAT card on a Mac, stopping Cerno during a move no longer leaves part of a photo under its name.
+- With photos selected, Save in border mode no longer gives a border to a photo whose picture can't be shown. The message counts it with the other selected files that can't have one.
 
 ## 0.1.0 – 2027-01-01
 

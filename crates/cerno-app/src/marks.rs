@@ -19,8 +19,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cerno_core::settings::TARGETS;
 use cerno_core::{
-    Before, Border, Crop, Fields, Mark, Photo, SavedCrop, Turn, put_back, read_sidecar, turn_photo,
-    write_border, write_crop, write_mark_keeping_unless,
+    Before, Border, Crop, Fields, Mark, Photo, SavedCrop, Size, Turn, load_picture, put_back,
+    read_sidecar, turn_photo, write_border, write_crop, write_mark_keeping_unless,
 };
 use eframe::egui;
 
@@ -295,6 +295,8 @@ enum Edit {
         key: PathBuf,
         photo: Photo,
         border: Option<Border>,
+        /// The border is written only if the photo's picture loads.
+        check: bool,
     },
     /// Says when every edit queued before it is done.
     Tell(mpsc::Sender<()>),
@@ -387,7 +389,8 @@ enum Done {
         batch: u64,
         key: PathBuf,
         photo: Photo,
-        result: io::Result<()>,
+        /// False when the photo was left out, since its picture can't be shown.
+        result: io::Result<bool>,
         holds: Option<Border>,
     },
 }
@@ -623,11 +626,12 @@ impl Marks {
                 } => {
                     let key = key.as_os_str();
                     let held = self.marks.get_mut(key);
+                    let left_out = matches!(result, Ok(false));
                     // Not when it was changed again since.
                     if let Some(newest) = self.bordering.get_mut(key)
                         && newest.writing == Some(number)
                     {
-                        if held.is_none() && result.is_ok() {
+                        if held.is_none() && matches!(result, Ok(true)) {
                             newest.writing = None;
                         } else {
                             self.bordering.remove(key);
@@ -644,7 +648,10 @@ impl Marks {
                         count: 1,
                         left_out: String::new(),
                     });
-                    failures.extend(self.batch_done(batch, true, failed));
+                    if left_out && let Some(waiting) = self.in_flight.get_mut(&batch) {
+                        waiting.left_out += 1;
+                    }
+                    failures.extend(self.batch_done(batch, !left_out, failed));
                 }
             }
         }
@@ -991,6 +998,31 @@ impl Marks {
         border: Option<Border>,
         left_out: usize,
     ) {
+        self.write_borders(rows, border, left_out, |_| false);
+    }
+
+    /// Gives the selected photos this border, as `set_borders` does. A photo whose picture can't be shown
+    /// can't have one, and that's found out in the background before its border is written. One that has
+    /// none then counts as left out too. `shown` is the key of the photo whose picture is on screen.
+    pub fn set_selected_borders<'a>(
+        &mut self,
+        rows: impl IntoIterator<Item = &'a Row>,
+        border: Border,
+        left_out: usize,
+        shown: &Path,
+    ) {
+        self.write_borders(rows, Some(border), left_out, |row| row.key != shown);
+    }
+
+    /// Writes `border` to each of these photos as one batch. Those that `check` picks get it only if their
+    /// pictures load.
+    fn write_borders<'a>(
+        &mut self,
+        rows: impl IntoIterator<Item = &'a Row>,
+        border: Option<Border>,
+        left_out: usize,
+        check: impl Fn(&Row) -> bool,
+    ) {
         let rows: Vec<_> = rows.into_iter().collect();
         if rows.is_empty() {
             return;
@@ -1011,6 +1043,7 @@ impl Marks {
                 key: row.key.clone(),
                 photo: row.photo.clone(),
                 border,
+                check: check(row),
             });
         }
         self.shared.wake.notify_one();
@@ -1346,11 +1379,16 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
                         key,
                         photo,
                         border,
+                        check,
                     } => {
-                        let result = guarded("edit", || write_border(&photo, border));
+                        let result = if check && !can_show(&photo) {
+                            Ok(false)
+                        } else {
+                            guarded("edit", || write_border(&photo, border)).map(|()| true)
+                        };
                         let holds = match result {
-                            Ok(()) => border,
-                            Err(_) => read(&photo).border,
+                            Ok(true) => border,
+                            _ => read(&photo).border,
                         };
                         Done::Bordered {
                             number,
@@ -1384,6 +1422,18 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
             }
         }
     }
+}
+
+/// Whether the photo's picture can be shown, found out by loading a small one.
+fn can_show(photo: &Photo) -> bool {
+    let load = || load_picture(photo, Size::long_side(64)).map(drop);
+    // A panic counts as it does for the picture on screen.
+    let loaded = catch_unwind(load).unwrap_or_else(|_| Err(io::Error::other("Cerno panicked")));
+    if let Err(error) = &loaded {
+        let name = photo.key().unwrap_or(Path::new("")).display();
+        log::warn!("No border for {name}, since its picture can't be shown: {error}");
+    }
+    loaded.is_ok()
 }
 
 /// Writes marks, and keeps what each sidecar held before, so undo goes back to that whichever of the
@@ -2123,6 +2173,7 @@ pub(crate) mod tests {
                 key,
                 photo,
                 border,
+                ..
             }) = lock(&marks.shared).edits.pop_front()
             else {
                 panic!("no border to write");
@@ -2132,7 +2183,7 @@ pub(crate) mod tests {
                 batch,
                 key,
                 photo,
-                result: Ok(()),
+                result: Ok(true),
                 holds: border,
             })
             .unwrap();

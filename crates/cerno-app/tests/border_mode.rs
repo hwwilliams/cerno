@@ -462,6 +462,32 @@ fn save_gives_each_selected_photo_the_border_with_its_own_details() {
 }
 
 #[test]
+fn a_selected_photo_whose_picture_cant_be_shown_gets_no_border() {
+    let tmp = folder(&[
+        ("a.jpg", jpeg(600, 400)),
+        ("b.jpg", b"not a picture".to_vec()),
+        ("c.jpg", jpeg(600, 400)),
+    ]);
+    let mut harness = open(tmp.path());
+    for name in ["b", "c"] {
+        select(&mut harness, name);
+    }
+    press(&mut harness, Key::B);
+    press(&mut harness, Key::Enter);
+    wait_for(
+        &mut harness,
+        "Border saved to 2 photos. Export adds it. 1 of the selected files can't have one.",
+    );
+    assert!(!tmp.path().join("b.xmp").exists());
+    for name in ["a.jpg", "c.jpg"] {
+        assert_eq!(border_of(tmp.path(), name), Some(Border::default()));
+    }
+    // Nothing shows on it in the window either.
+    assert!(shows(&harness, "b  ·  JPG only  ·  Selected"));
+    assert!(shows(&harness, "c  ·  JPG only  ·  With a border"));
+}
+
+#[test]
 fn a_selected_photo_with_a_sidecar_that_cant_be_read_is_left_as_it_is() {
     let tmp = three();
     fs::write(tmp.path().join("b.xmp"), "<not xml").unwrap();

@@ -322,7 +322,8 @@ impl App {
     }
 
     /// The photos that Save gives the border in border mode: the current one, which shows it, and the
-    /// selected ones (D-57). Those that can't have one are left out.
+    /// selected ones (D-57). Those that can't be marked are left out. Save then also leaves out those
+    /// whose pictures can't be shown.
     fn to_border(&self) -> impl Iterator<Item = &Row> {
         let current = self.current.index();
         let is_in = move |i, row: &Row| Some(i) == current || self.selection.contains(&row.key);
@@ -375,7 +376,8 @@ impl App {
                 } else {
                     self.last_border = Some(border);
                     // `poll_marks` says when it's saved.
-                    self.marks.set_borders(&rows, Some(border), left_out);
+                    self.marks
+                        .set_selected_borders(&rows, border, left_out, &row.key);
                 }
             }
             border_mode::BarButton::Cancel => {}
