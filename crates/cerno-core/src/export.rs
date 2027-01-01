@@ -1621,6 +1621,79 @@ mod tests {
         }
     }
 
+    /// Writes `new` into `file`, which another app has open, and sets its time saved back.
+    fn written_in_place(file: &fs::File) {
+        use std::os::unix::fs::FileExt as _;
+        let saved = file.metadata().unwrap().modified().unwrap();
+        file.write_all_at(b"new", 0).unwrap();
+        file.set_modified(saved).unwrap();
+    }
+
+    #[test]
+    fn what_an_app_writes_into_the_old_file_as_replace_is_about_to_write_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("taken.jpg");
+        for set in [None, Some(&hooks::ONLY_LINKS), Some(&hooks::NO_SAFE_RENAME)] {
+            fs::write(&to, "old").unwrap();
+            let theirs = fs::File::options().write(true).open(&to).unwrap();
+            if let Some(set) = set {
+                set.set(true);
+            }
+            hooks::on_replace(move |_| written_in_place(&theirs));
+            let found = Found::at(&to).unwrap().unwrap();
+            let e = export_to(&p, &sized(None, false), &to, IfTaken::ReplaceThis(found));
+            hooks::BEFORE_REPLACE.take();
+            if let Some(set) = set {
+                set.set(false);
+            }
+            assert_eq!(e.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(&to).unwrap(), b"new");
+            assert_eq!(names(out.path()), ["taken.jpg"]);
+        }
+    }
+
+    #[test]
+    fn what_an_app_writes_into_the_old_file_as_the_export_takes_its_name_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("taken.jpg");
+        // On a disk that can't swap two files. One with hard links links the export under the name,
+        // and one without them claims the name.
+        for links in [true, false] {
+            let set = match links {
+                true => &hooks::ONLY_LINKS,
+                false => &hooks::NO_SAFE_RENAME,
+            };
+            set.set(true);
+            fs::write(&to, "old").unwrap();
+            let mut theirs = Some(fs::File::options().write(true).open(&to).unwrap());
+            // Only the first time. The old file takes a name too, to get its own back.
+            let write = move |_: &Path| {
+                if let Some(theirs) = theirs.take() {
+                    written_in_place(&theirs);
+                }
+            };
+            match links {
+                true => hooks::on_copy(write),
+                false => hooks::on_claim(write),
+            }
+            let e = export_to(&p, &sized(None, false), &to, IfTaken::Replace);
+            hooks::AFTER_COPY.take();
+            hooks::AFTER_CLAIM.take();
+            set.set(false);
+            assert_eq!(
+                e.unwrap_err().kind(),
+                io::ErrorKind::AlreadyExists,
+                "{links}"
+            );
+            assert_eq!(fs::read(&to).unwrap(), b"new", "{links}");
+            assert_eq!(names(out.path()), ["taken.jpg"], "{links}");
+        }
+    }
+
     #[test]
     fn a_file_saved_while_replace_has_the_old_one_aside_is_kept() {
         let tmp = tempfile::tempdir().unwrap();

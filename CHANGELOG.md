@@ -17,6 +17,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - On a JPEG that an editor turned upright, the focus square and Shift+Z no longer miss the spot. Without a RAF beside it, such a JPEG has no focus square.
 - Cerno no longer turns an upright JPEG a second time after a crop to a square. Nor does it after a half turn or a crop back to the camera's shape, when the files show that an editor saved the JPEG again.
 - When the RAF of such a JPEG is gone or damaged, its crop and turn in the sidecar now stay in place, as long as the JPEG's thumbnail still shows the camera's turn.
+- Replace now also keeps an old export that another app writes into while Cerno replaces it.
 - When a photo is a link to a file in another folder, its thumbnail and picture now follow that file. Before, they stayed as they were until you opened the folder again.
 - When a photo or a sidecar is a link to a drive that has stopped answering, the folder now opens without waiting for that drive. Changes to your other photos still show.
 - With photos selected, the key of a mark that they all have now clears it, also on a busy computer, once Cerno has read their marks.
