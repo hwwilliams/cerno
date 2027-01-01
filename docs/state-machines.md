@@ -556,6 +556,7 @@ The [kill tests](test-plan.md#kill-tests) stop Cerno partway through these steps
 
 - Stopping and replacing exclude each other. One lock decides which comes first, so a stopped update is never installed (`stop_and_closing_just_before_the_file_goes_in_place_keep_it_out`).
 - Stop does nothing while the file is replaced, and closing the window waits for it. Closing doesn't wait for a download (`closing_waits_for_a_file_going_in_place_but_not_for_a_download`).
+- A stalled download could delete its file only after Cerno has ended, so closing the window deletes the file itself (`closing_deletes_the_file_of_a_stalled_download`). A download stopped before its file is made never makes it.
 - Done is the end. Cerno never installs again before it restarts.
 
 ### What's new
@@ -638,7 +639,7 @@ Closing works in this order, so that nothing is left half done:
 
 1. The mailbox closes, so later starts wait for this Cerno to end.
 2. Applying marks stops after the photo it's at.
-3. A download stops, and an update being put in place is finished.
+3. A download stops and its file is deleted. An update being put in place is finished.
 4. An export is told to stop, and it finishes the photo it's at.
 5. Emptying the cache is finished.
 6. Every sidecar write is finished, and then a save in Settings.

@@ -24,7 +24,8 @@ impl<T: Send + 'static> Task<T> {
     }
 
     /// Starts `work` as `start` does, but dropping the task leaves it to end by itself. For work
-    /// that holds no files and may take long, such as asking a server.
+    /// that may take long, such as asking a server. Cerno may end in the middle of it, so the
+    /// caller deletes any file it would leave.
     pub fn start_detached(
         ctx: &egui::Context,
         name: &str,
