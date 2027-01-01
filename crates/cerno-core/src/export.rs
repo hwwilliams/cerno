@@ -1591,13 +1591,21 @@ mod tests {
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
         let out = tempfile::tempdir().unwrap();
         let to = out.path().join("taken.jpg");
-        for this in [true, false] {
+        // A new file takes the name, or an app writes into the old one.
+        let saves: [fn(&Path); 2] = [
+            |to| saved_by_another_app(to, "theirs"),
+            |to| fs::write(to, "theirs").unwrap(),
+        ];
+        for (this, save) in [true, false]
+            .map(|this| saves.map(|save| (this, save)))
+            .concat()
+        {
             fs::write(&to, "old").unwrap();
             let if_taken = match this {
                 true => IfTaken::ReplaceThis(Found::at(&to).unwrap().unwrap()),
                 false => IfTaken::Replace,
             };
-            hooks::on_replace(|to| saved_by_another_app(to, "theirs"));
+            hooks::on_replace(save);
             let e = export_to(&p, &sized(None, false), &to, if_taken).unwrap_err();
             hooks::BEFORE_REPLACE.take();
             assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{this}: {e}");
