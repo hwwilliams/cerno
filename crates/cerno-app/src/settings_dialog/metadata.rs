@@ -60,7 +60,7 @@ impl Open {
         let width = ui.available_width();
         for (label, text, hint) in [
             (ARTIST, &mut self.draft.artist, "Your name"),
-            (COPYRIGHT, &mut self.draft.copyright, "© 2026 Your name"),
+            (COPYRIGHT, &mut self.draft.copyright, "© Your name"),
         ] {
             let ids = (ui.label(label).id, field_id(label));
             typed_field(ui, &mut self.typed, ids, text, hint, width);
@@ -72,6 +72,7 @@ impl Open {
 #[cfg(test)]
 mod tests {
     use cerno_core::Settings;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     use super::super::Section;
     use super::super::tests::{
@@ -102,6 +103,14 @@ mod tests {
         type_in(&mut harness, ARTIST, "");
         click_save(&mut harness);
         assert_eq!(Settings::load(&file).unwrap().artist, "");
+    }
+
+    #[test]
+    fn the_copyright_example_has_no_year() {
+        let (_tmp, _file, harness) = open_at(Section::Metadata, "");
+        let field = harness.get_by_label(COPYRIGHT);
+        let node = field.accesskit_node();
+        assert_eq!(node.placeholder(), Some("© Your name"));
     }
 
     #[test]
