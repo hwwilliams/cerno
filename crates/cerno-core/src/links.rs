@@ -507,12 +507,22 @@ pub fn linked_drives(photo: &Photo) -> Vec<PathBuf> {
     let Some(folder) = photo.images().next().and_then(Path::parent) else {
         return Vec::new();
     };
-    // The sidecar the scan found may be gone, and another may have come with the extension in another
-    // letter case.
-    let sidecars = crate::sidecar::spellings(folder, photo.base(), "xmp");
-    let files = photo.images().chain(photo.sidecar());
-    let mut links: Vec<PathBuf> = files.map(Path::to_owned).chain(sidecars).collect();
-    links.retain(|file| file.is_symlink());
+    let sidecar = photo
+        .sidecar()
+        .filter(|path| path.symlink_metadata().is_ok());
+    // With none there, one may have come since the scan, with the extension in any letter case.
+    let others = sidecar.is_none().then(|| {
+        let spellings = crate::sidecar::spellings(folder, photo.base(), "xmp");
+        spellings.filter(|path| path.is_symlink())
+    });
+    let files = photo
+        .images()
+        .chain(sidecar)
+        .filter(|path| path.is_symlink());
+    let links = files
+        .map(Path::to_owned)
+        .chain(others.into_iter().flatten());
+    let links: Vec<PathBuf> = links.collect();
     if links.is_empty() {
         return Vec::new();
     }
