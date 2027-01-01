@@ -187,6 +187,13 @@ fn undo_for_a_linked_photo_whose_file_is_gone_keeps_the_current_photo() {
     app.mark(MarkKey::Delete);
     wait_until_written(&app);
     app.poll_marks();
+    // The new sidecar has the folder read again. Nothing else may, once the file is gone.
+    let read = Instant::now() + Duration::from_secs(4);
+    waits::until_true("the folder read again", || {
+        app.refresh();
+        app.update_rows();
+        Instant::now() > read
+    });
     // The link stays, and leads to nothing.
     fs::remove_file(&file).unwrap();
     waits::until_true("the list without the photo", || {
