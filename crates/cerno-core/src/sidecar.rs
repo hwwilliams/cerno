@@ -2,6 +2,7 @@
 //! sidecar file. The text inside is the `xmp` module's job. This one finds the file, and writes it
 //! whole or not at all.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -11,6 +12,7 @@ use std::sync::{Mutex, MutexGuard};
 use crate::border::Border;
 use crate::crop::Crop;
 use crate::file::{self, Kept, Target, exists, folder_of, sync_folder};
+use crate::links::linked_drives;
 use crate::pairing::Photo;
 use crate::preview::camera_orientation;
 use crate::thumb::{Turn, turned};
@@ -19,8 +21,11 @@ use crate::xmp::{self, Fields, Mark};
 /// How many times a write starts again when the sidecar changes while Cerno writes it.
 const TRIES: usize = 3;
 
-/// Held through each write, so a mark and a turn written at the same moment both stay.
+/// Held through each write, so a mark and a turn written at the same moment both stay. There's one for
+/// the photos on their folder's own drive, and one for each set of other drives that links lead to.
+/// So a write that waits with a drive that has stopped answering holds up no write elsewhere.
 static WRITING: Mutex<()> = Mutex::new(());
+static LINKED: Mutex<BTreeMap<Vec<PathBuf>, &Mutex<()>>> = Mutex::new(BTreeMap::new());
 
 /// Where a photo's sidecar is, or goes when it has none yet: the base name with `.xmp`, in the
 /// photo's folder. None for a photo that can't be marked.
@@ -157,7 +162,7 @@ pub fn write_mark_keeping_unless(
     mark: Option<&Mark>,
     same: impl Fn(Option<&Mark>, Option<&Mark>) -> bool,
 ) -> io::Result<Before> {
-    let _writing = lock();
+    let _writing = lock(photo);
     let path = sidecar_for_write(photo).ok();
     let path = path.filter(|path| exists(path).unwrap_or(false));
     let mut before = None;
@@ -187,7 +192,7 @@ pub fn write_mark_keeping_unless(
 /// write left, every byte comes back, and a sidecar that the write deleted (D-42) comes back too. When
 /// another app has changed it since, only the old mark comes back, and the other app's change stays.
 pub fn put_back(photo: &Photo, before: &Before) -> io::Result<()> {
-    let _writing = lock();
+    let _writing = lock(photo);
     // One that the write deleted comes back under its own name.
     let gone = (before.path.as_deref()).filter(|_| matches!(on_disk(photo), Ok(None)));
     write_locked_to(photo, gone, |now| {
@@ -238,7 +243,7 @@ fn write(
     photo: &Photo,
     edit: impl FnMut(Option<&str>) -> io::Result<Option<String>>,
 ) -> io::Result<()> {
-    let _writing = lock();
+    let _writing = lock(photo);
     write_locked(photo, edit)
 }
 
@@ -273,10 +278,20 @@ fn write_locked_to(
     ))
 }
 
-/// Keeps every sidecar from being written for as long as it's held.
-pub(crate) fn lock() -> MutexGuard<'static, ()> {
+/// Keeps the photo's sidecar from being written for as long as it's held.
+pub(crate) fn lock(photo: &Photo) -> MutexGuard<'static, ()> {
+    let drives = linked_drives(photo);
+    let writing = if drives.is_empty() {
+        &WRITING
+    } else {
+        let mut linked = LINKED.lock().unwrap_or_else(|e| e.into_inner());
+        // One is made for each set of drives that comes up, and stays.
+        *linked
+            .entry(drives)
+            .or_insert_with(|| Box::leak(Box::default()))
+    };
     // A write that panicked leaves the sidecar whole.
-    WRITING.lock().unwrap_or_else(|e| e.into_inner())
+    writing.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// An error for a photo that has none of its files left where they were. A link counts while it leads to
@@ -580,6 +595,8 @@ pub(crate) fn remove_when(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::time::Instant;
+
     use super::*;
     use crate::crop::SavedCrop;
     use crate::file::tests::{save_with_the_old_time, set_mode};
@@ -1868,5 +1885,37 @@ pub(crate) mod tests {
             text.contains("harbour") && text.contains(r#"xmp:Rating="3""#),
             "{text}"
         );
+    }
+
+    /// The write that waits holds a lock, which the other write mustn't want (#587).
+    #[cfg(unix)]
+    #[test]
+    fn a_write_that_waits_for_a_linked_drive_holds_up_no_write_elsewhere() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (shoot, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
+        for folder in [&shoot, &away] {
+            fs::create_dir(folder).unwrap();
+        }
+        for name in ["a.jpg", "b.jpg"] {
+            fs::write(shoot.join(name), "").unwrap();
+        }
+        fs::write(away.join("a.xmp"), OTHER_APP.replace("RATING", "3")).unwrap();
+        std::os::unix::fs::symlink(away.join("a.xmp"), shoot.join("a.xmp")).unwrap();
+        // Scanned before the drive stops, since a scan follows links.
+        let (a, b) = (photo(&shoot, "a"), photo(&shoot, "b"));
+        let nas = crate::test_drives::Drive::at(&away);
+        nas.stop();
+        let waits = std::thread::spawn(move || write_mark(&a, Some(&Mark::Delete)).map(drop));
+        let began = Instant::now();
+        while nas.waiting() == 0 {
+            assert!(began.elapsed() < Duration::from_secs(20), "nothing waits");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (send, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(write_mark(&b, Some(&Mark::Delete)).map(drop)));
+        let written = done.recv_timeout(Duration::from_secs(20));
+        written.expect("b was never written").unwrap();
+        nas.start();
+        waits.join().unwrap().unwrap();
     }
 }

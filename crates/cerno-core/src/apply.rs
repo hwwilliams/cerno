@@ -28,7 +28,7 @@ use crate::xmp::{self, Mark};
 ///
 /// After an error, the files are where they were, unless its text says otherwise.
 pub fn trash_photo(photo: &Photo, trash: &Trash) -> io::Result<()> {
-    let _writing = sidecar::lock();
+    let _writing = sidecar::lock(photo);
     trash_with(photo, |path| trash.put(path))
 }
 
@@ -180,7 +180,7 @@ fn put_back(gone: &[Trashed], error: io::Error) -> io::Error {
 /// Gives what couldn't be deleted from the old folder, and why. The photo is whole in the new one then.
 /// After an error, the files are where they were, unless its text says otherwise.
 pub fn move_photo(photo: &Photo, to: &str, home: Option<&Path>) -> io::Result<Option<String>> {
-    let _writing = sidecar::lock();
+    let _writing = sidecar::lock(photo);
     move_locked(photo, to, home)
 }
 
