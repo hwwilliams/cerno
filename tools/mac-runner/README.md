@@ -67,7 +67,7 @@ To send the jobs back to GitHub's Macs, delete the `MAC_RUNNER` variable.
 
 ## Starting at login
 
-`install-login-item.sh` makes macOS start `run.sh` when you log in, through a launchd agent. The agent starts `run.sh` again a minute after it fails, for example while the image or the token is missing, and writes its output to `~/Library/Logs/cerno-mac-runner.log`. Run it from the copy of the scripts you keep on the MacBook, because the agent runs the `run.sh` next to it.
+`install-login-item.sh` makes macOS start `run.sh` when you log in, through a launchd agent. The agent starts `run.sh` again a minute after it fails, for example while the image is missing, and writes its output to `~/Library/Logs/cerno-mac-runner.log`. Run it from the copy of the scripts you keep on the MacBook, because the agent runs the `run.sh` next to it.
 
 ```sh
 tools/mac-runner/install-login-item.sh
