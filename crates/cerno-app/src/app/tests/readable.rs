@@ -1,9 +1,9 @@
-//! What's read again once a file's permissions are put right (#513).
+//! What's read again once a file's permissions are put right (#513, #514).
 
 use std::os::unix::fs::PermissionsExt;
 
 use cerno_core::{Border, Crop, SavedCrop, Turn};
-use cerno_test_files::solid_jpeg;
+use cerno_test_files::{raf, solid_jpeg};
 
 use super::*;
 
@@ -66,5 +66,37 @@ fn a_sidecar_that_couldnt_be_read_is_read_once_it_can() {
             && app.marks.border(&jpg) == Some(border)
             // Turned a quarter, so the picture is upright the other way.
             && app.picture.full(&jpg) == Some((400, 600))
+    });
+}
+
+#[test]
+fn a_pair_shows_in_full_once_its_other_file_can_be_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let [a_jpg, a_raf, b_jpg, b_raf] =
+        ["a.jpg", "a.raf", "b.jpg", "b.raf"].map(|name| tmp.path().join(name));
+    // The camera JPEG of `a` is bigger than its RAF's preview.
+    let preview = raf(&solid_jpeg(300, 200, [200, 0, 0]), None);
+    put(&a_raf, &preview, Duration::ZERO);
+    put(&a_jpg, &solid_jpeg(600, 400, [0, 0, 200]), Duration::ZERO);
+    // That of `b` is smaller, so its size tells which of the two shows.
+    put(&b_raf, &preview, Duration::ZERO);
+    put(&b_jpg, &solid_jpeg(150, 100, [0, 0, 200]), Duration::ZERO);
+    if !lock(&a_jpg) {
+        return;
+    }
+    allow(&b_raf, 0o000);
+    let mut harness = window(tmp.path());
+    let full = |h: &mut Harness<'_, App>| {
+        let picture = &h.state_mut().picture;
+        [picture.full(&a_jpg), picture.full(&b_jpg)]
+    };
+    waits::until(&mut harness, "what can be read of the two", |h| {
+        full(h) == [Some((300, 200)), Some((150, 100))]
+    });
+
+    allow(&a_jpg, 0o600);
+    allow(&b_raf, 0o600);
+    waits::until(&mut harness, "both files of the two", |h| {
+        full(h) == [Some((600, 400)), Some((300, 200))]
     });
 }

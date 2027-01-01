@@ -77,6 +77,9 @@ pub struct Picture {
     /// The EXIF orientation the picture was turned by, from 1 to 8, for turning a point on the photo
     /// the same way (`orient_point`).
     pub orientation: u16,
+    /// Whether one file of a pair stood in for the other, which Cerno isn't allowed to read. The
+    /// picture may be another one once that file's permissions are put right.
+    pub stood_in: bool,
 }
 
 /// The photo's picture at the `wanted` size, turned by the orientation in its sidecar (D-105), or
@@ -106,15 +109,21 @@ fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     let read = raf_preview(raf).and_then(|p| Ok((size(&p).map_err(invalid)?, p)));
     let ((w, h), preview) = match (read, photo.jpg()) {
         (Ok(read), _) => read,
-        (Err(_), Some(jpg)) => {
+        (Err(e), Some(jpg)) => {
             // The RAF may still say which way up it is, for a JPEG that doesn't.
             let turned = turned.or_else(|| camera_orientation(photo).ok());
-            return whole(jpg, turned, wanted);
+            let picture = whole(jpg, turned, wanted)?;
+            return Ok(Picture {
+                stood_in: refused(&e),
+                ..picture
+            });
         }
         (Err(e), None) => return Err(e),
     };
     // A JPEG whose header can't be read leaves the RAF's preview as it is.
-    let header = photo.jpg().and_then(|jpg| jpeg_header(jpg).ok());
+    let header = photo.jpg().map(jpeg_header);
+    let stood_in = matches!(&header, Some(Err(e)) if refused(e));
+    let header = header.and_then(Result::ok);
     let preview = preview.turned_by(turned.or(header.as_ref().and_then(|h| h.orientation)));
     // The bigger picture's size: the camera JPEG's, or for a photo with only a RAF, the raw's.
     // Only when it's bigger than the preview and of a size a picture can have.
@@ -145,7 +154,13 @@ fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
         full,
         preview: raw_only.then_some(w.max(h)),
         orientation: preview.orientation,
+        stood_in,
     })
+}
+
+/// Whether a file couldn't be read for lack of permission, which the user can put right.
+fn refused(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::PermissionDenied
 }
 
 /// The developed raw of a photo with only a RAF, at the `wanted` size (D-106), turned as
@@ -198,6 +213,7 @@ fn develop(photo: &Photo, wanted: Size, sharpened: bool) -> io::Result<Picture> 
         full,
         preview: bigger.map(|_| w.max(h)),
         orientation: preview.orientation,
+        stood_in: false,
     })
 }
 
@@ -238,6 +254,7 @@ fn whole(jpg: &Path, turned: Option<u16>, wanted: Size) -> io::Result<Picture> {
         full,
         preview: None,
         orientation: jpeg.orientation,
+        stood_in: false,
     })
 }
 
@@ -592,6 +609,7 @@ mod tests {
         let big = load_picture(&p, px(1200)).unwrap();
         assert!(all(&big.rgb, [200, 0, 0]));
         assert_eq!(big.full, (600, 400));
+        assert!(!big.stood_in, "a damaged file isn't one Cerno may not read");
         std::fs::remove_file(p.jpg().unwrap()).unwrap();
         assert!(all(&load_picture(&p, px(600)).unwrap().rgb, [200, 0, 0]));
     }
@@ -717,8 +735,9 @@ mod tests {
                 ("a.jpg", solid_jpeg(300, 200, [0, 0, 200])),
             ],
         );
-        let picture = load_picture(&p, px(300)).unwrap().rgb;
-        assert!(all(&picture, [0, 0, 200]));
+        let picture = load_picture(&p, px(300)).unwrap();
+        assert!(all(&picture.rgb, [0, 0, 200]));
+        assert!(!picture.stood_in);
     }
 
     #[test]
