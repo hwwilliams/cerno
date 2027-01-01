@@ -147,7 +147,8 @@ fn jpeg_details(jpg: &Path) -> io::Result<ShotDetails> {
         return Ok(ShotDetails::default());
     };
     let mut details = ShotDetails::from_exif(&exif);
-    if details.focus.is_some() && !as_the_camera_stored(jpg, &exif)? {
+    // A turn can swap the EXIF's sizes and leave the point outside them, so any point counts here.
+    if focus_pixel(&exif).is_some() && !as_the_camera_stored(jpg, &exif)? {
         details.focus = None;
         details.focus_turned = true;
     }
@@ -163,8 +164,12 @@ fn as_the_camera_stored(jpg: &Path, exif: &Exif) -> io::Result<bool> {
     if !matches!(turn(In::PRIMARY), None | Some(1)) {
         return Ok(true);
     }
+    // A thumbnail padded to the camera's shape is wide too, so one that the EXIF calls tall needs
+    // the JPEG's own size.
+    let side = |tag| exif.get_field(tag, In::PRIMARY)?.value.get_uint(0);
+    let called_tall = side(Tag::PixelYDimension) > side(Tag::PixelXDimension);
     match turn(In::THUMBNAIL) {
-        Some(1) if has_wide_thumbnail(exif) => return Ok(true),
+        Some(1) if !called_tall && has_wide_thumbnail(exif) => return Ok(true),
         Some(1) | None => {}
         Some(_) => return Ok(false),
     }
@@ -299,15 +304,20 @@ fn iso(exif: &Exif) -> Option<u32> {
     }
 }
 
+/// The pixel that the maker notes say the camera focused on.
+fn focus_pixel(exif: &Exif) -> Option<[u16; 2]> {
+    // The corner pixel is taken for a point the camera doesn't know, as a 0 is for other details.
+    pair(maker_notes(exif)?, FOCUS_PIXEL).filter(|&point| point != [0, 0])
+}
+
 /// Where the camera focused. The maker notes give a pixel of the image as it's stored, before it's
 /// turned upright. The image is the RAF's preview or the camera JPEG, whichever the EXIF is from,
 /// and the EXIF gives its size.
 fn focus(exif: &Exif) -> Option<[f64; 2]> {
-    let [x, y] = pair(maker_notes(exif)?, FOCUS_PIXEL)?;
+    let [x, y] = focus_pixel(exif)?;
     let side = |tag| exif.get_field(tag, In::PRIMARY)?.value.get_uint(0);
     let (width, height) = (side(Tag::PixelXDimension)?, side(Tag::PixelYDimension)?);
-    // The corner pixel is taken for a point the camera doesn't know, as a 0 is for other details.
-    if [x, y] == [0, 0] || u32::from(x) >= width || u32::from(y) >= height {
+    if u32::from(x) >= width || u32::from(y) >= height {
         return None;
     }
     // The middle of the pixel.
@@ -664,7 +674,18 @@ pub(crate) mod tests {
         orientation: Option<u16>,
         thumbnail: Option<(u16, (usize, usize))>,
     ) -> Vec<u8> {
-        let notes = maker_notes_of(&[(FOCUS_PIXEL, &[99, 149])]);
+        jpeg_focused_at([99, 149], stored, said, orientation, thumbnail)
+    }
+
+    /// `focused_jpeg` with its point at `pixel`.
+    fn jpeg_focused_at(
+        pixel: [u16; 2],
+        stored: (usize, usize),
+        said: (u16, u16),
+        orientation: Option<u16>,
+        thumbnail: Option<(u16, (usize, usize))>,
+    ) -> Vec<u8> {
+        let notes = maker_notes_of(&[(FOCUS_PIXEL, &pixel)]);
         let mut fields = vec![
             (Tag::ExposureTime, rational(1, 250)),
             (Tag::PixelXDimension, Value::Short(vec![said.0])),
@@ -682,7 +703,7 @@ pub(crate) mod tests {
 
     /// The portrait that orientation 8 turns upright, after an editor turned its pixels. The
     /// editors differ in the size that the EXIF then gives and in what they do to the thumbnail.
-    pub(crate) fn turned_upright() -> [(&'static str, Vec<u8>); 4] {
+    pub(crate) fn turned_upright() -> [(&'static str, Vec<u8>); 5] {
         let (tall, wide) = ((60, 80), (80, 60));
         let (swapped, kept) = ((300, 400), (400, 300));
         [
@@ -696,6 +717,11 @@ pub(crate) mod tests {
                 focused_jpeg(tall, swapped, Some(1), Some((1, tall))),
             ),
             ("pillow", focused_jpeg(tall, kept, None, None)),
+            // A new thumbnail, padded out to the camera's shape.
+            (
+                "padded",
+                focused_jpeg(tall, swapped, Some(1), Some((1, wide))),
+            ),
         ]
     }
 
@@ -713,6 +739,18 @@ pub(crate) mod tests {
             let details = shot_details(&p).unwrap();
             assert_eq!(details.focus, Some(FOCUSED), "{editor}");
         }
+    }
+
+    /// A quarter turn that swaps the EXIF's sizes can leave the camera's point outside them.
+    #[test]
+    fn a_point_outside_a_turned_jpegs_sizes_still_comes_from_the_raf() {
+        let point = [349, 149];
+        let jpg = jpeg_focused_at(point, (60, 80), (300, 400), Some(1), Some((8, (80, 60))));
+        let raf = raf_with(&jpeg_focused_at(point, (80, 60), (400, 300), Some(8), None));
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.raf", raf), ("a.jpg", jpg)]);
+        let focus = shot_details(&p).unwrap().focus;
+        assert_eq!(focus, Some([349.5 / 400.0, 149.5 / 300.0]));
     }
 
     #[test]
