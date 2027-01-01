@@ -1,9 +1,9 @@
-//! What's read again once a file's permissions are put right (#513, #514).
+//! What's read again once a file's permissions are put right (#513, #514, #515).
 
 use std::os::unix::fs::PermissionsExt;
 
 use cerno_core::{Border, Crop, SavedCrop, Turn};
-use cerno_test_files::{raf, solid_jpeg};
+use cerno_test_files::{camera_jpeg, raf, solid_jpeg};
 
 use super::*;
 
@@ -98,5 +98,31 @@ fn a_pair_shows_in_full_once_its_other_file_can_be_read() {
     allow(&b_raf, 0o600);
     waits::until(&mut harness, "both files of the two", |h| {
         full(h) == [Some((600, 400)), Some((300, 200))]
+    });
+}
+
+#[test]
+fn a_photo_goes_to_the_place_of_its_own_time_once_its_file_can_be_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a.jpg");
+    // Taken on 2026-12-20, and saved ten days later.
+    let day = |n: u64| Duration::from_secs(n * 86_400);
+    let dec_30 = day(20_817);
+    put(&a, &camera_jpeg(), dec_30);
+    // Saved between the two.
+    let b = tmp.path().join("sub/b.jpg");
+    put(&b, &solid_jpeg(60, 40, [200, 0, 0]), dec_30 - day(5));
+    if !lock(&a) {
+        return;
+    }
+    let mut harness = window(tmp.path());
+    let order = |h: &mut Harness<'_, App>| names(h.state_mut()).join(" ");
+    waits::until(&mut harness, "a by the time it was saved", |h| {
+        order(h) == "b a"
+    });
+
+    allow(&a, 0o600);
+    waits::until(&mut harness, "a by the time it was taken", |h| {
+        order(h) == "a b"
     });
 }

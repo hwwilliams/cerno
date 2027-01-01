@@ -58,11 +58,13 @@ Update this page in the same pull request as a change to one of these states or 
 | Listed | Every sort time is read | Following |
 | Following | Files change | Following, with the changed folders and photos |
 | Following | The top folder disappears or can't be read | Following, with an error on that folder |
+| Following | The permissions change for a photo whose sort time was read while one of its files couldn't be | Following, with that time read again |
 | Any but Failed | The scan is dropped | Stopped |
 
 - `Failed` comes only from the first read. Later trouble with the top folder is an error on a folder, which goes away once the folder can be read again.
 - A changed folder and its changed photos arrive together, so the window never sees a new photo under an old photo's name.
 - A folder comes before its subfolders.
+- A sort time that was read with all of a photo's files stays when only the permissions change (`a_photo_goes_to_the_place_of_its_own_time_once_its_file_can_be_read`).
 
 ### A file being written
 
@@ -622,4 +624,3 @@ These are transitions that Cerno gets wrong or lacks today:
 - After an undo on photos that weren't read yet, a mark key goes by marks that aren't known (#474).
 - A photo that is a link isn't loaded again when the file it leads to changes (#510).
 - A link to a drive that doesn't answer can hold up the news of every other photo (#511).
-- A photo that couldn't be read is sorted by its file's modified time, and keeps that place once it can be read (#515).

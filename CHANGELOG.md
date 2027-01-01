@@ -19,6 +19,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - When an export can't read a photo's shot details, it now names the photo whose border lacks them. The photo is still exported.
 - When Cerno couldn't read a photo's sidecar, such as for lack of permission, it now reads it once you put that right. The mark, turn, crop and border show without opening the folder again.
 - When Cerno could read only one file of a RAF and JPEG pair for lack of permission, the picture now loads again once you put that right.
+- In a folder with subfolders, a photo that Cerno couldn't read for lack of permission now moves to the place of the time it was taken once you put that right.
 
 ## 0.1.0 – 2027-01-01
 

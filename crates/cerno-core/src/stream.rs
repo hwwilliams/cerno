@@ -5,14 +5,14 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use jiff::Timestamp;
 
-use crate::capture::sort_time;
+use crate::capture::read_sort_time;
 use crate::pairing::Photo;
 use crate::scan::{Folder, walk};
 use crate::view::{ExportFolder, View};
@@ -261,27 +261,30 @@ fn run(root: &Path, out: &Out) {
         return;
     }
     // A tree with no subfolders keeps base-name order (D-32), so it needs no times.
-    if folders > 1 && !send_times(&photos, out) {
+    if folders > 1 && send_times(&photos, out).is_none() {
         return;
     }
     out.send(Update::Done);
 }
 
-/// Reads the photos' sort times and sends them. Returns false when the scan was cancelled.
-pub(crate) fn send_times(photos: &[Photo], out: &Out) -> bool {
+/// Reads the photos' sort times and sends them. Gives the keys of those with a file that can't be read
+/// for lack of permission, or None when the scan was cancelled.
+pub(crate) fn send_times(photos: &[Photo], out: &Out) -> Option<Vec<PathBuf>> {
     let threads = thread::available_parallelism().map_or(4, |n| n.get());
-    read_times(photos, out, threads, sort_time)
+    read_times(photos, out, threads, read_sort_time)
 }
 
 /// Reads the photos' sort times with `time` on up to `threads` threads, since most of the time
-/// goes to waiting on the disk. Returns false when the scan was cancelled.
+/// goes to waiting on the disk. `time` also says whether the photo was refused. Gives what `send_times`
+/// does.
 fn read_times(
     photos: &[Photo],
     out: &Out,
     threads: usize,
-    time: impl Fn(&Photo) -> Timestamp + Sync,
-) -> bool {
+    time: impl Fn(&Photo) -> (Timestamp, bool) + Sync,
+) -> Option<Vec<PathBuf>> {
     let next = AtomicUsize::new(0);
+    let refused = Mutex::new(Vec::new());
     thread::scope(|s| {
         for _ in 0..threads.min(photos.len()) {
             s.spawn(|| {
@@ -291,7 +294,12 @@ fn read_times(
                         break;
                     };
                     if let Some(key) = photo.key() {
-                        batch.push((key.to_path_buf(), time(photo)));
+                        let (time, was_refused) = time(photo);
+                        if was_refused {
+                            let mut refused = refused.lock().unwrap_or_else(|e| e.into_inner());
+                            refused.push(key.to_path_buf());
+                        }
+                        batch.push((key.to_path_buf(), time));
                     }
                     if batch.len() == BATCH && !out.send(Update::Times(std::mem::take(&mut batch)))
                     {
@@ -304,7 +312,8 @@ fn read_times(
             });
         }
     });
-    !out.cancelled()
+    let refused = refused.into_inner().unwrap_or_else(|e| e.into_inner());
+    (!out.cancelled()).then_some(refused)
 }
 
 /// What a scan has found so far.
@@ -329,9 +338,12 @@ impl Scanned {
             Update::Folder(folder) => return self.put(folder),
             Update::Listed => self.listed = true,
             Update::Times(times) => {
+                // Once the scan is done, the photos they belong to come after them. Only a time read
+                // again moves a photo that's there already.
+                let moved = (times.iter())
+                    .any(|(key, time)| self.times.get(key).is_some_and(|was| was != time));
                 self.times.extend(times);
-                // Once the scan is done, the photos they belong to come after them.
-                return !self.done;
+                return !self.done || moved;
             }
             Update::Failed(e) => {
                 self.error = Some(e);
@@ -657,10 +669,10 @@ mod tests {
         let reads = AtomicUsize::new(0);
         let finished = read_times(&photos, &out, 1, |_| {
             reads.fetch_add(1, Ordering::Relaxed);
-            at(0)
+            (at(0), false)
         });
         drop(out);
-        assert!(!finished);
+        assert!(finished.is_none());
         assert_eq!(reads.load(Ordering::Relaxed), BATCH);
         let sent: Vec<Update> = rx.iter().collect();
         assert!(matches!(&sent[..], [Update::Times(t)] if t.len() == BATCH));

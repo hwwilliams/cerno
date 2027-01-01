@@ -18,18 +18,37 @@ use crate::zone;
 /// EXIF gives the camera's local time. With an offset (`OffsetTimeOriginal`) it becomes an exact
 /// instant. Without one it is read as this computer's local time.
 pub fn capture_time(photo: &Photo) -> Option<Timestamp> {
-    photo
-        .jpg()
-        .and_then(jpeg_time)
-        .or_else(|| photo.raf().and_then(raf_time))
+    read_capture_time(photo).0
+}
+
+type ReadExif = fn(&Path) -> io::Result<Option<Exif>>;
+
+/// The capture time, and whether one of the files it's read from can't be read for lack of permission.
+fn read_capture_time(photo: &Photo) -> (Option<Timestamp>, bool) {
+    let mut refused = false;
+    let mut time = |file: Option<&Path>, read_exif: ReadExif| match read_exif(file?) {
+        Ok(exif) => exif_time(&exif?),
+        Err(e) => {
+            refused |= e.kind() == io::ErrorKind::PermissionDenied;
+            None
+        }
+    };
+    let taken = time(photo.jpg(), jpeg_exif).or_else(|| time(photo.raf(), raf_exif));
+    (taken, refused)
 }
 
 /// The time a view sorts by: the capture time, or the file's modified time when the EXIF has
 /// none (D-76). A photo with neither sorts at the start of 1970.
 pub fn sort_time(photo: &Photo) -> Timestamp {
-    capture_time(photo)
-        .or_else(|| modified(photo))
-        .unwrap_or(Timestamp::UNIX_EPOCH)
+    read_sort_time(photo).0
+}
+
+/// What `sort_time` gives, and whether a file of the photo's can't be read for lack of permission, so
+/// that another time may come of it once it can.
+pub(crate) fn read_sort_time(photo: &Photo) -> (Timestamp, bool) {
+    let (taken, refused) = read_capture_time(photo);
+    let time = taken.or_else(|| modified(photo));
+    (time.unwrap_or(Timestamp::UNIX_EPOCH), refused)
 }
 
 /// The JPEG's modified time, or the RAF's when the JPEG has none or can't be read. Or the
@@ -42,14 +61,6 @@ pub(crate) fn modified(photo: &Photo) -> Option<Timestamp> {
         .chain(photo.view_only_file())
         .find_map(|p| std::fs::metadata(p).ok()?.modified().ok())
         .and_then(|time| Timestamp::try_from(time).ok())
-}
-
-fn jpeg_time(path: &Path) -> Option<Timestamp> {
-    exif_time(&jpeg_exif(path).ok()??)
-}
-
-fn raf_time(path: &Path) -> Option<Timestamp> {
-    exif_time(&raf_exif(path).ok()??)
 }
 
 /// The EXIF of the JPEG at `path`. None when it has none Cerno can read, and an error when the
@@ -527,8 +538,8 @@ mod tests {
             .unwrap();
         assert_eq!(capture_time(first), Some(utc("2026-12-20T17:25:48.93Z")));
         // The RAF's preview carries the same time as the JPEG.
-        let raf = first.raf().unwrap();
-        assert_eq!(raf_time(raf), Some(utc("2026-12-20T17:25:48.93Z")));
+        let raf = crate::pair([first.raf().unwrap().to_path_buf()]).remove(0);
+        assert_eq!(capture_time(&raf), Some(utc("2026-12-20T17:25:48.93Z")));
         assert!(photos.iter().all(|p| capture_time(p).is_some()));
     }
 }
