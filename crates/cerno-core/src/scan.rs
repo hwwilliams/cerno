@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::export::Found;
 use crate::file::is_temp_name;
-use crate::pairing::{FileType, Photo, file_type, pair};
+use crate::pairing::{Photo, file_type, pair};
 
 /// A folder in the tree, with its own photos and its subfolders.
 #[derive(Debug)]
@@ -106,9 +106,9 @@ impl Folder {
 pub(crate) struct Listing {
     pub(crate) files: Vec<PathBuf>,
     pub(crate) dirs: Vec<PathBuf>,
-    /// The sidecars that are links, those to nothing included, and the file each one leads to as it
-    /// was then.
-    pub(crate) linked_sidecars: Vec<(PathBuf, Option<Found>)>,
+    /// The photo files and sidecars that are links, those to nothing included, and the file each one
+    /// leads to as it was then.
+    pub(crate) links: Vec<(PathBuf, Option<Found>)>,
     /// The hidden folders that a file goes into to be deleted. One that is still there may hold a
     /// file that a kill left (#548).
     pub(crate) hidden_rooms: Vec<PathBuf>,
@@ -130,7 +130,7 @@ pub(crate) fn list(dir: &Path) -> io::Result<Listing> {
     let mut listing = Listing {
         files: Vec::new(),
         dirs: Vec::new(),
-        linked_sidecars: Vec::new(),
+        links: Vec::new(),
         hidden_rooms: Vec::new(),
     };
     for entry in entries {
@@ -150,12 +150,12 @@ pub(crate) fn list(dir: &Path) -> io::Result<Listing> {
             listing.files.push(path);
         } else if kind.is_symlink() {
             // `fs::metadata` follows the link, so a link to a file counts.
-            let meta = std::fs::metadata(&path).ok();
-            if matches!(file_type(&path), Some(FileType::Xmp)) {
+            let meta = std::fs::metadata(&path).ok().filter(|meta| meta.is_file());
+            if file_type(&path).is_some() {
                 let file = meta.as_ref().map(Found::new);
-                listing.linked_sidecars.push((path.clone(), file));
+                listing.links.push((path.clone(), file));
             }
-            if meta.is_some_and(|meta| meta.is_file()) {
+            if meta.is_some() {
                 listing.files.push(path);
             }
         }
