@@ -304,6 +304,10 @@ impl App {
         let mut now = row_now(&self.show);
         if now.is_none()
             && let Some(folder) = row.key.parent()
+            // With its folder open, a photo that's gone leaves the view where it is. One that's still
+            // there is in an export folder, which the folders above leave out (D-31).
+            && (!self.selected.as_deref().is_some_and(|open| folder.starts_with(open))
+                || browse::FindAgain::new(&self.every_row()).row(row).is_some())
         {
             // One picked earlier in this frame is still the last viewed in the folder it leaves.
             self.keep_viewed();
