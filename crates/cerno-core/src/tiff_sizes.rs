@@ -101,7 +101,7 @@ pub(crate) fn check(raf: &[u8]) -> Result<(), String> {
 /// of some older cameras by 45°, into a square as wide as the raw's width plus half its height.
 /// Such a square from a narrow raw can hold far more pixels than the raw, even when one side is 0.
 /// The walk can't tell which cameras rawler turns, so the square may hold four times the limit.
-/// A raw from the GFX 50, turned that way, would take about 129 million. Cerno still refuses a
+/// A raw from the GFX100, turned that way, would take about 262 million. Cerno still refuses a
 /// turned raw over the limit once rawler has made it.
 fn pixels(width: u64, height: u64) -> Result<(), String> {
     let turned = |a: u64, b: u64| a.saturating_add(b / 2).saturating_pow(2);

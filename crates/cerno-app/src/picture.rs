@@ -46,9 +46,10 @@ pub struct Picture {
     loaded: HashMap<PathBuf, Loaded>,
     /// The photos whose raw wouldn't develop, so it isn't tried again each frame.
     undevelopable: HashSet<PathBuf>,
-    /// The size at 100% of each photo seen that has more than `MOST_PIXELS`. The guess in `bytes`
-    /// would be short for one, so it would load and be dropped again and again.
-    huge: HashMap<PathBuf, (u32, u32)>,
+    /// The size at 100% of each photo seen that has more than `MOST_PIXELS`, and the long side of
+    /// its RAF's preview when a bigger picture comes from the raw. The guess in `bytes` would be
+    /// short for one, so it would load and be dropped again and again.
+    huge: HashMap<PathBuf, ((u32, u32), Option<u32>)>,
     /// The pictures being made whose photo's file may have become readable since. One that fails is
     /// tried again.
     retry: Vec<Asked>,
@@ -338,7 +339,7 @@ impl Picture {
             if let Some(image) = &image
                 && pixel_total(image.full) > MOST_PIXELS
             {
-                self.huge.insert(key.clone(), image.full);
+                self.huge.insert(key.clone(), (image.full, image.preview));
             }
             if image.is_none() && kind == Kind::Develop {
                 // The preview stays, and is all there is.
@@ -519,7 +520,12 @@ impl Picture {
         };
         let pixels = match self.loaded.get(key) {
             None => match self.huge.get(key) {
-                Some(&full) => at(full, size.long(full) as usize),
+                Some(&(full, preview)) => {
+                    let long = size.long(full);
+                    // One off screen gets no more than its preview.
+                    let preview = preview.filter(|_| !on_screen);
+                    at(full, long.min(preview.unwrap_or(long)) as usize)
+                }
                 None => pixels(size.within.map(|side| side as usize)).min(MOST_PIXELS),
             },
             Some(loaded) => match &loaded.texture {
@@ -999,7 +1005,7 @@ mod tests {
         assert_eq!(picture.bytes(&a, zoomed, false), MOST_PIXELS * 4, "a guess");
         want(&mut picture, &a, &pa, 100);
         let asked = take(&picture);
-        finish_huge(&mut picture, asked);
+        finish_of(&mut picture, asked, Some([4, 4]), (30_000, 30_000), None);
         // Dropped, as past the memory limit.
         picture.want(&[], 0);
         assert_eq!(picture.bytes(&a, zoomed, false), 16_384 * 16_384 * 4);
@@ -1011,6 +1017,20 @@ mod tests {
         finish_of(&mut picture, asked, Some([4, 3]), (11_648, 8736), None);
         picture.want(&[], 0);
         assert_eq!(picture.bytes(&b, zoomed, false), 11_648 * 8736 * 4);
+        // A 100 MP raw without a JPEG gets only its preview until it's on screen.
+        let (c, pc) = fake("c");
+        want(&mut picture, &c, &pc, 100);
+        let asked = take(&picture);
+        finish_of(
+            &mut picture,
+            asked,
+            Some([4, 3]),
+            (11_648, 8736),
+            Some(4000),
+        );
+        picture.want(&[], 0);
+        assert_eq!(picture.bytes(&c, zoomed, false), 4000 * 3000 * 4);
+        assert_eq!(picture.bytes(&c, zoomed, true), 11_648 * 8736 * 4);
         // The file may hold another photo now.
         picture.renew(&a);
         assert_eq!(picture.bytes(&a, zoomed, false), MOST_PIXELS * 4);
