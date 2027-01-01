@@ -21,7 +21,7 @@
 
 use std::collections::HashMap;
 
-use crate::develop::MOST_PIXELS;
+use crate::picture::MOST_CAMERA_PIXELS;
 
 /// Where the RAF header keeps the preview's offset, the offset of its own directory, and the raw's.
 const PREVIEW_AT: usize = 84;
@@ -105,7 +105,7 @@ pub(crate) fn check(raf: &[u8]) -> Result<(), String> {
 /// turned raw over the limit once rawler has made it.
 fn pixels(width: u64, height: u64) -> Result<(), String> {
     let turned = |a: u64, b: u64| a.saturating_add(b / 2).saturating_pow(2);
-    let most = MOST_PIXELS as u64;
+    let most = MOST_CAMERA_PIXELS as u64;
     if width.saturating_mul(height) > most
         || turned(width, height).max(turned(height, width)) > 4 * most
     {
@@ -649,17 +649,28 @@ pub(crate) mod tests {
     #[test]
     fn a_raw_of_the_most_pixels_cerno_develops_passes() {
         let fuji = [
-            (RAW_WIDTH, TYPE_SHORT, 1, 8192),
+            (RAW_WIDTH, TYPE_SHORT, 1, 16_384),
             (RAW_HEIGHT, TYPE_SHORT, 1, 8192),
         ];
         let raf = with_fuji_ifd(raf_with(&[(0x010f, 2, 4, 0)], &[]), &fuji);
         assert_eq!(check(&raf), Ok(()));
         let fuji = [
-            (RAW_WIDTH, TYPE_SHORT, 1, 8192),
+            (RAW_WIDTH, TYPE_SHORT, 1, 16_384),
             (RAW_HEIGHT, TYPE_SHORT, 1, 8193),
         ];
         let raf = with_fuji_ifd(raf_with(&[(0x010f, 2, 4, 0)], &[]), &fuji);
         assert!(check(&raf).is_err());
+    }
+
+    #[test]
+    fn a_raw_from_a_100_mp_camera_passes() {
+        // The size of a Fujifilm GFX100's raw.
+        let fuji = [
+            (RAW_WIDTH, TYPE_SHORT, 1, 11_808),
+            (RAW_HEIGHT, TYPE_SHORT, 1, 8754),
+        ];
+        let raf = with_fuji_ifd(raf_with(&[(0x010f, 2, 4, 0)], &[]), &fuji);
+        assert_eq!(check(&raf), Ok(()));
     }
 
     #[test]

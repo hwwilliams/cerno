@@ -19,8 +19,8 @@ use crate::sidecar::{shown_orientation, turn_of};
 use crate::thumb::{Rgb, decompressor, scale_for};
 use crate::view_only::{self, For};
 
-/// The most pixels a developed raw or a view-only file may decode to. A camera JPEG may have
-/// `MOST_CAMERA_PIXELS`. More means a damaged file, or one made to use up memory.
+/// The most pixels a view-only file may decode to. A camera's photo may have `MOST_CAMERA_PIXELS`.
+/// More means a damaged file, or one made to use up memory.
 pub const MOST_PIXELS: usize = 8192 * 8192;
 
 /// The most pixels a JPEG may have before it's scaled. A JPEG's header can claim up to
@@ -28,9 +28,9 @@ pub const MOST_PIXELS: usize = 8192 * 8192;
 /// memory is refused here instead. The biggest camera JPEGs, about 100 MP, fit with room to spare.
 const MOST_JPEG_PIXELS: usize = 16_384 * 16_384;
 
-/// The most pixels the view, a copy and an export may decode a JPEG to. The biggest camera JPEGs,
-/// about 100 MP, fit whole. They show at 100% that way, Copy image gives all of one, and a small crop
-/// of one exports from it at nearly its own size.
+/// The most pixels of a camera's photo: its JPEG as the view, a copy and an export decode it, or its
+/// raw. The biggest cameras, about 100 MP, fit whole. Their photos show at 100% that way, Copy image
+/// gives all of a JPEG, and a small crop exports at nearly its own size.
 pub const MOST_CAMERA_PIXELS: usize = 16_384 * 8192;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -307,7 +307,7 @@ pub(crate) fn raw_size(raf: &Path, preview: (u32, u32)) -> Option<(u32, u32)> {
 
 /// Whether a raw this size has more to show than the `preview`, and is of a size Cerno develops.
 pub(crate) fn is_bigger(size: (u32, u32), preview: (u32, u32)) -> bool {
-    is_bigger_within(size, preview, MOST_PIXELS)
+    is_bigger_within(size, preview, MOST_CAMERA_PIXELS)
 }
 
 /// What `is_bigger` gives, with `most` in place of `MOST_PIXELS`.
@@ -1039,6 +1039,20 @@ mod tests {
         assert_eq!(more.full, (600, 900), "100% stays the same size");
         // It has no raw data.
         assert!(develop_picture(&p, px(900), true).is_err());
+    }
+
+    #[test]
+    fn a_100_mp_raw_is_developed_past_its_preview() {
+        // What a Fujifilm GFX100's raw develops to, beside a preview smaller than that.
+        let preview = solid_jpeg(400, 300, [200, 0, 0]);
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(
+            tmp.path(),
+            &[("a.raf", raf_claiming(&preview, 11_648, 8736))],
+        );
+        let picture = load_picture(&p, px(16_384)).unwrap();
+        assert_eq!(picture.full, (11_648, 8736));
+        assert_eq!(picture.preview, Some(400), "more comes from the raw");
     }
 
     #[test]
