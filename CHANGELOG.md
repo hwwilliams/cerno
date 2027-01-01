@@ -24,6 +24,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - Undo for a photo that's gone now stays on the current photo when that photo's folder is already open. It went to the first photo in the folder.
 - Holding the key that opens the key list no longer closes it again at once.
 - The example in the Copyright box in Settings no longer has a year in it.
+- With more than 300 photos on screen, all of their thumbnails now stay. Some went missing, and Cerno made them again and again.
 
 ## 0.1.0 – 2027-01-01
 

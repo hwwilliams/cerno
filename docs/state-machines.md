@@ -168,7 +168,7 @@ A photo file or a sidecar can be a link. The system tells of a change to the lin
 | Wanted | The list stops showing it | None |
 | Wanted | A worker takes it | Making |
 | Making | The result arrives | Ready or failed |
-| Ready or failed | More than 300 thumbnails are kept, and this one was shown longest ago | None |
+| Ready or failed | More than 300 thumbnails are kept, this one wasn't on screen in the last frame, and it was shown longest ago | None |
 | Making | The photo changes before the result arrives | None, and the result is dropped |
 | Ready or failed | The photo changes | Outdated |
 | Outdated | A new thumbnail arrives | Ready or failed |
