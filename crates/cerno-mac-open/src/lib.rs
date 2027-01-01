@@ -7,6 +7,9 @@
 //! the app finishes launching. AppKit installs its own handlers before then, and Apple's guide gives
 //! that moment for replacing one.
 //!
+//!
+//! It also makes Cerno the default app when the user asks for that in Settings (D-176).
+//!
 //! The crate is empty on other systems.
 #![cfg(target_os = "macos")]
 
@@ -16,7 +19,13 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::NSApplicationWillFinishLaunchingNotification;
-use objc2_core_services::{kAEOpenDocuments, kCoreEventClass, keyDirectObject};
+use objc2_core_foundation::CFString;
+// See `make_default`.
+#[allow(deprecated)]
+use objc2_core_services::{
+    LSRolesMask, LSSetDefaultRoleHandlerForContentType, kAEOpenDocuments, kCoreEventClass,
+    keyDirectObject,
+};
 use objc2_foundation::{
     NSAppleEventDescriptor, NSAppleEventManager, NSDictionary, NSNotification,
     NSNotificationCenter, NSString, NSUserDefaults,
@@ -54,6 +63,25 @@ pub fn listen(on_open: impl Fn(Vec<PathBuf>) + 'static) {
     // Neither the notification center nor the event manager keeps it alive, and both may call it
     // until Cerno quits.
     std::mem::forget(opener);
+}
+
+/// Makes the app with the identifier `bundle` the default viewer of each type in `types`. The error
+/// is the system's code for the first type it refused.
+///
+/// `NSWorkspace` has a newer call, which needs macOS 12. Cerno runs on macOS 11.
+#[allow(deprecated)]
+pub fn make_default(bundle: &str, types: &[&str]) -> Result<(), i32> {
+    let bundle = CFString::from_str(bundle);
+    for name in types {
+        let name = CFString::from_str(name);
+        // SAFETY: both strings live until the call returns, and it keeps neither of them.
+        let code =
+            unsafe { LSSetDefaultRoleHandlerForContentType(&name, LSRolesMask::Viewer, &bundle) };
+        if code != 0 {
+            return Err(code);
+        }
+    }
+    Ok(())
 }
 
 /// What the handler calls with the paths of an event.
@@ -119,6 +147,8 @@ fn paths(event: &NSAppleEventDescriptor) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    // See `make_default`.
+    #[allow(deprecated)]
     use objc2_core_services::{
         AEReturnID, AETransactionID, kAnyTransactionID, kAutoGenerateReturnID,
     };

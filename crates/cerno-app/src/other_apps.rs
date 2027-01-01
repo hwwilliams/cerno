@@ -224,7 +224,7 @@ fn finder(file: &Path) -> Command {
 }
 
 /// Runs `command` until it ends. `failed` is the error when it ends badly.
-fn run(command: &mut Command, failed: &str) -> io::Result<()> {
+pub(crate) fn run(command: &mut Command, failed: &str) -> io::Result<()> {
     let ended = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())

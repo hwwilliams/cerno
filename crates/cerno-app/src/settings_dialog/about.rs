@@ -1,10 +1,12 @@
 //! The About section of the Settings dialog: the version of Cerno in use, a link to the changelog
 //! (D-172), a button that opens the log folder (D-147), one that copies the details for a bug
-//! report (D-162), and the check for a newer version (D-134).
+//! report (D-162), the button that makes Cerno the default app (D-176), and the check for a newer
+//! version (D-134).
 
 use eframe::egui;
 
-use super::{Button, Open};
+use super::{Around, Button, Open};
+use crate::default_app::DefaultApp;
 use crate::look;
 use crate::update::{CHANGELOG_PAGE, Line};
 
@@ -20,6 +22,12 @@ const VERSION: &str = concat!("Cerno ", env!("CARGO_PKG_VERSION"));
 /// The link to the changelog on GitHub.
 const WHATS_NEW: &str = "What's new";
 
+/// The button that makes Cerno the default app.
+const MAKE_DEFAULT: &str = "Make Cerno the default";
+
+/// What it says once that's done.
+const NOW_DEFAULT: &str = "Cerno now opens JPEG and RAF files.";
+
 /// The switch for the check at start.
 const SWITCH: &str = "Check for a newer version when Cerno starts";
 
@@ -27,14 +35,15 @@ const SWITCH: &str = "Check for a newer version when Cerno starts";
 const CHECK_NOW: &str = "Check now";
 
 impl Open {
-    /// Draws the section, with Show logs off when Cerno runs without a log file, and `line` saying
-    /// how the last Check now went. Gives the button clicked.
+    /// Draws the section, with Show logs off when Cerno runs without a log file. Gives the button
+    /// clicked.
     pub(super) fn about_section(
         &mut self,
         ui: &mut egui::Ui,
         can_save: bool,
-        line: Option<&Line>,
+        around: &Around<'_>,
     ) -> Option<Button> {
+        let line = around.update_line;
         let clicked = ui
             .horizontal_wrapped(|ui| {
                 ui.label(look::bold_text(VERSION));
@@ -54,6 +63,7 @@ impl Open {
                     .or_else(|| copy.clicked().then_some(Button::CopySystemInfo))
             })
             .inner;
+        let make_default = default_app(ui, around.default_app);
         ui.add_space(16.0);
         ui.label(look::bold_text("Updates"));
         ui.weak(
@@ -89,12 +99,46 @@ impl Open {
             let text = format!("{}.", look::sentence(why));
             look::Warning::new(ui, &text, ui.available_width()).show(ui);
         }
-        clicked.or(check_now.then_some(Button::CheckNow))
+        clicked
+            .or(make_default.then_some(Button::MakeDefault))
+            .or(check_now.then_some(Button::CheckNow))
     }
+}
+
+/// Draws the Default app part, when this copy of Cerno can be the default. Gives whether its button
+/// was clicked.
+fn default_app(ui: &mut egui::Ui, app: &DefaultApp) -> bool {
+    if app.make.is_none() {
+        return false;
+    }
+    ui.add_space(16.0);
+    ui.label(look::bold_text("Default app"));
+    ui.weak("Open your JPEG and Fujifilm RAF files in Cerno.");
+    ui.add_space(8.0);
+    let clicked = ui
+        .horizontal(|ui| {
+            // Left on while it runs, so it keeps the keyboard's focus. A click then does nothing.
+            let clicked = ui.button(MAKE_DEFAULT).clicked();
+            if app.is_running() {
+                ui.spinner();
+            } else if app.ended == Some(Ok(())) {
+                ui.label(NOW_DEFAULT);
+            }
+            clicked
+        })
+        .inner;
+    if let Some(Err(why)) = &app.ended {
+        let text = format!("Can't make Cerno the default app: {why}.");
+        look::Warning::new(ui, &text, ui.available_width()).show(ui);
+    }
+    clicked
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::time::Instant;
+
     use egui_kittest::kittest::{NodeT, Queryable};
 
     use super::super::tests::{click, dialog, is_off, open_at, shown, switch_is_kept};
@@ -142,6 +186,35 @@ mod tests {
         assert!(!is_off(&harness, SHOW_LOGS));
         click(&mut harness, SHOW_LOGS);
         assert!(harness.state().logs_asked);
+    }
+
+    #[test]
+    fn the_default_app_button_shows_only_where_it_works() {
+        let (_tmp, _file, harness) = open_at(Section::About, "");
+        assert!(harness.query_by_label(MAKE_DEFAULT).is_none());
+    }
+
+    #[test]
+    fn the_default_app_button_says_how_it_went() {
+        for (answer, shows) in [
+            (Ok(()), NOW_DEFAULT),
+            (
+                Err("why".to_owned()),
+                "Can't make Cerno the default app: why.",
+            ),
+        ] {
+            let mut dialog = dialog(None, None);
+            dialog.section = Section::About;
+            dialog.default_app.make = Some(Arc::new(move || answer.clone()));
+            let mut harness = shown(dialog);
+            click(&mut harness, MAKE_DEFAULT);
+            let start = Instant::now();
+            while harness.query_by_label(shows).is_none() {
+                assert!(start.elapsed() < crate::waits::PATIENCE, "no {shows}");
+                std::thread::yield_now();
+                harness.step();
+            }
+        }
     }
 
     #[test]
