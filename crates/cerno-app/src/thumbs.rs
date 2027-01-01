@@ -2,8 +2,8 @@
 //!
 //! Each frame, the list says which photos it shows. Those not loaded yet go in the queue, top row
 //! first, and the queue is replaced each time, so a photo scrolled away before its turn is never
-//! made. The finished thumbnails become textures, and the ones not shown for longest are dropped
-//! when there are too many.
+//! made. The finished thumbnails become textures. When there are too many, the ones not shown for
+//! longest are dropped, except those that were on screen in the last frame.
 
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -20,8 +20,9 @@ use crate::generations::Generations;
 #[cfg(test)]
 pub(crate) static PANIC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The most thumbnails kept, as textures or as failures. A thumbnail is shrunk to the size it's
-/// drawn at, so 300 of them take a few tens of MB of video memory.
+/// The most thumbnails kept, as textures or as failures, unless more than this are on screen. A
+/// thumbnail is shrunk to the size it's drawn at, so 300 of them take a few tens of MB of video
+/// memory.
 const MOST_SLOTS: usize = 300;
 
 /// The thumbnails for the window, made in the background.
@@ -191,16 +192,17 @@ impl Thumbs {
         }
         drop(queue);
         if added && self.slots.len() > MOST_SLOTS {
-            let mut shown: Vec<(u64, &PathBuf)> = self
+            // One shown in the last frame is on screen. Dropped, it would be made again at once.
+            let last = self.frame - 1;
+            let mut off: Vec<(u64, &PathBuf)> = self
                 .slots
                 .iter()
+                .filter(|(_, slot)| slot.shown < last)
                 .map(|(key, slot)| (slot.shown, key))
                 .collect();
-            shown.sort_unstable();
-            let old: Vec<PathBuf> = shown[..shown.len() - MOST_SLOTS]
-                .iter()
-                .map(|(_, key)| (*key).clone())
-                .collect();
+            off.sort_unstable();
+            off.truncate(self.slots.len() - MOST_SLOTS);
+            let old: Vec<PathBuf> = off.iter().map(|(_, key)| (*key).clone()).collect();
             for key in old {
                 self.slots.remove(&key);
             }
@@ -626,6 +628,37 @@ pub(crate) mod tests {
         assert!(matches!(thumbs.get(Path::new("1")), Thumb::Loading));
         assert!(matches!(thumbs.get(Path::new("2")), Thumb::Loading));
         assert!(matches!(thumbs.get(Path::new("3")), Thumb::Ready(_)));
+    }
+
+    #[test]
+    fn more_thumbnails_on_screen_than_are_kept_load_once_and_stay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), "a", &jpeg(30, 20));
+        let keys: Vec<PathBuf> = (0..350).map(|i| PathBuf::from(i.to_string())).collect();
+        let mut thumbs = thumbs(0);
+        let mut made = 0;
+        // A grid with all of them on screen, whose thumbnails come a hundred a frame.
+        for _ in 0..8 {
+            thumbs.poll();
+            thumbs.want(keys.iter().map(|key| (key.as_path(), &p)));
+            for key in &keys {
+                let _ = thumbs.get(key);
+            }
+            for key in queued(&thumbs).iter().take(100) {
+                done(&thumbs, key, 0);
+                made += 1;
+            }
+        }
+        assert_eq!(made, keys.len(), "each was made once");
+        let ready = |key| matches!(thumbs.get(key), Thumb::Ready(_));
+        assert!(keys.iter().map(PathBuf::as_path).all(ready));
+        // Once they're off screen, the next one to come takes the count back down.
+        thumbs.poll();
+        thumbs.poll();
+        done(&thumbs, Path::new("another"), 0);
+        thumbs.poll();
+        assert_eq!(thumbs.slots.len(), MOST_SLOTS);
+        assert!(matches!(thumbs.get(Path::new("another")), Thumb::Ready(_)));
     }
 
     #[test]
