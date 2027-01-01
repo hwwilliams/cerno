@@ -77,6 +77,8 @@ wgpu = { version = "30.0.2", default-features = false, features = [
 workspace = true
 
 [dev-dependencies]
+# For its made-up drives, which stop answering as a network drive does.
+cerno-core = { path = "../cerno-core", features = ["test-drives"] }
 # Makes the photos in the picture tests, so none comes from the sample photos (D-20). It also says
 # where the sample photos are, for the speed tests and the soak test.
 cerno-test-files = { path = "../cerno-test-files" }

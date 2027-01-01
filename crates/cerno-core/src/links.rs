@@ -481,8 +481,7 @@ fn work(top: &Path, queue: &Mutex<Receiver<Job>>, answer: &Sender<Answer>, wake:
 
 /// The file that the link at `path` leads to. None when there's none.
 pub(crate) fn linked_file(path: &Path) -> io::Result<Option<Metadata>> {
-    #[cfg(test)]
-    test_drives::wait(path);
+    wait_for_drive(path);
     match std::fs::metadata(path) {
         Ok(meta) => Ok(Some(meta).filter(Metadata::is_file)),
         Err(e) => match e.kind() {
@@ -490,6 +489,15 @@ pub(crate) fn linked_file(path: &Path) -> io::Result<Option<Metadata>> {
             _ => Err(e),
         },
     }
+}
+
+/// In a test, waits as long as `path` is a link to a made-up drive that has stopped. Whatever follows a
+/// link calls it, so that a test finds what waits.
+pub(crate) fn wait_for_drive(path: &Path) {
+    #[cfg(any(test, feature = "test-drives"))]
+    test_drives::wait(path);
+    #[cfg(not(any(test, feature = "test-drives")))]
+    let _ = path;
 }
 
 /// The top folder of the drive that the link at `link` leads to, going by the drives' top folders in
@@ -937,59 +945,80 @@ mod tests {
 }
 
 /// Drives made up for tests, which can stop answering, as a network drive does.
-#[cfg(test)]
-pub(crate) mod test_drives {
+#[cfg(any(test, feature = "test-drives"))]
+pub mod test_drives {
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::sync::{Condvar, Mutex};
+    use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
     use crate::mounts;
 
-    /// The drives, and whether each has stopped answering.
-    static DRIVES: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
+    /// A made-up drive, as `DRIVES` keeps it.
+    struct State {
+        folder: PathBuf,
+        stopped: bool,
+        /// How many threads wait for it.
+        waiting: usize,
+    }
+
+    static DRIVES: Mutex<Vec<State>> = Mutex::new(Vec::new());
     static CHANGED: Condvar = Condvar::new();
 
+    fn drives() -> MutexGuard<'static, Vec<State>> {
+        // A test that failed while it held the lock leaves the list whole.
+        DRIVES.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// A folder that counts as a drive of its own, until this is dropped.
-    pub(crate) struct Drive(PathBuf);
+    pub struct Drive(PathBuf);
 
     impl Drive {
-        pub(crate) fn at(folder: &Path) -> Drive {
-            let folder = fs::canonicalize(folder).unwrap();
-            DRIVES.lock().unwrap().push((folder.clone(), false));
+        /// # Panics
+        /// When the folder isn't there.
+        pub fn at(folder: &Path) -> Drive {
+            let folder = fs::canonicalize(folder).expect("the folder is there");
+            drives().push(State {
+                folder: folder.clone(),
+                stopped: false,
+                waiting: 0,
+            });
             Drive(folder)
         }
 
         /// Whatever asks the drive for a file waits from now on.
-        pub(crate) fn stop(&self) {
+        pub fn stop(&self) {
             self.set(true);
         }
 
-        pub(crate) fn start(&self) {
+        pub fn start(&self) {
             self.set(false);
         }
 
+        /// How many threads wait for it.
+        pub fn waiting(&self) -> usize {
+            let drives = drives();
+            let drive = drives.iter().find(|drive| drive.folder == self.0);
+            drive.map_or(0, |drive| drive.waiting)
+        }
+
         fn set(&self, stopped: bool) {
-            let mut drives = DRIVES.lock().unwrap();
-            let drive = drives.iter_mut().find(|(folder, _)| *folder == self.0);
-            drive.unwrap().1 = stopped;
+            if let Some(drive) = drives().iter_mut().find(|drive| drive.folder == self.0) {
+                drive.stopped = stopped;
+            }
             CHANGED.notify_all();
         }
     }
 
     impl Drop for Drive {
         fn drop(&mut self) {
-            DRIVES
-                .lock()
-                .unwrap()
-                .retain(|(folder, _)| *folder != self.0);
+            drives().retain(|drive| drive.folder != self.0);
             CHANGED.notify_all();
         }
     }
 
     /// The made-up drives' top folders.
     pub(crate) fn points() -> Vec<PathBuf> {
-        let drives = DRIVES.lock().unwrap();
-        drives.iter().map(|(folder, _)| folder.clone()).collect()
+        drives().iter().map(|drive| drive.folder.clone()).collect()
     }
 
     /// Waits as long as the link at `path` leads to a drive that has stopped.
@@ -997,13 +1026,21 @@ pub(crate) mod test_drives {
         let Ok(to) = fs::read_link(path) else {
             return;
         };
-        let to = path.parent().unwrap().join(to);
+        let to = path.parent().unwrap_or(path).join(to);
         let to = mounts::real(&to).unwrap_or(to);
-        let stopped = |drives: &mut Vec<(PathBuf, bool)>| {
-            drives
-                .iter()
-                .any(|(folder, stopped)| *stopped && to.starts_with(folder))
+        let mut drives = drives();
+        // The drive that holds it, while it's stopped.
+        let stopped = |drives: &[State]| {
+            let holds = |drive: &State| drive.stopped && to.starts_with(&drive.folder);
+            drives.iter().position(holds)
         };
-        drop(CHANGED.wait_while(DRIVES.lock().unwrap(), stopped).unwrap());
+        while let Some(i) = stopped(&drives) {
+            let folder = drives[i].folder.clone();
+            drives[i].waiting += 1;
+            drives = CHANGED.wait(drives).unwrap_or_else(PoisonError::into_inner);
+            if let Some(drive) = drives.iter_mut().find(|drive| drive.folder == folder) {
+                drive.waiting -= 1;
+            }
+        }
     }
 }

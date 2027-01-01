@@ -29,7 +29,7 @@ pub(crate) fn points() -> Vec<PathBuf> {
     let points = std::fs::read_dir("/Volumes")
         .map(|disks| disks.flatten().map(|disk| disk.path()).collect::<Vec<_>>())
         .unwrap_or_default();
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-drives"))]
     let points = [points, crate::links::test_drives::points()].concat();
     points
 }
