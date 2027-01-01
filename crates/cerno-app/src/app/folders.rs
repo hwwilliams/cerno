@@ -377,8 +377,8 @@ impl App {
     }
 
     /// Whether the tree has no folder at `path`, or has one that isn't there any more. The top folder
-    /// stays in the tree then, and says why it can't be read. Until the scan has listed every folder,
-    /// one that's missing may still arrive.
+    /// stays in the tree then, and says why it can't be read. Ask about a folder that the scan has
+    /// read, or once it has listed every folder, since one it hasn't got to is missing too.
     pub(super) fn is_gone(&self, path: &Path) -> bool {
         let tree = self.scan.as_ref().and_then(|scan| scan.scanned().tree());
         tree.and_then(|tree| tree.find(path)).is_none_or(|folder| {
