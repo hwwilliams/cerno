@@ -92,6 +92,11 @@ pub(crate) fn develop_raw(
     .map_err(invalid)
 }
 
+/// Whether a raw `width` × `height` pixels is of a size Cerno develops.
+fn develops(width: usize, height: usize) -> bool {
+    width.saturating_mul(height) <= MOST_CAMERA_PIXELS
+}
+
 /// A RAF's raw as linear light in sRGB's colours, from 0 to 1.
 fn linear_light(raf: Vec<u8>) -> Result<RgbF32, Error> {
     // rawler would ask for as much memory as a damaged entry or a damaged size claims (#188, #249).
@@ -100,7 +105,7 @@ fn linear_light(raf: Vec<u8>) -> Result<RgbF32, Error> {
     let raw = rawler::decode(&source, &RawDecodeParams::default())?;
     drop(source);
     // Checked before the develop, which needs about 30 bytes for each pixel.
-    if raw.width.saturating_mul(raw.height) > MOST_CAMERA_PIXELS {
+    if !develops(raw.width, raw.height) {
         return Err("the raw is too big to show".into());
     }
     if let Some((config, matrix)) = x_trans(&raw) {
@@ -312,6 +317,14 @@ pub(crate) mod tests {
     use crate::maker_notes::tests::maker_notes;
     use crate::preview::raf_preview;
     use crate::preview::tests::{jpeg_with_maker_notes, raf_with, solid_jpeg};
+
+    /// A test can't develop a raw this big, which takes 3 GB of memory.
+    #[test]
+    fn a_100_mp_raw_is_of_a_size_cerno_develops() {
+        // The size of a Fujifilm GFX100's raw.
+        assert!(develops(11_808, 8754));
+        assert!(!develops(16_384, 8193));
+    }
 
     #[test]
     fn each_dynamic_range_gives_its_stops() {
