@@ -33,6 +33,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - The example in the Copyright box in Settings no longer has a year in it.
 - A JPEG from a 100 MP camera is now sharp at 100%. It was stretched from a smaller picture, and beside a RAF it showed the RAF's preview.
 - When the graphics card can't hold a photo at its full size, Cerno now says that it's too big to show sharp.
+- Copy image now works for a JPEG from a 100 MP camera. It said that the picture was too big to load whole.
 - With more than 300 photos on screen, all of their thumbnails now stay. Some went missing, and Cerno made them again and again.
 - Closing Cerno while it downloads an update no longer leaves part of the download behind as a hidden file.
 - When another app leaves an empty move target in a sidecar that Cerno made, removing the photo's last border, crop or turn now deletes the file. Before, the file stayed.
