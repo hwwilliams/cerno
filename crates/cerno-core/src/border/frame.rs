@@ -3,7 +3,7 @@
 use super::layout::{Caption, caption};
 use super::letters::draw;
 use super::{Border, BorderWords};
-use crate::picture::MOST_EXPORT_PIXELS;
+use crate::picture::MOST_CAMERA_PIXELS;
 use crate::sharpen::brightness;
 use crate::thumb::{Rgb, fit};
 
@@ -18,7 +18,7 @@ const MOST_SIDE: f64 = 65_500.0;
 
 /// The most pixels of a photo with its border. A square around a narrow photo has many more than the
 /// photo, so the photo is made smaller when they would be more than twice the most it can have.
-const MOST_PIXELS: f64 = 2.0 * MOST_EXPORT_PIXELS as f64;
+const MOST_PIXELS: f64 = 2.0 * MOST_CAMERA_PIXELS as f64;
 
 /// The text's colour on a light border and on a dark one.
 const DARK_INK: [u8; 3] = [0x2a, 0x2a, 0x2c];

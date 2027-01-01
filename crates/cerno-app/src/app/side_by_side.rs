@@ -235,6 +235,11 @@ impl App {
                 ui.push_id(index, |ui| {
                     self.focus_square(ui, index, space, rect);
                     self.crop_outline(ui, index, space, rect);
+                    let scale = self.zoom.scale_in(size, space, ppp);
+                    let key = &self.rows[index].key;
+                    if scale.is_some_and(|scale| self.picture.too_big(key, scale)) {
+                        zoom_level::note_too_big(ui, space);
+                    }
                 });
             }
             // While the picture loads, the thumbnail shows at fit.

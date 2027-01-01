@@ -103,7 +103,7 @@ fn main() -> eframe::Result {
     let given = args.path;
     // Asked before the window is made, because eframe only knows how large the whole screen is (#349).
     let room = window_fit::room();
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Cerno")
             .with_app_id(window_fit::APP_ID)
@@ -117,6 +117,7 @@ fn main() -> eframe::Result {
         }),
         ..Default::default()
     };
+    cerno_app::picture::ask_for_big_textures(&mut options.wgpu_options.wgpu_setup);
     // Asked for what the window never opened, once it has closed.
     let closing = requests.clone();
     let place = Place::of_this_copy();

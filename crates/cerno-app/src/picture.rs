@@ -13,17 +13,22 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 
-use cerno_core::{MOST_PIXELS, Photo, Size, develop_picture, load_picture};
-use eframe::egui;
+use cerno_core::{MOST_CAMERA_PIXELS, MOST_PIXELS, Photo, Size, develop_picture, load_picture};
+use eframe::{egui, egui_wgpu};
 
 use crate::clipped::{self, SeeThrough};
 use crate::generations::Generations;
 
 /// The most memory the pictures take, though those on screen are always kept (D-107). A photo
-/// from the X100VI takes 159 MB at 100%.
+/// from the X100VI takes 159 MB at 100%, and one from a GFX100 407 MB.
 const MOST_BYTES: usize = 800 << 20;
 
-/// How many pictures load at a time. Each takes a core, and up to about 150 MB while it loads.
+/// The longest side Cerno asks the graphics card to hold in one texture. The long side of a 100 MP
+/// camera JPEG is 11,648 px.
+const MOST_TEXTURE_SIDE: u32 = 16_384;
+
+/// How many pictures load at a time. Each takes a core, and up to about 150 MB while it loads, or
+/// 750 MB for a 100 MP JPEG.
 const LOADERS: usize = 4;
 
 /// The pictures of the photos on screen and their neighbours, loaded in the background.
@@ -41,6 +46,9 @@ pub struct Picture {
     loaded: HashMap<PathBuf, Loaded>,
     /// The photos whose raw wouldn't develop, so it isn't tried again each frame.
     undevelopable: HashSet<PathBuf>,
+    /// The size at 100% of each photo seen that has more than `MOST_PIXELS`. The guess in `bytes`
+    /// would be short for one, so it would load and be dropped again and again.
+    huge: HashMap<PathBuf, (u32, u32)>,
     /// The pictures being made whose photo's file may have become readable since. One that fails is
     /// tried again.
     retry: Vec<Asked>,
@@ -80,6 +88,31 @@ impl Shown<'_> {
             Shown::Failed => format!("Can't show {name}"),
         }
     }
+}
+
+/// Has `setup` ask the graphics card for textures as big as it holds, up to `MOST_TEXTURE_SIDE`.
+/// egui asks for 8192 px a side by itself, which is less than a 100 MP JPEG at 100% (#519).
+pub fn ask_for_big_textures(setup: &mut egui_wgpu::WgpuSetup) {
+    let egui_wgpu::WgpuSetup::CreateNew(setup) = setup else {
+        return;
+    };
+    let describe = setup.device_descriptor.clone();
+    setup.device_descriptor = Arc::new(move |adapter| {
+        let mut descriptor = describe(adapter);
+        let side = &mut descriptor.required_limits.max_texture_dimension_2d;
+        *side = texture_side(*side, adapter.limits().max_texture_dimension_2d);
+        descriptor
+    });
+}
+
+/// The longest texture side to ask for, of a graphics card that holds `holds`, when egui asks for
+/// `asked` by itself.
+fn texture_side(asked: u32, holds: u32) -> u32 {
+    holds.min(MOST_TEXTURE_SIDE).max(asked)
+}
+
+fn pixel_total((width, height): (u32, u32)) -> usize {
+    (width as usize).saturating_mul(height as usize)
 }
 
 struct Shared {
@@ -258,6 +291,7 @@ impl Picture {
             on_screen: 0,
             loaded: HashMap::new(),
             undevelopable: HashSet::new(),
+            huge: HashMap::new(),
             retry: Vec::new(),
             sharpen: true,
             generations: Generations::default(),
@@ -301,6 +335,11 @@ impl Picture {
                 sharpen,
                 generation,
             } = asked;
+            if let Some(image) = &image
+                && pixel_total(image.full) > MOST_PIXELS
+            {
+                self.huge.insert(key.clone(), image.full);
+            }
             if image.is_none() && kind == Kind::Develop {
                 // The preview stays, and is all there is.
                 self.undevelopable.insert(key);
@@ -472,8 +511,17 @@ impl Picture {
     /// when the space is bigger than that.
     fn bytes(&self, key: &Path, size: Size, on_screen: bool) -> usize {
         let pixels = |[width, height]: [usize; 2]| width.saturating_mul(height);
+        // The pixels of a picture `load` px on its long side, of a photo `full` in size.
+        let at = |(width, height): (u32, u32), load: usize| {
+            let (width, height) = (width as usize, height as usize);
+            let full = width.max(height).max(1);
+            pixels([width * load / full, height * load / full])
+        };
         let pixels = match self.loaded.get(key) {
-            None => pixels(size.within.map(|side| side as usize)).min(MOST_PIXELS),
+            None => match self.huge.get(key) {
+                Some(&full) => at(full, size.long(full) as usize),
+                None => pixels(size.within.map(|side| side as usize)).min(MOST_PIXELS),
+            },
             Some(loaded) => match &loaded.texture {
                 None => 0,
                 Some(texture) => {
@@ -484,9 +532,7 @@ impl Picture {
                     if loaded.serves(long) || (!on_screen && loaded.outranks(load, long)) {
                         pixels(texture.resolution())
                     } else {
-                        let (width, height) = (loaded.full.0 as usize, loaded.full.1 as usize);
-                        let full = width.max(height).max(1);
-                        pixels([width * load / full, height * load / full])
+                        at(loaded.full, load)
                     }
                 }
             },
@@ -522,6 +568,26 @@ impl Picture {
     pub fn full(&self, key: &Path) -> Option<(u32, u32)> {
         let loaded = self.loaded.get(key)?;
         loaded.texture.is_some().then_some(loaded.full)
+    }
+
+    /// Whether the photo's picture can't show sharp at `scale` of 100%, by its key. The zoom then
+    /// wants more of the photo than the graphics card or Cerno can hold in one picture.
+    pub fn too_big(&self, key: &Path, scale: f32) -> bool {
+        let Some(loaded) = self.loaded.get(key) else {
+            return false;
+        };
+        if loaded.texture.is_none() {
+            return false;
+        }
+        let zoomed = Size {
+            within: [u32::MAX; 2],
+            scale: scale.min(1.0),
+        };
+        let needed = zoomed.long(loaded.full);
+        let most = self.ctx.input(|i| i.max_texture_side);
+        // Past what Cerno decodes, a smaller picture comes, and then no other.
+        let short = loaded.serves(needed) && loaded.got() < needed as usize;
+        needed as usize > most || (pixel_total(loaded.full) > MOST_CAMERA_PIXELS && short)
     }
 
     /// The long side of the preview in the photo's RAF, by its key, when a bigger picture comes from the raw.
@@ -590,6 +656,7 @@ impl Picture {
         self.wanted.clear();
         self.loaded.clear();
         self.undevelopable.clear();
+        self.huge.clear();
         self.generations.start_over();
         let mut slot = lock(&self.shared);
         slot.load.clear();
@@ -600,6 +667,7 @@ impl Picture {
     /// from before shows until the new one comes.
     pub fn renew(&mut self, key: &Path) {
         self.undevelopable.remove(key);
+        self.huge.remove(key);
         self.generations.change_uncached(key);
     }
 
@@ -862,6 +930,78 @@ mod tests {
         let asked = take(&picture);
         finish(&mut picture, asked, None);
         assert_eq!(picture.full(&b), None, "it failed");
+    }
+
+    #[test]
+    fn textures_are_asked_for_as_big_as_the_graphics_card_holds() {
+        assert_eq!(texture_side(8192, 32_768), 16_384);
+        assert_eq!(texture_side(8192, 16_384), 16_384);
+        assert_eq!(texture_side(8192, 11_000), 11_000);
+        // Never less than egui asks for by itself, which a card below it refuses either way.
+        assert_eq!(texture_side(8192, 4096), 8192);
+    }
+
+    #[test]
+    fn a_photo_is_too_big_when_the_zoom_wants_more_than_can_be_held() {
+        let (a, pa) = fake("a");
+        // Textures here go up to 2048 px.
+        let mut picture = idle();
+        assert!(!picture.too_big(&a, 1.0), "nothing loaded");
+        want(&mut picture, &a, &pa, 100);
+        let asked = take(&picture);
+        finish(&mut picture, asked, Some([100, 75]));
+        // 4000 × 3000 at 100%.
+        assert!(picture.too_big(&a, 1.0));
+        assert!(picture.too_big(&a, 8.0));
+        assert!(!picture.too_big(&a, 0.5));
+
+        // 30,000 px square, which is more than Cerno decodes, and a card that holds 16,384 px.
+        let mut picture = idle_with_textures(16_384);
+        want(&mut picture, &a, &pa, 100);
+        let asked = take(&picture);
+        let image = Some(Image {
+            pixels: egui::ColorImage::filled([100, 100], egui::Color32::RED),
+            full: (30_000, 30_000),
+            preview: None,
+            orientation: 1,
+            stood_in: false,
+        });
+        picture.send.send(Done { asked, image }).unwrap();
+        picture.poll();
+        assert!(picture.too_big(&a, 1.0), "past a texture");
+        assert!(
+            !picture.too_big(&a, 0.5),
+            "the sharper one is still to come"
+        );
+        // It won't load, so the small one is all there is.
+        want(&mut picture, &a, &pa, 15_000);
+        let asked = take(&picture);
+        finish(&mut picture, asked, None);
+        assert!(picture.too_big(&a, 0.5), "past decoding");
+        assert!(!picture.too_big(&a, 0.003), "sharp enough");
+    }
+
+    #[test]
+    fn a_huge_photo_seen_before_counts_by_its_own_size() {
+        let (a, pa) = fake("a");
+        let mut picture = idle_with_textures(16_384);
+        let zoomed = px(16_384);
+        assert_eq!(picture.bytes(&a, zoomed, false), MOST_PIXELS * 4, "a guess");
+        want(&mut picture, &a, &pa, 100);
+        let asked = take(&picture);
+        finish_huge(&mut picture, asked);
+        // Dropped, as past the memory limit.
+        picture.want(&[], 0);
+        assert_eq!(picture.bytes(&a, zoomed, false), 16_384 * 16_384 * 4);
+        assert_eq!(picture.bytes(&a, px(100), false), 100 * 100 * 4);
+        // The file may hold another photo now.
+        picture.renew(&a);
+        assert_eq!(picture.bytes(&a, zoomed, false), MOST_PIXELS * 4);
+        want(&mut picture, &a, &pa, 100);
+        let asked = take(&picture);
+        finish_huge(&mut picture, asked);
+        picture.clear();
+        assert_eq!(picture.bytes(&a, zoomed, false), MOST_PIXELS * 4);
     }
 
     #[test]
