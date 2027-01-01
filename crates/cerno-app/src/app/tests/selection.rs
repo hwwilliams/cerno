@@ -213,3 +213,57 @@ fn a_mark_key_clears_the_mark_all_selected_have_with_no_time_to_read() {
         assert_eq!(marks_of_two(&tmp, &app), [None, None], "{key:?}");
     }
 }
+
+#[test]
+fn a_mark_key_after_0_and_undo_clears_the_mark_the_selected_photos_have_again() {
+    for (mark, key) in marks_and_keys() {
+        let (tmp, mut app) = two_marked(&mark);
+        app.marks_read_for = waits::PATIENCE;
+        select_all(&mut app);
+        app.mark(MarkKey::Clear);
+        app.undo();
+        app.mark(key);
+        assert_eq!(marks_of_two(&tmp, &app), [None, None], "{key:?}");
+    }
+}
+
+#[test]
+fn a_mark_key_after_0_and_undo_clears_the_mark_of_the_current_photo() {
+    for (mark, key) in marks_and_keys() {
+        let (tmp, mut app) = two_marked(&mark);
+        app.marks_read_for = waits::PATIENCE;
+        app.selection.toggle(&app.rows[0].key.clone());
+        app.mark(MarkKey::Clear);
+        app.undo();
+        app.selection.clear();
+        app.current.pick(&app.rows, 0);
+        app.mark(key);
+        assert_eq!(marks_of_two(&tmp, &app), [None, Some(mark)], "{key:?}");
+    }
+}
+
+#[test]
+fn the_0_key_clears_marks_that_undo_is_still_putting_back() {
+    let (tmp, mut app) = two_marked(&Mark::Delete);
+    app.marks_read_for = Duration::ZERO;
+    select_all(&mut app);
+    app.mark(MarkKey::Clear);
+    app.undo();
+    app.mark(MarkKey::Clear);
+    assert_eq!(marks_of_two(&tmp, &app), [None, None]);
+}
+
+#[test]
+fn a_write_that_fails_while_a_mark_key_waits_is_still_reported() {
+    let (_tmp, mut app) = two_marked(&Mark::Delete);
+    app.marks_read_for = waits::PATIENCE;
+    let sidecar = app.rows[0].key.with_extension("xmp");
+    let mut permissions = fs::metadata(&sidecar).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&sidecar, permissions).unwrap();
+    select_all(&mut app);
+    app.mark(MarkKey::Clear);
+    app.undo();
+    app.mark(MarkKey::Delete);
+    assert_eq!(app.marks.poll().len(), 1);
+}

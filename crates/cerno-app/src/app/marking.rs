@@ -99,6 +99,7 @@ impl App {
         if !row.can_be_marked() && mark.is_some() {
             return self.refuse(index, "marked");
         }
+        (self.marks).wait_for_guessed([row], Instant::now() + self.marks_read_for);
         let now = self.marks.read_now(row);
         let mark = mark.filter(|mark| !list::is_mark(now.as_ref(), Some(mark)));
         if mark == now {
@@ -149,16 +150,19 @@ impl App {
             Some(now.is_ok_and(|now| list::is_mark(now, mark)))
         };
         // Mostly they've all been read by now. The ones that haven't are read here, when each of the others has
-        // the mark. When that takes too long, they all get the mark, which changes none that has it.
+        // the mark. So is what undo is still putting back on one that wasn't. When that takes too long, they all
+        // get the mark, which changes none that has it.
         let until = Instant::now() + self.marks_read_for;
         let mut all_have = |mark: &Mark| {
             let mark = Some(mark);
-            (rows.iter()).all(|row| has(&self.marks, row, mark) != Some(false))
-                && (rows.iter()).all(|row| {
+            (rows.iter()).all(|row| has(&self.marks, row, mark) != Some(false)) && {
+                self.marks.wait_for_guessed(rows.iter().copied(), until);
+                (rows.iter()).all(|row| {
                     has(&self.marks, row, mark) == Some(true)
                         || Instant::now() < until
                             && list::is_mark(self.marks.read_now(row).as_ref(), mark)
                 })
+            }
         };
         let mark = mark.filter(|mark| !all_have(mark));
         // One that hasn't been read is written too, and the worker finds out what it had.
