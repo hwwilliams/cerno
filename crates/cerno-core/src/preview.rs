@@ -4,12 +4,14 @@
 //! A Fujifilm JPEG keeps a 640 × 480 preview in FlashPix blocks near its start, in a stream
 //! named `/FUJIFILM/Preview`. A RAF keeps a full-size JPEG preview, which the header points at.
 
+use std::cmp::Ordering;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use exif::{Exif, In, Reader, Tag};
 
+use crate::capture::text;
 use crate::pairing::Photo;
 use crate::thumb::rest_of_turn;
 
@@ -67,11 +69,10 @@ impl Preview {
     }
 }
 
-/// The EXIF orientation that the pixels of a pair's JPEG have been turned by since the camera stored
-/// them: the RAF's, from 5 to 8, or else 1. An editor may turn a JPEG upright and then leave its
-/// orientation out or write 1. It's then stored the other way round from the RAF's preview, which
-/// keeps the camera's layout. A half turn leaves the shape as it was, so it can't be told apart.
-/// `jpeg` is what the JPEG's header says.
+/// The EXIF orientation that the pixels of the photo's JPEG have been turned by since the camera
+/// stored them, or else 1. An editor may turn a JPEG upright and then leave its orientation out or
+/// write 1. The camera's turn and layout are still in the pair's RAF, or partly in the JPEG's own
+/// thumbnail. `jpeg` is what the JPEG's header says.
 pub(crate) fn turned_already(photo: &Photo, jpeg: &JpegHeader) -> u16 {
     camera_and_already(photo, jpeg).1
 }
@@ -80,23 +81,41 @@ pub(crate) fn turned_already(photo: &Photo, jpeg: &JpegHeader) -> u16 {
 /// one read of the RAF. Read apart, another app that takes the RAF away between the two would leave
 /// them at odds, and an export would turn the JPEG twice. `jpeg` is what the JPEG's header says.
 pub(crate) fn camera_and_already(photo: &Photo, jpeg: &JpegHeader) -> (u16, u16) {
-    let raf =
-        (photo.raf().filter(|_| may_be_turned(jpeg))).and_then(|raf| raf_preview_header(raf).ok());
-    let already = raf.and_then(|raf| {
-        let turn = raf.orientation.filter(|o| (5..=8).contains(o))?;
-        // Whether it's wider than tall. A square one is neither.
-        let wide = |(width, height): (u32, u32)| (width != height).then_some(width > height);
-        (wide(jpeg.size?)? != wide(raf.size?)?).then_some(turn)
-    });
-    // A turned JPEG's own 1 counts on its turned pixels, so the camera's is the turn it was given.
-    let camera = already
-        .or(jpeg.orientation)
-        .or_else(|| raf?.orientation)
-        .unwrap_or(1);
-    (camera, already.unwrap_or(1))
+    if !may_be_turned(jpeg) {
+        return (jpeg.orientation.unwrap_or(1), 1);
+    }
+    let raf = photo.raf().and_then(|raf| raf_preview_header(raf).ok());
+    let raf_turn = raf.and_then(|raf| raf.orientation);
+    // Without a RAF to say how the camera turned the photo, its JPEG's thumbnail may. Only a
+    // Fujifilm JPEG can have had a RAF, whose turn and crop in the sidecar count on the camera's.
+    let turn = raf_turn.or(jpeg.thumbnail_orientation.filter(|_| jpeg.fujifilm));
+    match turn.filter(|&turn| turn != 1 && was_turned(jpeg, raf.and_then(|raf| raf.size), turn)) {
+        Some(turn) => (turn, turn),
+        None => (jpeg.orientation.or(raf_turn).unwrap_or(1), 1),
+    }
 }
 
-/// Whether an editor may have turned the pixels of a pair's JPEG, so that the RAF's preview has a say:
+/// Whether the pixels of a JPEG that asks for no turn have been turned by `turn`, the camera's.
+/// `camera` is the size of the picture the camera stored, when the RAF gives it.
+fn was_turned(jpeg: &JpegHeader, camera: Option<(u32, u32)>, turn: u16) -> bool {
+    // Wider than tall, square or taller than wide.
+    let shape = |(width, height): (u32, u32)| width.cmp(&height);
+    // Without the RAF, the camera is taken to have stored its JPEG wider than tall.
+    let camera = camera.map_or(Ordering::Greater, shape);
+    // A quarter turn changes the shape, and a crop to a square doesn't hide that. A square picture
+    // from the camera shows no turn this way.
+    let other_shape = (5..=8).contains(&turn)
+        && camera != Ordering::Equal
+        && jpeg.size.is_some_and(|size| shape(size) != camera);
+    // A half turn keeps the shape, and so may a crop. An editor that saves the JPEG again drops the
+    // camera's small preview. It then leaves the orientation out, or writes 1 and may keep the
+    // thumbnail's.
+    let saved = jpeg.saved_again
+        && (jpeg.orientation.is_none() || jpeg.thumbnail_orientation == Some(turn));
+    other_shape || saved
+}
+
+/// Whether an editor may have turned the pixels of a JPEG, so that the camera's turn has a say:
 /// it has no orientation, or it says 1. A camera JPEG says 1 too. One that's wider than tall, with a
 /// thumbnail that asks for no turn either, is as the camera stored it, so the RAF isn't read for it.
 pub(crate) fn may_be_turned(jpeg: &JpegHeader) -> bool {
@@ -153,12 +172,10 @@ fn orientation_in(exif: &Exif, directory: In) -> Option<u16> {
 /// picture as the camera stored it, and so do the turn and the crop in the sidecar. The pixels of a
 /// JPEG may already be turned (`turned_already`), and then it's the RAF's.
 pub(crate) fn camera_orientation(photo: &Photo) -> io::Result<u16> {
-    let jpg = photo.jpg().map(jpeg_header);
-    if let Some(Ok(header)) = &jpg
-        && header.orientation.is_some()
-    {
-        return Ok(camera_and_already(photo, header).0);
-    }
+    let jpg = match photo.jpg().map(jpeg_header) {
+        Some(Ok(header)) => return Ok(camera_and_already(photo, &header).0),
+        jpg => jpg.and_then(Result::err),
+    };
     let raf = photo.raf().map(|raf| {
         // Only the preview's header is read.
         let headers = Headers::read(&mut BufReader::new(open_raf_preview(raf)?), false)?;
@@ -166,8 +183,7 @@ pub(crate) fn camera_orientation(photo: &Photo) -> io::Result<u16> {
     });
     match (raf, jpg) {
         (Some(Ok(orientation)), _) => Ok(orientation),
-        (_, Some(Ok(_))) => Ok(1),
-        (Some(Err(e)), _) | (None, Some(Err(e))) => Err(e),
+        (Some(Err(e)), _) | (None, Some(e)) => Err(e),
         // A view-only file, which its own reader turns upright.
         (None, None) => Ok(1),
     }
@@ -193,6 +209,11 @@ pub(crate) struct JpegHeader {
     /// The orientation of the small thumbnail inside its EXIF. A camera writes the same as the
     /// picture's, and an editor that changes the picture's may keep it.
     pub thumbnail_orientation: Option<u16>,
+    /// It has an EXIF block and none of the FlashPix blocks that a camera writes, so another app has
+    /// saved it again, or a camera that writes none took it.
+    pub saved_again: bool,
+    /// Its EXIF names Fujifilm as the maker.
+    pub fujifilm: bool,
 }
 
 /// What the header of the JPEG at `path` says of its picture. Only the header is read.
@@ -351,6 +372,8 @@ struct Headers {
     exif: Option<Vec<u8>>,
     /// Each FlashPix block, after its `FPXR\0` name.
     flashpix: Vec<Vec<u8>>,
+    /// Whether there is any FlashPix block, kept or not.
+    has_flashpix: bool,
     /// The image's width and height, from its frame header.
     size: Option<(u32, u32)>,
     /// Each part of the colour profile, after its `ICC_PROFILE\0` name.
@@ -414,6 +437,7 @@ impl Headers {
                         continue;
                     }
                     flashpix_bytes += rest;
+                    headers.has_flashpix |= name == b"FPXR\0";
                     // Past the most a preview may hold, the blocks are a damaged file's.
                     if flashpix
                         && name == b"FPXR\0"
@@ -440,10 +464,13 @@ impl Headers {
     fn header(&self) -> JpegHeader {
         let exif = (self.exif.clone()).and_then(|tiff| Reader::new().read_raw(tiff).ok());
         let orientation = |directory| orientation_in(exif.as_ref()?, directory);
+        let maker = exif.as_ref().and_then(|exif| text(exif, Tag::Make));
         JpegHeader {
             orientation: orientation(In::PRIMARY),
             size: self.size.filter(|&(w, h)| w > 0 && h > 0),
             thumbnail_orientation: orientation(In::THUMBNAIL),
+            saved_again: self.exif.is_some() && !self.has_flashpix,
+            fujifilm: maker.is_some_and(|maker| maker.starts_with("FUJIFILM")),
         }
     }
 
