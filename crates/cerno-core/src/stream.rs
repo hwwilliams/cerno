@@ -34,8 +34,9 @@ pub(crate) enum Update {
     /// Sort times (D-32, D-76) for photos already sent, by the path of the photo's JPEG, or its
     /// RAF when it has no JPEG.
     Times(Vec<(PathBuf, Timestamp)>),
-    /// Sort times that a drive gave late, after their photos were sent.
-    LateTimes(Vec<(PathBuf, Timestamp)>),
+    /// The sort times of linked photos, which their drives read. One can come after the scan is
+    /// done, and then the photos sort again.
+    LinkedTimes(Vec<(PathBuf, Timestamp)>),
     /// The top folder couldn't be read. Nothing follows.
     Failed(io::Error),
     /// Everything has been sent.
@@ -343,7 +344,7 @@ impl Scanned {
                 }
                 return !self.done || moved;
             }
-            Update::LateTimes(times) => self.times.extend(times),
+            Update::LinkedTimes(times) => self.times.extend(times),
             Update::Failed(e) => {
                 self.error = Some(e);
                 self.done = true;
@@ -504,7 +505,7 @@ mod tests {
         let mut scanned = Scanned::default();
         assert!(scanned.apply(Update::Done));
         let photo = PathBuf::from("a.jpg");
-        assert!(scanned.apply(Update::LateTimes(vec![(photo.clone(), at(1))])));
+        assert!(scanned.apply(Update::LinkedTimes(vec![(photo.clone(), at(1))])));
         assert_eq!(scanned.times.get(&photo), Some(&at(1)));
     }
 

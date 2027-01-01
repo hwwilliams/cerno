@@ -1,6 +1,6 @@
 //! Reads folders and pairs their files into photos, one folder at a time or a whole tree.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::io;
@@ -8,8 +8,8 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use crate::file::{Stamp, is_temp_name};
-use crate::links::linked_file;
-use crate::pairing::{Photo, file_type, pair};
+use crate::links::{Followed, linked_file};
+use crate::pairing::{FileType, Photo, file_type, pair};
 
 /// A folder in the tree, with its own photos and its subfolders.
 #[derive(Debug)]
@@ -136,7 +136,7 @@ pub(crate) fn is_hidden(name: &OsStr) -> bool {
 /// listing or a link to nothing, is skipped. An error on the folder itself is returned.
 pub(crate) fn list(dir: &Path) -> io::Result<Listing> {
     list_with(dir, |links| {
-        let file = |link: &PathBuf| linked_file(link).ok().flatten();
+        let file = |link: &PathBuf| Some(linked_file(link).ok().flatten());
         links.iter().map(file).collect()
     })
 }
@@ -147,10 +147,11 @@ pub(crate) fn readable(dir: &Path) -> io::Result<()> {
 }
 
 /// Lists a folder as `list` does, and has `follow` give the file that each link leads to, in the
-/// same order.
+/// same order. A photo has all its files or none. So a link that isn't known yet counts as a file
+/// when the folder holds another file of its photo, and is left out otherwise.
 pub(crate) fn list_with(
     dir: &Path,
-    follow: impl FnOnce(&[PathBuf]) -> Vec<Option<Metadata>>,
+    follow: impl FnOnce(&[PathBuf]) -> Vec<Followed>,
 ) -> io::Result<Listing> {
     let entries = std::fs::read_dir(dir)?;
     // Listing a folder needs read permission, but opening anything in it needs search
@@ -184,11 +185,24 @@ pub(crate) fn list_with(
         }
     }
     let files = follow(&links);
+    // The base names of the photos with a file that's known to be there.
+    let mut here = HashSet::new();
+    if files.iter().any(Option::is_none) {
+        let found =
+            std::iter::zip(&links, &files).filter(|(_, file)| matches!(file, Some(Some(_))));
+        let images = listing.files.iter().chain(found.map(|(link, _)| link));
+        let images = images.filter(|path| !matches!(file_type(path), None | Some(FileType::Xmp)));
+        here.extend(images.filter_map(|path| path.file_stem().map(OsStr::to_owned)));
+    }
     for (link, file) in links.into_iter().zip(files) {
-        if file.is_some() {
+        let counts = match &file {
+            Some(file) => file.is_some(),
+            None => link.file_stem().is_some_and(|stem| here.contains(stem)),
+        };
+        if counts {
             listing.files.push(link.clone());
         }
-        listing.links.insert(link, file);
+        listing.links.insert(link, file.flatten());
     }
     listing.dirs.sort();
     Ok(listing)
