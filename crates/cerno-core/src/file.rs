@@ -16,6 +16,11 @@ use rustix::io::Errno;
 
 use crate::lock::Locked;
 
+/// Whether a file couldn't be read or written for lack of permission, which the user can put right.
+pub(crate) fn refused(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::PermissionDenied
+}
+
 /// The folder that holds `path`. A bare file name is in the current folder.
 pub(crate) fn folder_of(path: &Path) -> &Path {
     match path.parent() {

@@ -340,9 +340,10 @@ impl Scanned {
             Update::Times(times) => {
                 // Once the scan is done, the photos they belong to come after them. Only a time read
                 // again moves a photo that's there already.
-                let moved = (times.iter())
-                    .any(|(key, time)| self.times.get(key).is_some_and(|was| was != time));
-                self.times.extend(times);
+                let mut moved = false;
+                for (key, time) in times {
+                    moved |= self.times.insert(key, time).is_some_and(|was| was != time);
+                }
                 return !self.done || moved;
             }
             Update::Failed(e) => {

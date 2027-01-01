@@ -10,7 +10,7 @@ use jiff::tz::{Offset, TimeZone};
 use jiff::{SignedDuration, Timestamp};
 
 use crate::pairing::Photo;
-use crate::zone;
+use crate::{file, zone};
 
 /// The capture time from the photo's EXIF, as an instant. The JPEG is read first. A photo with
 /// only a RAF, or whose JPEG has no EXIF, uses the EXIF in the RAF's built-in preview.
@@ -29,7 +29,7 @@ fn read_capture_time(photo: &Photo) -> (Option<Timestamp>, bool) {
     let mut time = |file: Option<&Path>, read_exif: ReadExif| match read_exif(file?) {
         Ok(exif) => exif_time(&exif?),
         Err(e) => {
-            refused |= e.kind() == io::ErrorKind::PermissionDenied;
+            refused |= file::refused(&e);
             None
         }
     };
