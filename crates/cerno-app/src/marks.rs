@@ -2282,6 +2282,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_selected_photo_left_out_before_its_sidecar_is_read_shows_no_border() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        std::fs::write(rows[1].photo.jpg().unwrap(), b"not a picture").unwrap();
+        let mut marks = Marks::new(&egui::Context::default());
+        let border = black_border().unwrap();
+        marks.set_selected_borders(&rows, border, 0, &rows[0].key);
+        written(&mut marks);
+        assert_eq!(marks.border(&rows[0].key), Some(border));
+        assert_eq!(marks.border(&rows[1].key), None);
+    }
+
+    #[test]
     fn a_sidecar_that_can_be_read_again_is_taken_in() {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a"]);
