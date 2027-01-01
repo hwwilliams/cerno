@@ -79,7 +79,7 @@ pub use sidecar::{
     write_border, write_crop, write_mark, write_mark_keeping, write_mark_keeping_unless,
 };
 pub use stream::{Scan, Scanned};
-pub use thumb::{Rgb, THUMBNAIL_SIZE, Thumbnail, Turn, make_thumbnail, orient_point};
+pub use thumb::{Rgb, THUMBNAIL_SIZE, Thumbnail, Turn, make_thumbnail, orient_point, raf_refused};
 pub use trash::Trash;
 pub use view::{Entry, ExportFolder, View};
 pub use view_only::Format;

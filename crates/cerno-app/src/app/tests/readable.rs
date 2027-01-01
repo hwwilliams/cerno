@@ -141,3 +141,28 @@ fn a_photo_goes_to_the_place_of_its_own_time_once_its_file_can_be_read() {
     });
     assert_eq!(order(&mut harness), "a b");
 }
+
+#[test]
+fn a_pairs_thumbnail_turns_upright_once_its_raf_can_be_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let [jpg, raw] = ["a.jpg", "a.raf"].map(|name| tmp.path().join(name));
+    // The JPEG has no orientation, so the camera's turn is the RAF's.
+    put(&jpg, &solid_jpeg(600, 400, [200, 0, 0]), Duration::ZERO);
+    put(&raw, &raf(&camera_jpeg(), None), Duration::ZERO);
+    if !lock(&raw) {
+        return;
+    }
+    let mut harness = window(tmp.path());
+    let size = |h: &mut Harness<'static, App>| match h.state_mut().thumbs.get(&jpg) {
+        Thumb::Ready(texture) => Some(texture.resolution()),
+        _ => None,
+    };
+    waits::until(&mut harness, "the thumbnail on its side", |h| {
+        size(h).is_some_and(|[width, height]| width > height)
+    });
+
+    allow(&raw, 0o600);
+    waits::until(&mut harness, "the thumbnail turned upright", |h| {
+        size(h).is_some_and(|[width, height]| height > width)
+    });
+}
