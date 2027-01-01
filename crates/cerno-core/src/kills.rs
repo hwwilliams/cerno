@@ -8,6 +8,7 @@
 mod apply;
 mod clear;
 mod export;
+mod moves;
 mod settings;
 mod sidecars;
 
