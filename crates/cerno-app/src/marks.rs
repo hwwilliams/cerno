@@ -6,6 +6,9 @@
 //! changed is read again (D-103). One worker reads them in order and sends them back in batches. It
 //! also writes, in the order the keys were pressed, and a write goes before the reads still waiting.
 //! What it has done comes back in the order it did it.
+//!
+//! A photo with a link to another drive is read and written by a worker of that drive instead, since
+//! the drive can stop answering (#587). The first worker hands it over, and order holds for each photo.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
@@ -13,17 +16,19 @@ use std::fmt;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use cerno_core::settings::TARGETS;
 use cerno_core::{
-    Before, Border, Crop, Fields, Mark, Photo, SavedCrop, Size, Turn, load_picture, put_back,
-    read_sidecar, turn_photo, write_border, write_crop, write_mark_keeping_unless,
+    Before, Border, Crop, Fields, Mark, Photo, SavedCrop, Size, Turn, linked_drives, load_picture,
+    put_back, read_sidecar, turn_photo, write_border, write_crop, write_mark_keeping_unless,
 };
 use eframe::egui;
 
+use crate::away::Away;
 use crate::list::{self, Row};
 use crate::run::cant;
 
@@ -123,6 +128,12 @@ impl HeldKeys {
 /// a few times a second rather than once for each photo.
 const BATCH: Duration = Duration::from_millis(50);
 
+/// How long a linked drive may take over one write before Cerno no longer waits for it.
+const SILENT: Duration = Duration::from_secs(5);
+
+/// How long the window's thread waits for a sidecar on a linked drive.
+const READ_FOR: Duration = Duration::from_millis(100);
+
 /// How far the clock of a file system may be behind.
 const CLOCK_SLACK: Duration = Duration::from_secs(2);
 
@@ -171,6 +182,10 @@ pub struct Marks {
     began: SystemTime,
     /// Goes up when what `known` gives may have changed.
     version: u64,
+    /// Reads the sidecars that the window's thread needs from linked drives.
+    away: Away,
+    /// How long a linked drive may take over a write, `SILENT` but in tests.
+    patience: Duration,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -198,6 +213,8 @@ struct Held {
     /// When the sidecar was last written or put there (`touched`). The time it was read when it came or
     /// went after the scan. None when there never was one.
     written: Option<SystemTime>,
+    /// Whether the sidecar has been read. Until then only what has been written is known.
+    read: bool,
 }
 
 impl Held {
@@ -212,6 +229,7 @@ impl Held {
             cropping: None,
             border: None,
             written: None,
+            read: false,
         }
     }
 }
@@ -255,10 +273,18 @@ enum Step {
     Clearing(u64),
 }
 
+/// What a worker is given to do, and for the first worker, the workers of linked drives.
 #[derive(Default)]
 struct Shared {
     queue: Mutex<Queue>,
     wake: Condvar,
+    lanes: Mutex<Vec<Lane>>,
+}
+
+/// The worker of one set of linked drives.
+struct Lane {
+    shared: Arc<Shared>,
+    worker: JoinHandle<()>,
 }
 
 #[derive(Default)]
@@ -273,6 +299,17 @@ struct Queue {
     generation: u64,
     /// Set when the window closes. The writes are still finished then.
     stop: bool,
+    /// The job in hand.
+    at: Option<Busy>,
+}
+
+/// A job that a worker is on.
+struct Busy {
+    since: Instant,
+    /// For an edit, the photo's name.
+    edit: Option<OsString>,
+    /// Whether `take_stalled` has given it.
+    told: bool,
 }
 
 /// A change to a photo's sidecar.
@@ -300,6 +337,8 @@ enum Edit {
     },
     /// Says when every edit queued before it is done.
     Tell(mpsc::Sender<()>),
+    /// What the sidecar of a photo held before the writes that another worker made.
+    Before(Vec<(u64, (PathBuf, Before))>),
 }
 
 /// A mark to write to a photo's sidecar.
@@ -478,12 +517,23 @@ struct Batch {
 
 impl Marks {
     pub fn new(ctx: &egui::Context) -> Marks {
+        Marks::with_patience(ctx, SILENT)
+    }
+
+    /// `new`, with another time than `SILENT` for a linked drive to answer.
+    pub(crate) fn with_patience(ctx: &egui::Context, patience: Duration) -> Marks {
         let (mut marks, send) = Marks::without_worker();
         let (shared, ctx) = (marks.shared.clone(), ctx.clone());
+        let router = Router {
+            of: HashMap::new(),
+            drives: HashMap::new(),
+            patience,
+        };
         let worker = thread::Builder::new()
             .name("marks".into())
-            .spawn(move || work(&shared, &send, &ctx))
+            .spawn(move || work(&shared, &send, &ctx, Some(router), patience))
             .expect("a thread for marks");
+        marks.patience = patience;
         marks.worker = Some(worker);
         marks
     }
@@ -514,6 +564,8 @@ impl Marks {
             generation: 0,
             began: SystemTime::now(),
             version: 0,
+            away: Away::default(),
+            patience: SILENT,
             worker: None,
         };
         (marks, send)
@@ -723,6 +775,7 @@ impl Marks {
             self.version += 1;
             return;
         };
+        held.read = true;
         if held.writing.is_none() && held.mark != read.mark {
             held.mark = read.mark;
             self.version += 1;
@@ -1113,27 +1166,60 @@ impl Marks {
 
     /// The mark of `row`'s photo, read now if it hasn't been yet, or not since the window last started
     /// over. One still on its way to the sidecar counts as it is. For a key that acts on the mark the
-    /// photo has.
+    /// photo has. None too when the photo's linked drive doesn't answer, and `is_read` says so then.
     pub fn read_now(&mut self, row: &Row) -> Option<Mark> {
-        let held = self.held(&row.key, &row.photo);
-        held.mark.clone().ok().flatten()
+        self.read_unknown(&row.key, &row.photo);
+        self.get(&row.key).cloned()
     }
 
-    /// What's known of the photo, by its row's key, read now if it hasn't been yet.
+    /// What's known of the photo, by its row's key, read now if it hasn't been yet. When its drive
+    /// doesn't answer, nothing is known of it until a write or a read says.
     fn held(&mut self, key: &Path, photo: &Photo) -> &mut Held {
-        if !self.marks.contains_key(key.as_os_str()) {
-            self.take_in_now(key, read(photo));
+        self.read_unknown(key, photo);
+        self.marks.entry(key.into()).or_insert_with(Held::unread)
+    }
+
+    /// Reads the photo's sidecar now, when nothing is known of the photo, unless its drive doesn't
+    /// answer.
+    fn read_unknown(&mut self, key: &Path, photo: &Photo) {
+        if !self.marks.contains_key(key.as_os_str())
+            && let Some((read, _)) = self.read_here(photo)
+        {
+            self.take_in_now(key, read);
         }
-        self.marks
-            .get_mut(key.as_os_str())
-            .expect("it was just taken in")
+    }
+
+    /// Whether the sidecar of the photo has been read, by its row's key, even one that can't be.
+    pub fn is_read(&self, key: &Path) -> bool {
+        (self.marks.get(key.as_os_str())).is_some_and(|held| held.read)
+    }
+
+    /// Reads the photo's sidecar for the window's thread, and gives why when it can't be read. None when
+    /// the photo's linked drive doesn't answer in time.
+    fn read_here(&mut self, photo: &Photo) -> Option<(Held, Option<io::Error>)> {
+        let drives = linked_drives(photo);
+        if drives.is_empty() {
+            return Some(read_with_why(photo));
+        }
+        let photo = photo.clone();
+        let job = move || read_with_why(&photo);
+        self.away.ask(drives, READ_FOR, job)
+    }
+
+    /// Whether the sidecar of `row`'s photo can be read now, and why not.
+    pub fn check(&mut self, row: &Row) -> io::Result<()> {
+        let (_, why) = self.read_here(&row.photo).ok_or_else(no_answer)?;
+        why.map_or(Ok(()), Err)
     }
 
     /// Reads the sidecar of `row`'s photo once more, for one that couldn't be read. Gives why it still can't
     /// be, or takes in what it holds.
     pub fn read_again(&mut self, row: &Row) -> io::Result<()> {
-        let fields = try_read(&row.photo)?;
-        self.take_in_now(&row.key, held(&row.photo, Ok(fields)));
+        let (read, why) = self.read_here(&row.photo).ok_or_else(no_answer)?;
+        if let Some(why) = why {
+            return Err(why);
+        }
+        self.take_in_now(&row.key, read);
         Ok(())
     }
 
@@ -1206,12 +1292,31 @@ impl Marks {
     }
 
     /// Gives what to wait on, off the window's thread, until every mark, turn, crop and border made so
-    /// far has been written or has failed. `recv` gives an error when the window has closed, and
-    /// they're done then too.
+    /// far has been written or has failed. One whose linked drive doesn't answer isn't waited for. `recv`
+    /// gives an error when the window has closed, and they're done then too.
     pub fn when_written(&self) -> mpsc::Receiver<()> {
         let (tell, written) = mpsc::channel();
         self.queue([Edit::Tell(tell)]);
         written
+    }
+
+    /// The name of a photo whose write has waited too long for its linked drive, once each time the
+    /// drive keeps one waiting.
+    pub fn take_stalled(&mut self) -> Option<OsString> {
+        let lanes = self.shared.lanes.lock();
+        let lanes = lanes.unwrap_or_else(PoisonError::into_inner);
+        lanes.iter().find_map(|lane| {
+            let queue = &mut *lock(&lane.shared);
+            let busy = queue.at.as_mut().filter(|busy| !busy.told)?;
+            if busy.since.elapsed() < self.patience {
+                return None;
+            }
+            // A read in hand keeps the writes behind it waiting.
+            let next = || queue.edits.iter().find_map(Edit::name);
+            let name = busy.edit.clone().or_else(next)?;
+            busy.told = true;
+            Some(name)
+        })
     }
 
     /// Forgets the photos with these rows' keys, which Cerno has moved or put in the trash. Undo skips
@@ -1300,10 +1405,11 @@ impl Drop for Marks {
             queue.photos.clear();
         }
         self.shared.wake.notify_one();
-        // The worker finishes its writes first.
+        // The worker finishes its writes first. None of them waits for a linked drive.
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+        self.end_lanes();
         // The window is gone, so only the log can say so.
         for failed in self.poll() {
             log::warn!("{failed}");
@@ -1311,7 +1417,72 @@ impl Drop for Marks {
     }
 }
 
+impl Marks {
+    /// Lets the workers of linked drives finish their writes. One whose drive doesn't answer is left,
+    /// so the window closes, and the log says what it didn't write.
+    fn end_lanes(&mut self) {
+        let mut lanes = self
+            .shared
+            .lanes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let lanes: Vec<Lane> = std::mem::take(&mut lanes);
+        for lane in &lanes {
+            let mut queue = lock(&lane.shared);
+            queue.stop = true;
+            queue.reads.clear();
+            queue.photos.clear();
+            lane.shared.wake.notify_one();
+        }
+        for lane in lanes {
+            while !lane.worker.is_finished() {
+                let queue = lock(&lane.shared);
+                // A read alone has nothing to lose.
+                let reads = queue.edits.is_empty()
+                    && queue.at.as_ref().is_some_and(|busy| busy.edit.is_none());
+                if reads || queue.is_silent(self.patience) {
+                    let held = queue.at.as_ref().and_then(|busy| busy.edit.clone());
+                    let waiting = queue.edits.iter().filter_map(|edit| edit.name());
+                    for name in held.into_iter().chain(waiting) {
+                        let name = name.to_string_lossy();
+                        log::warn!(
+                            "Not written, since its drive doesn't answer: a change to {name}"
+                        );
+                    }
+                    break;
+                }
+                drop(queue);
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
+impl Edit {
+    /// The photo's key and the photo, when it's a change to one.
+    fn photo(&self) -> Option<(&Path, &Photo)> {
+        match self {
+            Edit::Mark(Write { key, photo, .. })
+            | Edit::Turn { key, photo, .. }
+            | Edit::Crop { key, photo, .. }
+            | Edit::Border { key, photo, .. } => Some((key, photo)),
+            Edit::Tell(_) | Edit::Before(_) => None,
+        }
+    }
+
+    fn name(&self) -> Option<OsString> {
+        self.photo().map(|(_, photo)| photo.base().to_owned())
+    }
+}
+
 impl Queue {
+    /// Whether the worker has been on one job for longer than `patience`.
+    fn is_silent(&self, patience: Duration) -> bool {
+        self.at
+            .as_ref()
+            .is_some_and(|busy| busy.since.elapsed() >= patience)
+    }
+
     /// Takes the next job. A write goes before every read.
     fn next(&mut self) -> Option<Job> {
         if let Some(edit) = self.edits.pop_front() {
@@ -1331,8 +1502,152 @@ impl Queue {
     }
 }
 
-/// The worker reads sidecars and writes edits until the window stops.
-fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
+/// Hands what's for a photo with a link to another drive to a worker of that drive.
+struct Router {
+    /// The worker that each such photo goes to, by its base path. The photo stays with it, so its edits
+    /// are made in order, and undo finds what its sidecar held.
+    of: HashMap<PathBuf, Arc<Shared>>,
+    drives: HashMap<Vec<PathBuf>, Arc<Shared>>,
+    patience: Duration,
+}
+
+impl Router {
+    /// Gives `job` back when the first worker is to do it.
+    fn hand_over(
+        &mut self,
+        first: &Shared,
+        job: Job,
+        writer: &mut Writer,
+        send: &mpsc::Sender<Done>,
+        ctx: &egui::Context,
+    ) -> Option<Job> {
+        let (key, photo) = match &job {
+            Job::Edit(Edit::Tell(_)) => return self.tell(job),
+            Job::Edit(edit) => edit.photo()?,
+            Job::Read { key, photo, .. } => (key.as_path(), photo),
+        };
+        let Some(lane) = self.lane(first, key, photo, writer, send, ctx) else {
+            return Some(job);
+        };
+        let mut queue = lock(&lane);
+        match job {
+            Job::Edit(edit) => {
+                // The window says so when the drive takes too long over it.
+                ctx.request_repaint_after(self.patience);
+                queue.edits.push_back(edit);
+            }
+            Job::Read {
+                key,
+                ask,
+                photo,
+                generation,
+            } => {
+                if queue.generation != generation {
+                    queue.reads.clear();
+                    queue.photos.clear();
+                    queue.generation = generation;
+                }
+                queue.reads.push_back(key.clone());
+                queue.photos.insert(key.into(), (ask, photo));
+            }
+        }
+        lane.wake.notify_one();
+        None
+    }
+
+    /// The worker for the photo, if it has one of its own.
+    fn lane(
+        &mut self,
+        first: &Shared,
+        key: &Path,
+        photo: &Photo,
+        writer: &mut Writer,
+        send: &mpsc::Sender<Done>,
+        ctx: &egui::Context,
+    ) -> Option<Arc<Shared>> {
+        let base = base(key);
+        if let Some(lane) = self.of.get(&base) {
+            return Some(lane.clone());
+        }
+        let drives = linked_drives(photo);
+        if drives.is_empty() {
+            return None;
+        }
+        let lane = match self.drives.get(&drives) {
+            Some(lane) => lane.clone(),
+            None => {
+                let shared = Arc::new(Shared::default());
+                let (own, send, ctx) = (shared.clone(), send.clone(), ctx.clone());
+                let patience = self.patience;
+                let worker = thread::Builder::new()
+                    .name("marks-linked".into())
+                    .spawn(move || work(&own, &send, &ctx, None, patience));
+                let worker = worker
+                    .inspect_err(|error| log::warn!("No thread for a linked drive: {error}"))
+                    .ok()?;
+                let lanes = first.lanes.lock();
+                lanes.unwrap_or_else(PoisonError::into_inner).push(Lane {
+                    shared: shared.clone(),
+                    worker,
+                });
+                self.drives.insert(drives, shared.clone());
+                shared
+            }
+        };
+        // What the sidecar held before the photo got its link.
+        let before = writer.take(&base);
+        if !before.is_empty() {
+            lock(&lane).edits.push_back(Edit::Before(before));
+        }
+        self.of.insert(base, lane.clone());
+        Some(lane)
+    }
+
+    /// Hands a `Tell` on to every worker with edits to make. A thread of its own says when they're all
+    /// done, or don't answer. Gives it back when there are none.
+    fn tell(&mut self, job: Job) -> Option<Job> {
+        let pending = |lane: &&Arc<Shared>| {
+            let queue = lock(lane);
+            !queue.edits.is_empty() || queue.at.as_ref().is_some_and(|busy| busy.edit.is_some())
+        };
+        let lanes: Vec<_> = self.drives.values().filter(pending).collect();
+        if lanes.is_empty() {
+            return Some(job);
+        }
+        let Job::Edit(Edit::Tell(tell)) = job else {
+            return Some(job);
+        };
+        let waits: Vec<_> = lanes
+            .into_iter()
+            .map(|lane| {
+                let (done, waits) = mpsc::channel();
+                lock(lane).edits.push_back(Edit::Tell(done));
+                lane.wake.notify_one();
+                (lane.clone(), waits)
+            })
+            .collect();
+        let patience = self.patience;
+        thread::spawn(move || {
+            for (lane, done) in waits {
+                let step = patience / 20;
+                while done.recv_timeout(step) == Err(RecvTimeoutError::Timeout)
+                    && !lock(&lane).is_silent(patience)
+                {}
+            }
+            let _ = tell.send(());
+        });
+        None
+    }
+}
+
+/// A worker reads sidecars and writes edits until the window stops. The first one has a `router`.
+fn work(
+    shared: &Shared,
+    send: &mpsc::Sender<Done>,
+    ctx: &egui::Context,
+    mut router: Option<Router>,
+    patience: Duration,
+) {
     // The marks read and not sent yet, the generation they were read for, and since when.
     let (mut marks, mut read_for, mut since) = (Vec::new(), 0, Instant::now());
     let send_marks = |marks: &mut Vec<_>, generation| {
@@ -1344,6 +1659,7 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
     let mut writer = Writer::default();
     loop {
         let mut queue = lock(shared);
+        queue.at = None;
         let Some(job) = queue.next() else {
             if !marks.is_empty() {
                 // Nothing else may come for a long time.
@@ -1356,7 +1672,26 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
             }
             continue;
         };
+        let edit = match &job {
+            Job::Edit(edit) => edit.name(),
+            Job::Read { .. } => None,
+        };
+        if router.is_none() && edit.is_some() {
+            ctx.request_repaint_after(patience);
+        }
+        queue.at = Some(Busy {
+            since: Instant::now(),
+            edit,
+            told: false,
+        });
         drop(queue);
+        let job = match &mut router {
+            Some(router) => router.hand_over(shared, job, &mut writer, send, ctx),
+            None => Some(job),
+        };
+        let Some(job) = job else {
+            continue;
+        };
         match job {
             Job::Edit(edit) => {
                 // First, so nothing read before the edit is taken for newer than it.
@@ -1364,6 +1699,10 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
                     send_marks(&mut marks, read_for);
                 }
                 let _ = send.send(match edit {
+                    Edit::Before(before) => {
+                        writer.before.extend(before);
+                        continue;
+                    }
                     Edit::Tell(tell) => {
                         let _ = tell.send(());
                         continue;
@@ -1492,6 +1831,13 @@ struct Writer {
 }
 
 impl Writer {
+    /// Takes out what the photo with this base path held before.
+    fn take(&mut self, base: &Path) -> Vec<(u64, (PathBuf, Before))> {
+        let of_photo =
+            |_: &u64, (of, _): &mut (PathBuf, Before)| of.as_os_str() == base.as_os_str();
+        self.before.extract_if(.., of_photo).collect()
+    }
+
     fn write(&mut self, write: Write) -> Done {
         while let Some(oldest) = self.before.first_entry()
             && *oldest.key() <= write.old_writes
@@ -1548,6 +1894,18 @@ impl Writer {
     }
 }
 
+/// `read`, and why the sidecar can't be read.
+fn read_with_why(photo: &Photo) -> (Held, Option<io::Error>) {
+    let fields = try_read(photo);
+    let why = fields.as_ref().err();
+    let why = why.map(|error| io::Error::new(error.kind(), error.to_string()));
+    (held(photo, fields), why)
+}
+
+fn no_answer() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "its drive doesn't answer")
+}
+
 /// What the photo's sidecar holds. A photo whose sidecar can't be read still shows, as its file says.
 fn read(photo: &Photo) -> Held {
     held(photo, try_read(photo))
@@ -1573,6 +1931,7 @@ fn held(photo: &Photo, read: io::Result<Fields>) -> Held {
             }
             None => orientation.map(|_| SystemTime::now()),
         },
+        read: true,
     }
 }
 
@@ -1630,6 +1989,7 @@ pub(crate) mod tests {
             cropping: None,
             border: None,
             written: None,
+            read: true,
         }
     }
 
@@ -1673,6 +2033,112 @@ pub(crate) mod tests {
             marks.poll();
             rows.iter().filter(|r| marks.get(&r.key).is_some()).count() >= expect
         });
+    }
+
+    /// The photos `a` and `b`, where `a`'s sidecar is a link into a drive of its own. The drive comes
+    /// first, so a test that fails lets go of it before its marks wait for their worker.
+    pub(crate) fn linked() -> (cerno_core::test_drives::Drive, tempfile::TempDir, Vec<Row>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (here, away) = (tmp.path().join("here"), tmp.path().join("away"));
+        std::fs::create_dir(&here).unwrap();
+        std::fs::create_dir(&away).unwrap();
+        let mut rows = rows(&here, &["a", "b"]);
+        write_mark(&rows[0].photo, Some(&Mark::Delete)).unwrap();
+        let link = here.join("a.xmp");
+        std::fs::rename(&link, away.join("a.xmp")).unwrap();
+        std::os::unix::fs::symlink(away.join("a.xmp"), &link).unwrap();
+        rows[0].photo = cerno_core::pair([rows[0].key.clone(), link]).remove(0);
+        (cerno_core::test_drives::Drive::at(&away), tmp, rows)
+    }
+
+    /// A short time for a linked drive to answer, so a test doesn't wait as long as the user would.
+    const SHORT: Duration = Duration::from_millis(200);
+
+    /// Takes in what the workers send until the photo's sidecar holds `mark`.
+    #[track_caller]
+    fn until_written(marks: &mut Marks, row: &Row, mark: Option<Mark>) {
+        crate::waits::until_true("the sidecar", || {
+            marks.poll();
+            cerno_core::read_mark(&row.photo).is_ok_and(|written| written == mark)
+        });
+    }
+
+    #[test]
+    fn other_photos_are_marked_while_the_drive_of_a_linked_sidecar_doesnt_answer() {
+        let mut marks = Marks::with_patience(&egui::Context::default(), SHORT);
+        let (nas, _tmp, rows) = linked();
+        nas.stop();
+        marks.want(&rows[..1]);
+        crate::waits::until_true("the read of the linked sidecar", || nas.waiting() > 0);
+        // Keys that act on the linked photo don't wait for its drive.
+        assert_eq!(marks.read_now(&rows[0]), None);
+        assert!(!marks.is_read(&rows[0].key));
+        assert_eq!(
+            marks.check(&rows[0]).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        marks.set(&rows[0], None);
+        marks.set(&rows[1], Some(Mark::Delete));
+        until_written(&mut marks, &rows[1], Some(Mark::Delete));
+        // Nor does what waits for the writes, and the window says what is still to be written.
+        let written = marks.when_written();
+        written.recv_timeout(crate::waits::PATIENCE).unwrap();
+        assert_eq!(marks.take_stalled(), Some("a".into()));
+        assert_eq!(marks.take_stalled(), None);
+        nas.start();
+        until_written(&mut marks, &rows[0], None);
+    }
+
+    #[test]
+    fn the_window_closes_while_a_linked_drive_doesnt_answer() {
+        let mut marks = Marks::with_patience(&egui::Context::default(), SHORT);
+        let (nas, _tmp, rows) = linked();
+        nas.stop();
+        marks.set(&rows[0], None);
+        crate::waits::until_true("the write of the linked sidecar", || nas.waiting() > 0);
+        let (send, closed) = mpsc::channel();
+        thread::spawn(move || {
+            drop(marks);
+            send.send(())
+        });
+        closed
+            .recv_timeout(crate::waits::PATIENCE)
+            .expect("it waits for the drive");
+    }
+
+    #[test]
+    fn a_write_to_a_linked_drive_that_answers_is_finished_before_the_window_closes() {
+        let mut marks = Marks::new(&egui::Context::default());
+        let (_nas, _tmp, rows) = linked();
+        marks.set(&rows[0], None);
+        drop(marks);
+        assert_eq!(cerno_core::read_mark(&rows[0].photo).unwrap(), None);
+    }
+
+    /// The first worker made the write that undo takes back last, and the other one undoes it.
+    #[test]
+    fn undo_goes_back_past_the_link_that_a_sidecar_got() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (here, away) = (tmp.path().join("here"), tmp.path().join("away"));
+        std::fs::create_dir(&here).unwrap();
+        std::fs::create_dir(&away).unwrap();
+        let mut row = rows(&here, &["a"]).remove(0);
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.set(&row, Some(Mark::Delete));
+        until_written(&mut marks, &row, Some(Mark::Delete));
+
+        let link = here.join("a.xmp");
+        std::fs::rename(&link, away.join("a.xmp")).unwrap();
+        std::os::unix::fs::symlink(away.join("a.xmp"), &link).unwrap();
+        row.photo = cerno_core::pair([row.key.clone(), link]).remove(0);
+        let _nas = cerno_core::test_drives::Drive::at(&away);
+        let moved = Some(Mark::Move("./picks".into()));
+        marks.set(&row, moved.clone());
+        until_written(&mut marks, &row, moved);
+        for before in [Some(Mark::Delete), None] {
+            marks.undo(|_| row.clone());
+            until_written(&mut marks, &row, before);
+        }
     }
 
     #[test]
@@ -3738,7 +4204,7 @@ pub(crate) mod tests {
             Job::Edit(Edit::Turn { key, .. }) => (key, "turn"),
             Job::Edit(Edit::Crop { key, .. }) => (key, "crop"),
             Job::Edit(Edit::Border { key, .. }) => (key, "border"),
-            Job::Edit(Edit::Tell(_)) => unreachable!("nothing waits"),
+            Job::Edit(Edit::Tell(_) | Edit::Before(_)) => unreachable!("nothing waits"),
             Job::Read { key, .. } => (key, "read"),
         };
         assert_eq!(next(), (rows[1].key.clone(), "write"));

@@ -8,7 +8,7 @@ use cerno_core::{Border, Kind, Mark, MoveTarget, Turn};
 use super::{App, display_name};
 use crate::browse::{self, Move};
 use crate::list::{self, Row};
-use crate::marks::{self, Finished, Given, MarkKey, Marks, ToUndo};
+use crate::marks::{Finished, Given, MarkKey, Marks, ToUndo};
 use crate::show::Filter;
 
 /// How long a mark key or U may hold up the window, to read sidecars or to wait for them to be written.
@@ -105,9 +105,10 @@ impl App {
         let now = self.marks.read_now(row);
         let mark = mark.filter(|mark| !list::is_mark(now.as_ref(), Some(mark)));
         // What undo is still putting back is only a guess, so a cleared mark is written all the same.
-        if mark == now && !self.marks.is_guessed(&row.key) {
+        // Nothing is known of one whose linked drive doesn't answer, so it's written too.
+        if mark == now && !self.marks.is_guessed(&row.key) && self.marks.is_read(&row.key) {
             // There's no mark to clear, or there's one that can't be read.
-            if let Err(error) = marks::try_read(&row.photo) {
+            if let Err(error) = self.marks.check(row) {
                 let name = row.photo.base().to_string_lossy();
                 let text = format!("Can't read the mark of {name}: {error}");
                 self.notice.warn(text);
@@ -341,6 +342,13 @@ impl App {
     pub(super) fn poll_marks(&mut self) {
         for failed in self.marks.poll() {
             self.notice.warn(failed.to_string());
+        }
+        if let Some(name) = self.marks.take_stalled() {
+            let name = name.to_string_lossy();
+            self.notice.warn(format!(
+                "The drive of {name} doesn't answer. Cerno saves your change when it does, so keep \
+                 Cerno open until then."
+            ));
         }
         for crop in self.marks.take_cropped() {
             self.notice.say(match crop {
