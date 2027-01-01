@@ -31,12 +31,21 @@ const LOOK: Duration = Duration::from_secs(5);
 /// A drive that has said nothing for this long isn't waited for any more, until it answers.
 const PATIENCE: Duration = Duration::from_secs(2);
 
+/// The file a link leads to, as far as it's known. None until the drive of the link has answered, and
+/// `Some(None)` when there's no file, or it can't be looked at.
+pub(crate) type Followed = Option<Option<Metadata>>;
+
 /// The links among the photos and sidecars of the folders read so far, and the drives they lead to.
 pub(crate) struct Links {
     /// Those of each folder that has any.
     folders: HashMap<PathBuf, HashMap<PathBuf, Noted>>,
     /// The drives by their top folders.
     drives: HashMap<PathBuf, Drive>,
+    /// The same drives again, for sort times. Reading one can wait on a second drive, which mustn't
+    /// hold up the looks at this one.
+    timers: HashMap<PathBuf, Drive>,
+    /// The photos whose times were asked for again while a read for the same link went on.
+    retime: HashMap<PathBuf, Photo>,
     answers: Receiver<Answer>,
     answer: Sender<Answer>,
     wake: Arc<Wake>,
@@ -44,17 +53,23 @@ pub(crate) struct Links {
     most: usize,
     /// The links that lead to another file than before, to a changed one, or to none any more.
     changed: BTreeSet<PathBuf>,
-    /// The sort times that have come, by their photos' keys.
-    times: Vec<(PathBuf, Timestamp)>,
-    /// The keys of those photos with a file that couldn't be read for lack of permission.
-    refused: Vec<PathBuf>,
+    /// The sort times that have come.
+    times: Vec<Timed>,
+}
+
+/// The sort time of the photo at `key`, read for `link`.
+struct Timed {
+    link: PathBuf,
+    key: PathBuf,
+    time: Timestamp,
+    /// Whether one of the photo's files couldn't be read for lack of permission.
+    refused: bool,
 }
 
 /// A link as last followed.
 struct Noted {
     drive: PathBuf,
-    /// The file it led to. None when there was none, or it couldn't be looked at.
-    file: Option<Metadata>,
+    file: Followed,
 }
 
 /// One drive, and the threads that ask it.
@@ -63,13 +78,21 @@ struct Drive {
     queue: Arc<Mutex<Receiver<Job>>>,
     threads: usize,
     /// What it has been asked and hasn't answered.
-    asked: HashSet<Key>,
+    asked: HashSet<PathBuf>,
     /// When it last answered, or was asked with nothing else to answer.
     heard: Instant,
-    /// While a look at its links goes on, how long its answers have taken together.
-    looking: Option<Duration>,
+    /// The look at its links that goes on.
+    looking: Option<Look>,
     /// When to look at its links next.
     look_at: Instant,
+}
+
+#[derive(Default)]
+struct Look {
+    /// The links it hasn't asked about yet.
+    rest: Vec<PathBuf>,
+    /// How long its answers have taken together.
+    busy: Duration,
 }
 
 /// What a drive is asked: the file a link leads to, or the sort time of a photo with that link.
@@ -77,9 +100,6 @@ struct Job {
     link: PathBuf,
     photo: Option<Photo>,
 }
-
-/// A link, and whether a sort time was asked for.
-type Key = (PathBuf, bool);
 
 struct Answer {
     drive: PathBuf,
@@ -111,19 +131,20 @@ impl Links {
         Links {
             folders: HashMap::new(),
             drives: HashMap::new(),
+            timers: HashMap::new(),
+            retime: HashMap::new(),
             answers,
             answer,
             wake,
             most: thread::available_parallelism().map_or(4, |n| n.get()),
             changed: BTreeSet::new(),
             times: Vec::new(),
-            refused: Vec::new(),
         }
     }
 
     /// Follows the links that `folder` holds now, and notes them. Gives the file each one leads to.
-    /// For one whose drive doesn't answer, it's the file it led to before, or none.
-    pub(crate) fn follow(&mut self, folder: &Path, links: &[PathBuf]) -> Vec<Option<Metadata>> {
+    /// For one whose drive doesn't answer, it's what was known before.
+    pub(crate) fn follow(&mut self, folder: &Path, links: &[PathBuf]) -> Vec<Followed> {
         // What has changed since a link was noted is news already, from taking in the answer.
         let followed = self.ask(links);
         self.folders.remove(folder);
@@ -138,7 +159,7 @@ impl Links {
     }
 
     /// Follows each link. Gives the drive it leads to, and its file.
-    pub(crate) fn ask(&mut self, links: &[PathBuf]) -> Vec<(PathBuf, Option<Metadata>)> {
+    pub(crate) fn ask(&mut self, links: &[PathBuf]) -> Vec<(PathBuf, Followed)> {
         if links.is_empty() {
             return Vec::new();
         }
@@ -159,11 +180,11 @@ impl Links {
             let link = link.clone();
             (drive.clone(), Job { link, photo: None })
         });
-        let mut fresh = self.ask_drives(jobs.collect());
+        let mut fresh = self.ask_drives(jobs.collect(), false);
         std::iter::zip(links, drives)
             .map(|(link, drive)| {
                 let noted = || self.noted(link).and_then(|noted| noted.file.clone());
-                let file = fresh.remove(link).unwrap_or_else(noted);
+                let file = fresh.remove(link).map(Some).unwrap_or_else(noted);
                 (drive, file)
             })
             .collect()
@@ -178,7 +199,7 @@ impl Links {
             let link = link.clone();
             Some((drive, Job { link, photo }))
         });
-        self.ask_drives(jobs.collect());
+        self.ask_drives(jobs.collect(), true);
     }
 
     /// The first of the photo's image files that is a link, in the order the sort time reads them.
@@ -204,11 +225,32 @@ impl Links {
             .filter(|(_, noted)| self.drives.get(&noted.drive).is_some_and(is_due))
             .map(|(link, noted)| (noted.drive.clone(), link.clone()))
             .collect();
+        let mut tops = BTreeSet::new();
         for (top, link) in due {
             if let Some(drive) = self.drives.get_mut(&top) {
-                drive.looking.get_or_insert_default();
+                drive.looking.get_or_insert_default().rest.push(link);
+                tops.insert(top);
             }
-            self.push(&top, Job { link, photo: None });
+        }
+        for top in tops {
+            self.look_on(&top);
+        }
+    }
+
+    /// Asks the drive at `top` about the next links of the look at it, no more at once than it has
+    /// threads for. So whatever else is asked of it meanwhile doesn't wait for the whole look.
+    fn look_on(&mut self, top: &Path) {
+        loop {
+            let Some(drive) = self.drives.get_mut(top) else {
+                return;
+            };
+            if drive.asked.len() >= self.most {
+                return;
+            }
+            let Some(link) = drive.looking.as_mut().and_then(|look| look.rest.pop()) else {
+                return;
+            };
+            self.push(top, Job { link, photo: None });
         }
     }
 
@@ -232,8 +274,18 @@ impl Links {
     /// The sort times that have come since the last call, and the keys of the photos among them with a
     /// file that was refused.
     pub(crate) fn take_times(&mut self) -> (Vec<(PathBuf, Timestamp)>, Vec<PathBuf>) {
-        let refused = std::mem::take(&mut self.refused);
-        (std::mem::take(&mut self.times), refused)
+        let (mut times, mut refused) = (Vec::new(), Vec::new());
+        for timed in std::mem::take(&mut self.times) {
+            // The time of a link that has gone since may be older than that of what took its place.
+            if self.noted(&timed.link).is_none() {
+                continue;
+            }
+            if timed.refused {
+                refused.push(timed.key.clone());
+            }
+            times.push((timed.key, timed.time));
+        }
+        (times, refused)
     }
 
     /// Forgets the links of `folder`.
@@ -250,13 +302,19 @@ impl Links {
     }
 
     /// Asks each job of its drive, and waits for the answers as long as the drives give them. Gives
-    /// the files that came.
-    fn ask_drives(&mut self, jobs: Vec<(PathBuf, Job)>) -> HashMap<PathBuf, Option<Metadata>> {
+    /// the files that came. The jobs are all for sort times, or none is.
+    fn ask_drives(
+        &mut self,
+        jobs: Vec<(PathBuf, Job)>,
+        times: bool,
+    ) -> HashMap<PathBuf, Option<Metadata>> {
         self.drain();
         // What each drive still owes of these.
-        let mut owed: HashMap<PathBuf, HashSet<Key>> = HashMap::new();
+        let mut owed: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::new();
         for (top, job) in jobs {
-            owed.entry(top.clone()).or_default().insert(job.key());
+            owed.entry(top.clone())
+                .or_default()
+                .insert(job.link.clone());
             self.push(&top, job);
         }
         let mut fresh = HashMap::new();
@@ -264,7 +322,8 @@ impl Links {
             let now = Instant::now();
             let mut until = None;
             for (top, _) in owed.iter().filter(|(_, owed)| !owed.is_empty()) {
-                let end = self.drives.get(top).map(|drive| drive.heard + PATIENCE);
+                let drives = if times { &self.timers } else { &self.drives };
+                let end = drives.get(top).map(|drive| drive.heard + PATIENCE);
                 until = until.max(end.filter(|end| *end > now));
             }
             let Some(until) = until else {
@@ -273,8 +332,9 @@ impl Links {
             let Ok(answer) = self.answers.recv_timeout(until - now) else {
                 continue;
             };
-            if let Some(owed) = owed.get_mut(&answer.drive) {
-                owed.remove(&answer.key());
+            let is_owed = times == matches!(answer.said, Said::Time(..));
+            if let Some(owed) = owed.get_mut(&answer.drive).filter(|_| is_owed) {
+                owed.remove(&answer.link);
             }
             if let Said::File(file) = &answer.said {
                 let file = file.as_ref().ok().cloned().flatten();
@@ -285,7 +345,11 @@ impl Links {
     }
 
     fn push(&mut self, top: &Path, job: Job) {
-        let drive = self.drives.entry(top.to_path_buf()).or_insert_with(|| {
+        let drives = match job.photo {
+            Some(_) => &mut self.timers,
+            None => &mut self.drives,
+        };
+        let drive = drives.entry(top.to_path_buf()).or_insert_with(|| {
             let (jobs, queue) = mpsc::channel();
             Drive {
                 jobs,
@@ -300,7 +364,11 @@ impl Links {
         if drive.asked.is_empty() {
             drive.heard = Instant::now();
         }
-        if !drive.asked.insert(job.key()) {
+        if !drive.asked.insert(job.link.clone()) {
+            // The read that goes on may give an old time by now.
+            if let Some(photo) = job.photo {
+                self.retime.insert(job.link, photo);
+            }
             return;
         }
         let _ = drive.jobs.send(job);
@@ -321,31 +389,47 @@ impl Links {
     }
 
     fn take_in(&mut self, answer: Answer) {
-        let key = answer.key();
-        if let Some(drive) = self.drives.get_mut(&answer.drive) {
-            drive.asked.remove(&key);
-            if let Some(busy) = &mut drive.looking {
-                *busy += drive.heard.elapsed().min(PATIENCE);
-                if drive.asked.is_empty() {
-                    drive.look_at = Instant::now() + LOOK.max(4 * *busy);
-                    drive.looking = None;
-                }
+        let Answer { drive, link, said } = answer;
+        let drives = match said {
+            Said::Time(..) => &mut self.timers,
+            Said::File(_) => &mut self.drives,
+        };
+        if let Some(asked) = drives.get_mut(&drive) {
+            asked.asked.remove(&link);
+            if let Some(look) = &mut asked.looking {
+                look.busy += asked.heard.elapsed().min(PATIENCE);
             }
-            drive.heard = Instant::now();
+            asked.heard = Instant::now();
         }
-        match answer.said {
-            Said::File(file) => self.note(answer.link, file),
-            Said::Time(key, time, refused) => {
-                if refused {
-                    self.refused.push(key.clone());
+        match said {
+            Said::File(file) => {
+                self.look_on(&drive);
+                if let Some(drive) = self.drives.get_mut(&drive)
+                    && drive.asked.is_empty()
+                    && let Some(look) = drive.looking.take()
+                {
+                    drive.look_at = Instant::now() + LOOK.max(4 * look.busy);
                 }
-                self.times.push((key, time));
+                self.note(link, file);
             }
+            Said::Time(key, time, refused) => match self.retime.remove(&link) {
+                Some(photo) => {
+                    let photo = Some(photo);
+                    self.push(&drive, Job { link, photo });
+                }
+                None => self.times.push(Timed {
+                    link,
+                    key,
+                    time,
+                    refused,
+                }),
+            },
         }
     }
 
     /// Takes in what a link leads to now. An error is no news, as when a network drive doesn't answer.
-    /// The file is news once it can be looked at again, since it may have been read meanwhile.
+    /// The file is news once it can be looked at again, since it may have been read meanwhile. The
+    /// first answer about a link is news too, since it may have counted as a file until then.
     fn note(&mut self, link: PathBuf, file: io::Result<Option<Metadata>>) {
         let folder = link
             .parent()
@@ -353,26 +437,18 @@ impl Links {
         let Some(noted) = folder.and_then(|links| links.get_mut(&link)) else {
             return;
         };
-        let is_news = file.is_ok();
-        let file = file.unwrap_or(None);
+        let Ok(file) = file else {
+            if let Some(known) = &mut noted.file {
+                *known = None;
+            }
+            return;
+        };
         let found = |file: &Option<Metadata>| file.as_ref().map(Found::new);
-        let differs = found(&file) != found(&noted.file);
-        noted.file = file;
-        if is_news && differs {
+        let is_news = (noted.file.as_ref()).is_none_or(|old| found(old) != found(&file));
+        noted.file = Some(file);
+        if is_news {
             self.changed.insert(link);
         }
-    }
-}
-
-impl Job {
-    fn key(&self) -> Key {
-        (self.link.clone(), self.photo.is_some())
-    }
-}
-
-impl Answer {
-    fn key(&self) -> Key {
-        (self.link.clone(), matches!(self.said, Said::Time(..)))
     }
 }
 
@@ -467,6 +543,7 @@ mod tests {
 
     use super::test_drives::Drive as Nas;
     use super::*;
+    use crate::pairing::pair;
     use crate::scan::{list_with, readable};
     use crate::watch::tests::shoot;
 
@@ -527,7 +604,10 @@ mod tests {
         nas.stop();
         for _ in 0..2 {
             let files = links.follow(&root, &found);
-            assert!(files[0].is_some(), "the file it led to before");
+            assert!(
+                matches!(files[0], Some(Some(_))),
+                "the file it led to before"
+            );
         }
         nas.start();
         let first = links.answers.recv_timeout(Duration::from_secs(20));
@@ -548,7 +628,7 @@ mod tests {
         drive(&mut links).heard = Instant::now() - Duration::from_secs(60);
         links.remove(&root);
         let began = Instant::now();
-        assert!(links.follow(&root, &found)[0].is_some());
+        assert!(matches!(links.follow(&root, &found)[0], Some(Some(_))));
         assert!(began.elapsed() < PATIENCE);
         for name in ["b.xmp", "c.xmp"] {
             symlink(away.join("a.xmp"), root.join(name)).unwrap();
@@ -678,7 +758,7 @@ mod tests {
         let (_tmp, root, away) = apart();
         // A link whose name is no photo's or sidecar's isn't looked at.
         symlink("a.jpg", root.join("c.txt")).unwrap();
-        let (mut links, _heard) = links();
+        let (mut links, heard) = links();
         read(&mut links, &root);
         assert_eq!(links.due(), None);
         let link = root.join("a.xmp");
@@ -696,15 +776,123 @@ mod tests {
         // The drive took long to answer.
         let drive = links.drives.values_mut().next().unwrap();
         drive.heard = Instant::now() - Duration::from_secs(60);
-        while links.drives.values().any(|drive| drive.looking.is_some()) {
-            links.drain();
-        }
+        answers(&mut links, &heard, |links| {
+            links.drives.values().all(|drive| drive.looking.is_none())
+        });
         assert!(links.due().unwrap() > Instant::now() + LOOK + Duration::from_secs(1));
         // What is found of a link that's gone by then doesn't count.
         links.remove(&root);
         assert_eq!(links.due(), None);
         links.note(link, Ok(None));
         assert_eq!(links.take_changed(), [""; 0].map(PathBuf::from));
+    }
+
+    /// The photo named `base` in `folder`, as its files are now.
+    fn photo(folder: &Path, base: &str) -> Photo {
+        let photos = crate::scan::scan_folder(folder).unwrap();
+        photos.into_iter().find(|p| p.base() == base).unwrap()
+    }
+
+    /// Takes in answers until `done`.
+    #[track_caller]
+    fn answers(links: &mut Links, heard: &Receiver<()>, done: impl Fn(&Links) -> bool) {
+        links.drain();
+        while !done(links) {
+            let timeout = Duration::from_secs(20);
+            heard.recv_timeout(timeout).expect("no answer came");
+            links.drain();
+        }
+    }
+
+    #[test]
+    fn a_sort_time_on_a_stopped_drive_holds_up_no_look_at_another() {
+        let tmp = shoot(&["shoot/b.jpg", "near/a.jpg", "far/a.raf"]);
+        let root = tmp.path().join("shoot");
+        let (near, far) = (tmp.path().join("near"), tmp.path().join("far"));
+        symlink(near.join("a.jpg"), root.join("a.jpg")).unwrap();
+        symlink(far.join("a.raf"), root.join("a.raf")).unwrap();
+        let (_near, far) = (Nas::at(&near), Nas::at(&far));
+        let (mut links, heard) = links();
+        read(&mut links, &root);
+        let a = photo(&root, "a");
+        far.stop();
+        links.read_times(&[(links.link_of(&a).unwrap(), a)]);
+        fs::write(tmp.path().join("near/a.jpg"), b"other").unwrap();
+        links
+            .drives
+            .values_mut()
+            .for_each(|drive| drive.look_at = Instant::now());
+        links.look();
+        // The JPEG's drive answers, though the RAF's doesn't.
+        answers(&mut links, &heard, |links| !links.changed.is_empty());
+        assert_eq!(links.take_changed(), [root.join("a.jpg")]);
+        assert!(links.due().is_some(), "another look is to come");
+    }
+
+    #[test]
+    fn a_sort_time_of_a_link_that_is_gone_is_dropped() {
+        let tmp = shoot(&["shoot/b.jpg", "away/a.jpg"]);
+        let (root, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
+        symlink(away.join("a.jpg"), root.join("a.jpg")).unwrap();
+        let (mut links, _heard) = links();
+        read(&mut links, &root);
+        let a = photo(&root, "a");
+        links.read_times(&[(links.link_of(&a).unwrap(), a)]);
+        // A file takes the link's place before its time is taken.
+        fs::remove_file(root.join("a.jpg")).unwrap();
+        fs::write(root.join("a.jpg"), b"new").unwrap();
+        read(&mut links, &root);
+        assert_eq!(links.take_times().0, []);
+    }
+
+    #[test]
+    fn a_sort_time_asked_for_again_meanwhile_is_read_again() {
+        let tmp = shoot(&["shoot/b.jpg", "away/a.raf"]);
+        let (root, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
+        symlink(away.join("a.raf"), root.join("a.raf")).unwrap();
+        let nas = Nas::at(&away);
+        let (mut links, heard) = links();
+        read(&mut links, &root);
+        let alone = photo(&root, "a");
+        nas.stop();
+        links.read_times(&[(root.join("a.raf"), alone)]);
+        // A JPEG comes next to the link, which gives the photo another key.
+        fs::write(root.join("a.jpg"), b"new").unwrap();
+        // A scan would follow the link, and wait with its drive.
+        let pair = pair([root.join("a.jpg"), root.join("a.raf")]).remove(0);
+        links.read_times(&[(root.join("a.raf"), pair)]);
+        nas.start();
+        answers(&mut links, &heard, |links| !links.times.is_empty());
+        let keys: Vec<PathBuf> = links
+            .take_times()
+            .0
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect();
+        assert_eq!(keys, [root.join("a.jpg")]);
+    }
+
+    #[test]
+    fn a_look_asks_no_more_than_the_threads_of_a_drive_can_take() {
+        let names = ["a.xmp", "b.xmp", "c.xmp", "d.xmp", "e.xmp"];
+        let (_tmp, root, away, found) = linked(&names);
+        let nas = Nas::at(&away);
+        let (mut links, heard) = links();
+        links.most = 2;
+        read(&mut links, &root);
+        for name in names {
+            fs::write(away.join(name), b"new").unwrap();
+        }
+        nas.stop();
+        drive(&mut links).look_at = Instant::now();
+        links.look();
+        // Whatever is asked next waits behind these alone.
+        assert_eq!(drive(&mut links).asked.len(), 2);
+        nas.start();
+        answers(&mut links, &heard, |links| {
+            links.changed.len() == found.len()
+        });
+        assert_eq!(links.take_changed(), found);
     }
 
     #[test]

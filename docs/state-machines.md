@@ -104,12 +104,13 @@ A photo file or a sidecar can be a link. The system tells of a change to the lin
 | To a file | The file goes | To nothing, and the link counts as changed |
 | To nothing | A file is there, or can be reached again | To a file, and the link counts as changed |
 | Either | The file can't be looked at | To nothing, with no news |
+| Unknown, which is how a link starts | The first answer about it comes | To a file or to nothing, and the link counts as changed |
 
 - A link that counts as changed is held like a [file being written](#a-file-being-written), and then its folder is read again.
 - A photo file that is a link to nothing is left out of its folder. A sidecar that is one stays, as a sidecar that can't be read (D-91).
 - A change of permissions behind a link counts as a change to the photo's files, so it is loaded again (`a_change_of_the_permissions_behind_a_photo_link_is_found`).
 
-A link can lead to a drive that stops answering, as a network drive does. So each drive has threads of its own that follow its links, and the watch thread waits for them only so long. A drive is a mount point that links lead to (`a_link_leads_to_the_deepest_drive_on_its_way`). On macOS, only what is mounted in `/Volumes` counts as one. Whether it answers is implicit in `stuck`.
+A link can lead to a drive that stops answering, as a network drive does. So each drive has threads of its own that follow its links, and the watch thread waits for them only so long. A drive is a mount point that links lead to (`a_link_leads_to_the_deepest_drive_on_its_way`). On macOS, only what is mounted in `/Volumes` counts as one. Whether it answers is implicit in what the drive was last heard to say (`heard`) and what it was asked and hasn't answered (`asked`). Sort times have their own threads and the same two states, because reading one can wait on a second drive (`a_sort_time_on_a_stopped_drive_holds_up_no_look_at_another`).
 
 | From | Event | To |
 |---|---|---|
@@ -117,7 +118,8 @@ A link can lead to a drive that stops answering, as a network drive does. So eac
 | Not answering | An answer comes | Answering |
 
 - While a drive doesn't answer, nothing waits for it. Changes elsewhere still show, and so do changes to linked files on other drives (`a_drive_that_doesnt_answer_holds_up_no_other_news`, `linked_files_on_other_drives_are_still_looked_at`).
-- A link on that drive keeps the file it led to before. One that was never followed is left out until the drive answers (`a_folder_opens_while_the_drive_of_a_link_doesnt_answer`).
+- A link on that drive keeps the file it led to before. One that is still unknown counts as a file when the folder holds another file of its photo, so the photo keeps all its files (`a_photo_keeps_every_file_while_the_drive_of_a_link_doesnt_answer`). Otherwise, it is left out until the drive answers (`a_folder_opens_while_the_drive_of_a_link_doesnt_answer`).
+- A look asks a drive about no more links at once than it has threads for, so anything else asked of it waits for those alone (`a_look_asks_no_more_than_the_threads_of_a_drive_can_take`).
 - A sort time that the drive gives late moves its photo to its place then.
 
 ## What Cerno knows of a photo

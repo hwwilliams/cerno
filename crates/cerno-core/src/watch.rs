@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime};
 
-use jiff::Timestamp;
 use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
 use notify::{Event, EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use rayon::prelude::*;
@@ -205,7 +204,7 @@ impl Watching {
             })
             .collect();
         let mut followed = self.links.ask(&links).into_iter();
-        let mut next = || followed.next()?.1.as_ref().map(Stamp::of_meta);
+        let mut next = || followed.next()?.1.flatten().as_ref().map(Stamp::of_meta);
         own.into_iter()
             .map(|stamp| stamp.unwrap_or_else(&mut next))
             .collect()
@@ -740,7 +739,7 @@ impl<'a> Follower<'a> {
         for link in self.watching.links.take_changed() {
             self.seen.entry(link).or_insert(false);
         }
-        if !self.send_linked_times(Update::LateTimes) {
+        if !self.send_linked_times() {
             return false;
         }
         self.sort_seen();
@@ -1089,12 +1088,12 @@ impl<'a> Follower<'a> {
             && (!again || self.send_times())
     }
 
-    /// Sends the sort times that drives have given for linked photos, as this kind of `update`.
-    /// Returns false when the scan was cancelled.
-    fn send_linked_times(&mut self, update: fn(Vec<(PathBuf, Timestamp)>) -> Update) -> bool {
+    /// Sends the sort times that drives have given for linked photos. Returns false when the scan
+    /// was cancelled.
+    fn send_linked_times(&mut self) -> bool {
         let (times, refused) = self.watching.links.take_times();
         self.untimed.extend(refused);
-        times.is_empty() || self.out.send(update(times))
+        times.is_empty() || self.out.send(Update::LinkedTimes(times))
     }
 
     /// Sends the sort times that haven't been sent. A tree of one folder needs none (D-32). Returns
@@ -1125,7 +1124,7 @@ impl<'a> Follower<'a> {
                 return false;
             }
             self.watching.links.read_times(batch);
-            if !self.send_linked_times(Update::Times) {
+            if !self.send_linked_times() {
                 return false;
             }
         }
@@ -2067,11 +2066,46 @@ pub(crate) mod tests {
         until(&mut scan, |s| names(s, &root) == ["a Jpg", "b Jpg"]);
     }
 
-    /// The photos whose times were sent since the last call, with whether they came late.
+    #[test]
+    fn a_photo_keeps_every_file_while_the_drive_of_a_link_doesnt_answer() {
+        let tmp = shoot(&[
+            "shoot/a.raf",
+            "shoot/b.jpg",
+            "away/a.jpg",
+            "away/b.xmp",
+            "away/c.jpg",
+        ]);
+        let (root, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
+        for name in ["a.jpg", "b.xmp", "c.jpg"] {
+            link(&root, name, &away);
+        }
+        // A link to nothing counts too, until its drive says so.
+        add(&root, "d.raf");
+        std::os::unix::fs::symlink(away.join("none"), root.join("d.jpg")).unwrap();
+        let drive = Drive::at(&away);
+        drive.stop();
+        let mut scan = Scan::watch(root.clone(), || {});
+        until(&mut scan, Scanned::is_done);
+        // `c` has no file that is here, so it's left out.
+        assert_eq!(
+            names(scan.scanned(), &root),
+            ["a RafJpg", "b Jpg", "d RafJpg"]
+        );
+        let view = scan.scanned().view(&root).unwrap();
+        let b = view.entries().iter().find(|e| e.photo().base() == "b");
+        let sidecar = root.join("b.xmp");
+        assert_eq!(b.unwrap().photo().sidecar(), Some(sidecar.as_path()));
+        drive.start();
+        until(&mut scan, |s| {
+            names(s, &root) == ["a RafJpg", "b Jpg", "c Jpg", "d Raf"]
+        });
+    }
+
+    /// The photos whose times were sent since the last call, with whether theirs are linked ones.
     fn times_sent(sent: &Receiver<Update>) -> Vec<(bool, PathBuf)> {
         let times = sent.try_iter().filter_map(|update| match update {
             Update::Times(times) => Some((false, times)),
-            Update::LateTimes(times) => Some((true, times)),
+            Update::LinkedTimes(times) => Some((true, times)),
             _ => None,
         });
         let photos =
@@ -2089,7 +2123,8 @@ pub(crate) mod tests {
         let drive = Drive::at(&away);
         let (a, b) = (root.join("a.jpg"), root.join("sub/b.jpg"));
         unwatched(&root, |follower, sent| {
-            assert_eq!(times_sent(sent), [(false, a.clone()), (false, b.clone())]);
+            // The time of a linked photo sorts the photos again, whenever it comes.
+            assert_eq!(times_sent(sent), [(false, b.clone()), (true, a.clone())]);
             drive.stop();
             follower.timed.clear();
             assert!(follower.send_times());
