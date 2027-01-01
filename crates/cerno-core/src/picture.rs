@@ -13,10 +13,10 @@ use crate::develop::{cut_to_shape, develop_raw};
 use crate::file::refused;
 use crate::pairing::Photo;
 use crate::preview::{
-    Preview, camera_orientation, jpeg_header, raf_preview, raf_raw_size, turned_already, whole_jpeg,
+    Preview, camera_and_already, jpeg_header, raf_preview, raf_raw_size, turned_already, whole_jpeg,
 };
 use crate::sidecar::{shown_orientation, turn_of};
-use crate::thumb::{Rgb, decompressor, scale_for};
+use crate::thumb::{Rgb, decompressor, rest_of_turn, scale_for};
 use crate::view_only::{self, For};
 
 /// The most pixels a view-only file may decode to. A camera's photo may have `MOST_CAMERA_PIXELS`.
@@ -113,8 +113,6 @@ fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     let ((w, h), preview) = match (read, photo.jpg()) {
         (Ok(read), _) => read,
         (Err(e), Some(jpg)) => {
-            // The RAF may still say which way up it is, for a JPEG that doesn't.
-            let turned = turned.or_else(|| camera_orientation(photo).ok());
             let picture = whole(photo, jpg, turned, wanted)?;
             return Ok(Picture {
                 stood_in: refused(&e),
@@ -256,15 +254,19 @@ pub(crate) fn raf_sizes(raf: &Path, turned: Option<u16>) -> io::Result<RafSizes>
 /// The picture of the photo's JPEG, `jpg`, turned by its own orientation, or shown as `turned` says
 /// when it's given.
 fn whole(photo: &Photo, jpg: &Path, turned: Option<u16>, wanted: Size) -> io::Result<Picture> {
-    let jpeg = whole_jpeg(jpg)?.turned_for(photo, turned);
+    let jpeg = whole_jpeg(jpg)?;
+    // The camera's way up, which a crop and a focus point count on, and how far the JPEG's pixels
+    // have been turned that way already.
+    let (camera, already) = camera_and_already(photo, &jpeg.header);
+    let shown = turned.unwrap_or(camera);
+    let jpeg = jpeg.turned_by(Some(rest_of_turn(already, shown)));
     let full = upright(size(&jpeg).map_err(invalid)?, jpeg.orientation);
     let rgb = picture(&jpeg, wanted.long(full)).map_err(invalid)?;
     Ok(Picture {
         rgb,
         full,
         preview: None,
-        // The camera's way up, which a crop and a focus point count on.
-        orientation: turned.unwrap_or(jpeg.orientation),
+        orientation: shown,
         stood_in: false,
     })
 }
@@ -402,8 +404,8 @@ mod tests {
     use super::*;
     use crate::colour::tests::{ADOBE, adobe_in_srgb, adobe_jpeg, near};
     use crate::preview::tests::{
-        all, camera_jpeg, jpeg, photo, raf_claiming, raf_with, red_quarters, solid_jpeg,
-        tagged_upright_pair, upright_pair,
+        all, camera_jpeg, jpeg, jpeg_with_thumbnail, photo, raf_claiming, raf_with, red_quarters,
+        solid_jpeg, tagged_upright_pair, upright_pair,
     };
     use crate::thumb::{Turn, orient};
 
@@ -722,14 +724,117 @@ mod tests {
         }
     }
 
-    /// Only a JPEG with no orientation, or 1, counts as turned already, and only when it has the other
-    /// shape than a RAF preview that a quarter turn turns. Any other one is turned as before.
+    /// `jpg` as an editor saves it again after turning its pixels: it writes orientation 1 and keeps
+    /// the camera's thumbnail, which still asks for the `turn`.
+    fn saved_keeping_the_thumbnail(jpg: &[u8], turn: u16) -> Vec<u8> {
+        let upright = (exif::Tag::Orientation, exif::Value::Short(vec![1]));
+        let maker = (
+            exif::Tag::Make,
+            exif::Value::Ascii(vec![b"FUJIFILM".to_vec()]),
+        );
+        let small = solid_jpeg(160, 120, [0; 3]);
+        jpeg_with_thumbnail(jpg, &[upright, maker], Some((turn, &small)))
+    }
+
+    /// `jpg` as an editor saves it again with neither an orientation nor a thumbnail.
+    fn saved_bare(jpg: &[u8]) -> Vec<u8> {
+        let model = (
+            exif::Tag::Model,
+            exif::Value::Ascii(vec![b"X100VI".to_vec()]),
+        );
+        jpeg_with_thumbnail(jpg, &[model], None)
+    }
+
+    /// A turn that the JPEG's shape doesn't tell of shows by other signs (#594).
+    #[test]
+    fn a_turned_jpeg_of_any_shape_is_not_turned_again() {
+        let (red, blue) = ([200, 0, 0], [0, 0, 200]);
+        let colour = |is_red| if is_red { red } else { blue };
+        let square = jpeg(800, 800, |_, y| colour(y >= 400));
+        let cropped = jpeg(1200, 800, |_, y| colour(y >= 400));
+        let half_turned = jpeg(1200, 800, |x, _| colour(x >= 600));
+        let at_bottom = [false, false, true, true];
+        let at_right = [false, true, false, true];
+        for (name, raf_says, jpg, shown) in [
+            ("square", 8, square.clone(), at_bottom),
+            ("square saved", 8, saved_bare(&square), at_bottom),
+            (
+                "cropped",
+                8,
+                saved_keeping_the_thumbnail(&cropped, 8),
+                at_bottom,
+            ),
+            ("cropped bare", 8, saved_bare(&cropped), at_bottom),
+            (
+                "half",
+                3,
+                saved_keeping_the_thumbnail(&half_turned, 3),
+                at_right,
+            ),
+            ("half bare", 3, saved_bare(&half_turned), at_right),
+        ] {
+            let stored = jpeg(600, 400, |x, _| colour(x < 300));
+            let raf = raf_with(&camera_jpeg(&stored, Some(raf_says), None, 0));
+            let tmp = tempfile::tempdir().unwrap();
+            let p = photo(tmp.path(), &[("a.raf", raf), ("a.jpg", jpg)]);
+            for size in [px(400), px(1200)] {
+                let picture = load_picture(&p, size).unwrap();
+                assert_eq!(red_quarters(&picture.rgb), shown, "{name}");
+                assert_eq!(picture.orientation, raf_says, "{name}");
+            }
+        }
+    }
+
+    /// The sidecar's turn counts on the picture as the camera stored it. The turned JPEG's thumbnail
+    /// still says how that lay, so the turn stays right without the RAF (#594).
+    #[test]
+    fn a_turned_jpeg_keeps_its_sidecars_turn_when_the_raf_goes() {
+        let [raf, (_, upright)] = upright_pair(8);
+        let jpg = saved_keeping_the_thumbnail(&upright, 8);
+        let as_the_camera_stored_it = [true, false, true, false];
+        for raf_stays_damaged in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let p = photo(tmp.path(), &[raf.clone(), ("a.jpg", jpg.clone())]);
+            crate::turn_photo(&p, Turn::Right).unwrap();
+            let raf_path = p.raf().unwrap().to_path_buf();
+            let mut files = vec![p.jpg().unwrap().to_path_buf()];
+            files.push(tmp.path().join("a.xmp"));
+            if raf_stays_damaged {
+                std::fs::write(&raf_path, b"damaged").unwrap();
+                files.push(raf_path);
+            } else {
+                std::fs::remove_file(raf_path).unwrap();
+            }
+            let left = crate::pairing::pair(files).remove(0);
+            let picture = load_picture(&left, px(1200)).unwrap();
+            assert_eq!(picture.orientation, 1, "{raf_stays_damaged}");
+            assert_eq!(
+                red_quarters(&picture.rgb),
+                as_the_camera_stored_it,
+                "{raf_stays_damaged}"
+            );
+        }
+    }
+
+    /// Another maker's JPEG never had a RAF, so its thumbnail's orientation says nothing here.
+    #[test]
+    fn another_makers_jpeg_counts_as_it_is_stored() {
+        let upright = (exif::Tag::Orientation, exif::Value::Short(vec![1]));
+        let small = solid_jpeg(160, 120, [0; 3]);
+        let tall = solid_jpeg(60, 80, [0; 3]);
+        let jpg = jpeg_with_thumbnail(&tall, &[upright], Some((8, &small)));
+        let tmp = tempfile::tempdir().unwrap();
+        let picture = load_picture(&photo(tmp.path(), &[("a.jpg", jpg)]), px(80)).unwrap();
+        assert_eq!(picture.orientation, 1);
+    }
+
+    /// Only a JPEG with no orientation, or 1, counts as turned already, and only with a sign of it. Any
+    /// other one is turned as before.
     #[test]
     fn a_jpeg_that_may_not_be_turned_already_is_turned_as_before() {
         let tmp = tempfile::tempdir().unwrap();
         let (red, blue) = ([200, 0, 0], [0, 0, 200]);
         let top = jpeg(800, 1200, |_, y| if y < 600 { red } else { blue });
-        let left = jpeg(800, 800, |x, _| if x < 400 { red } else { blue });
         let wide = jpeg(1200, 800, |x, _| if x < 600 { red } else { blue });
         let at_left = [true, false, true, false];
         let at_bottom = [false, false, true, true];
@@ -738,8 +843,13 @@ mod tests {
             ("tagged", 8, camera_jpeg(&top, Some(3), None, 0), at_bottom),
             // It has the RAF's shape, so its own 1 counts.
             ("upright", 8, camera_jpeg(&wide, Some(1), None, 0), at_left),
-            // A square one may be a crop, and gets the RAF's quarter turn.
-            ("square", 8, left, at_bottom),
+            // The camera's own file with only its orientation changed, its preview still in it.
+            (
+                "retagged",
+                8,
+                camera_jpeg(&wide, Some(1), Some(&wide), 1000),
+                at_left,
+            ),
             // A crop of another shape, beside a RAF that a half turn turns.
             ("half", 3, top, at_bottom),
         ] {

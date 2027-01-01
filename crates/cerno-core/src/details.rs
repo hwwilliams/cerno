@@ -154,7 +154,7 @@ fn jpeg_details(jpg: &Path) -> io::Result<ShotDetails> {
 
 /// Whether a JPEG's pixels are still laid out as the camera stored them, which its focus point counts
 /// on. An editor that turns them upright leaves no orientation or writes 1. The JPEG is then stored
-/// tall, or its thumbnail still asks for a turn. A camera that stores its JPEG tall gives it a
+/// tall or square, or its thumbnail still asks for a turn. A camera that stores such a JPEG gives it a
 /// thumbnail that's wider than tall and asks for no turn.
 fn as_the_camera_stored(header: &JpegHeader, exif: &Exif) -> bool {
     if !matches!(header.orientation, None | Some(1)) {
@@ -163,8 +163,8 @@ fn as_the_camera_stored(header: &JpegHeader, exif: &Exif) -> bool {
     if header.thumbnail_orientation.is_some_and(|turn| turn != 1) {
         return false;
     }
-    let tall = header.size.is_some_and(|(width, height)| height > width);
-    !tall || (header.thumbnail_orientation == Some(1) && has_wide_thumbnail(exif))
+    let upright = header.size.is_some_and(|(width, height)| height >= width);
+    !upright || (header.thumbnail_orientation == Some(1) && has_wide_thumbnail(exif))
 }
 
 /// Whether the small JPEG inside an EXIF block is wider than tall.
