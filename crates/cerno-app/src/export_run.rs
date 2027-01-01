@@ -549,6 +549,12 @@ impl Outcome {
 #[cfg(test)]
 pub(crate) mod props;
 
+/// A press well after the files written so far, which Replace may then take the place of.
+#[cfg(test)]
+fn well_after_now() -> SystemTime {
+    SystemTime::now() + std::time::Duration::from_secs(3)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,11 +647,6 @@ mod tests {
         assert!(!shoot.join("export").exists());
         tell.send(()).unwrap();
         assert_eq!(run.wait().unwrap().unwrap().exported, 1);
-    }
-
-    /// A press well after the files written so far, which Replace may then take the place of.
-    fn well_after_now() -> SystemTime {
-        SystemTime::now() + Duration::from_secs(3)
     }
 
     fn run(order: Order) -> Outcome {
