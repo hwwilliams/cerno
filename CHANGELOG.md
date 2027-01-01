@@ -4,6 +4,10 @@ This page lists what changed in each version of Cerno, with the newest version f
 
 ## Unreleased
 
+### Fixed
+
+- With photos selected, the key of a mark that they all have now clears it, however busy the computer is.
+
 ## 0.1.0 – 2027-01-01
 
 ### Added

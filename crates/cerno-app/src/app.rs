@@ -305,6 +305,9 @@ pub struct App {
     /// it to be the current one.
     drawn: Option<PathBuf>,
     marks: Marks,
+    /// How long a mark key may wait for the marks it acts on. A test sets it, so that no busy computer
+    /// changes what it finds.
+    marks_read_for: Duration,
     details: Details,
     bursts: Bursts,
     /// The version of the details that the bursts were found with, and whether they have edited copies.
@@ -450,6 +453,7 @@ impl App {
             picture: Picture::new(ctx),
             drawn: None,
             marks: Marks::new(ctx),
+            marks_read_for: marking::MARKS_READ_FOR,
             details: Details::new(ctx, cache.clone()),
             bursts: Bursts::default(),
             bursts_found: None,

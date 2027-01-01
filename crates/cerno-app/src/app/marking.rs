@@ -12,7 +12,7 @@ use crate::marks::{self, Finished, Given, MarkKey, Marks, ToUndo};
 use crate::show::{Filter, Show};
 
 /// How long a mark key may read the selected photos' sidecars, which holds up the window.
-const MARKS_READ_FOR: Duration = Duration::from_millis(100);
+pub(super) const MARKS_READ_FOR: Duration = Duration::from_millis(100);
 
 impl App {
     /// Goes to the next unmarked photo in view, or the previous one when `back`. With none that way,
@@ -150,12 +150,14 @@ impl App {
         };
         // Mostly they've all been read by now. The ones that haven't are read here, when each of the others has
         // the mark. When that takes too long, they all get the mark, which changes none that has it.
-        let until = Instant::now() + MARKS_READ_FOR;
+        let until = Instant::now() + self.marks_read_for;
         let mut all_have = |mark: &Mark| {
             let mark = Some(mark);
             (rows.iter()).all(|row| has(&self.marks, row, mark) != Some(false))
                 && (rows.iter()).all(|row| {
-                    Instant::now() < until && list::is_mark(self.marks.read_now(row).as_ref(), mark)
+                    has(&self.marks, row, mark) == Some(true)
+                        || Instant::now() < until
+                            && list::is_mark(self.marks.read_now(row).as_ref(), mark)
                 })
         };
         let mark = mark.filter(|mark| !all_have(mark));

@@ -174,3 +174,42 @@ fn the_grid_comes_back_at_the_current_photo_when_one_of_a_pair_leaves() {
     harness.state_mut().stop_comparing();
     assert!(on_screen(&mut harness));
 }
+
+/// Two JPEGs that both have `mark`, open in the window with `./picks` as target 1. No mark has been read.
+fn two_marked(mark: &Mark) -> (tempfile::TempDir, App) {
+    let tmp = shoot(&["a.jpg", "b.jpg"]);
+    for name in ["a.jpg", "b.jpg"] {
+        let photo = cerno_core::pair([tmp.path().join(name)]).remove(0);
+        cerno_core::write_mark(&photo, Some(mark)).unwrap();
+    }
+    let mut app = with_picks(tmp.path());
+    app.update_rows();
+    (tmp, app)
+}
+
+/// The marks that the sidecars of `a.jpg` and `b.jpg` hold, once every mark is written.
+fn marks_of_two(tmp: &tempfile::TempDir, app: &App) -> [Option<Mark>; 2] {
+    wait_until_written(app);
+    ["a.jpg", "b.jpg"].map(|name| {
+        let photo = cerno_core::pair([tmp.path().join(name)]).remove(0);
+        cerno_core::read_mark(&photo).unwrap()
+    })
+}
+
+/// A mark for delete and one for a move, each with its key.
+fn marks_and_keys() -> [(Mark, MarkKey); 2] {
+    let picks = Mark::Move("./picks".into());
+    [(Mark::Delete, MarkKey::Delete), (picks, MarkKey::Target(0))]
+}
+
+#[test]
+fn a_mark_key_clears_the_mark_all_selected_have_with_no_time_to_read() {
+    for (mark, key) in marks_and_keys() {
+        let (tmp, mut app) = two_marked(&mark);
+        read_marks(&mut app);
+        app.marks_read_for = Duration::ZERO;
+        select_all(&mut app);
+        app.mark(key);
+        assert_eq!(marks_of_two(&tmp, &app), [None, None], "{key:?}");
+    }
+}
