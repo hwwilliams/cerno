@@ -9,6 +9,7 @@ use std::io::{self, BufReader, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use rustix::fs::{CWD, OFlags, RenameFlags, renameat_with};
@@ -171,7 +172,7 @@ fn touched_at(meta: &fs::Metadata) -> SystemTime {
 /// is its server's, which may be far off this computer's. A hidden file is made and deleted to ask.
 pub fn drive_time(folder: &Path) -> io::Result<SystemTime> {
     let probe = TempFile::new(folder, false)?;
-    let meta = probe.file.metadata()?;
+    let meta = probe.file().metadata()?;
     let seconds = meta.ctime().max(0) as u64;
     Ok(SystemTime::UNIX_EPOCH + Duration::new(seconds, meta.ctime_nsec() as u32))
 }
@@ -253,7 +254,7 @@ pub(crate) fn replace(
 /// Writes `contents` where the file at `path` is, as `replace` does, but never over a file that
 /// another app saves there meanwhile (#601). The new file and the old one trade names, so neither
 /// name is ever missing. The old file is then looked at under its hidden name, and gets its own
-/// name back when an app has saved into it. `replace_aside` does this on a disk that can't swap two
+/// name back when an app has saved into it. `trade_aside` does this on a disk that can't swap two
 /// files. What an app writes into the old file after the last look at it is lost.
 ///
 /// `still_wanted` is asked just before. `false` means that nothing was written, because it said no or
@@ -273,52 +274,143 @@ pub(crate) fn replace_unless_saved(
     #[cfg(test)]
     hooks::run(&hooks::BEFORE_REPLACE, path);
     let Some(old) = old else {
-        return Ok(place_unless_taken(&mut temp, path)?.is_some());
+        return place_unless_taken(&mut temp, path);
     };
-    // Taken before the swap, for `put_back` to know the new file by.
-    let (new, sum) = (Stamp::of_meta(&temp.file.metadata()?), temp.sum);
+    match trade(temp, path, move |at: &Path| old.is_unchanged(at))? {
+        Trade::Done(_) => Ok(true),
+        Trade::Refused => Ok(false),
+        // There's no old file to keep any more.
+        Trade::Gone(mut temp) => place_unless_taken(&mut temp, path),
+    }
+}
+
+/// Held while a sidecar write may have the file out of its name.
+static ASIDE: Mutex<()> = Mutex::new(());
+
+/// Goes up as a write takes `ASIDE` and again as it's done, so it's odd in between.
+static ASIDES: AtomicU64 = AtomicU64::new(0);
+
+/// Does `look`, and does it again when it `missed` and a write may have had the file out of its name
+/// meanwhile, as `trade_aside` does. The second look waits until the name is back.
+pub(crate) fn look_past_a_move<T>(look: impl Fn() -> T, missed: impl FnOnce(&T) -> bool) -> T {
+    let before = ASIDES.load(Ordering::SeqCst);
+    let found = look();
+    let still = before.is_multiple_of(2) && ASIDES.load(Ordering::SeqCst) == before;
+    if still || !missed(&found) {
+        return found;
+    }
+    let _moved = ASIDE.lock().unwrap_or_else(PoisonError::into_inner);
+    look()
+}
+
+/// How `trade` went.
+enum Trade {
+    /// The new file has the name, and the old one is kept until this is dropped.
+    Done(Kept),
+    /// Nothing was written. Another app has saved under the name, and that save has it now.
+    Refused,
+    /// The old file went before it could be looked at, so the new one still has to be placed.
+    Gone(TempFile),
+}
+
+/// Gives the new file `temp` the name `path`, in the place of the old file there. `is_old` is asked
+/// of the old file once it's out of that name, and answers whether it's still the one to replace.
+/// When it isn't, it gets its name back.
+fn trade(
+    temp: TempFile,
+    path: &Path,
+    is_old: impl Fn(&Path) -> io::Result<bool>,
+) -> io::Result<Trade> {
+    // Taken before the swap, to know the new file by.
+    let (new, sum) = (Stamp::of_meta(&temp.file().metadata()?), temp.sum);
     match swap(&temp.path, path) {
         Ok(()) => {
             // Synced here, so the new name is safe before the old file is deleted.
             sync_folder(path);
             // The hidden name is the old file's now, and dropping `temp` deletes it.
-            if old.is_unchanged(&temp.path).unwrap_or(false) {
-                return Ok(true);
+            if is_old(&temp.path).unwrap_or(false) {
+                return Ok(Trade::Done(Kept(Some(temp))));
             }
-            Kept(Some(temp)).put_back(path, &old.meta.permissions(), contents, |at| {
+            swap_back(temp, path, |at| {
                 if Stamp::of_meta(&fs::symlink_metadata(at)?) != new {
                     return Ok(false);
                 }
                 // An app can write into the new file too and leave its size and time. The swap
                 // back would delete that, so the error keeps both files (#608).
-                match File::open(at) {
-                    // The new file has the old one's permissions, which may not let Cerno read it.
-                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(true),
-                    file => match sum_of(file?)? == sum {
-                        true => Ok(true),
-                        false => Err(io::Error::other("another app wrote into both files")),
-                    },
+                match has_sum(at, sum)? {
+                    true => Ok(true),
+                    false => Err(io::Error::other("another app wrote into both files")),
                 }
             })?;
-            Ok(false)
+            Ok(Trade::Refused)
         }
-        Err(e) if e == Errno::NOENT => Ok(place_unless_taken(&mut temp, path)?.is_some()),
-        Err(e) if CANT_REFUSE.contains(&e) => replace_aside(temp, path, old),
+        Err(e) if e == Errno::NOENT => Ok(Trade::Gone(temp)),
+        Err(e) if CANT_REFUSE.contains(&e) => trade_aside(temp, path, new, is_old),
         Err(e) => Err(e.into()),
     }
 }
 
-/// Does what `replace_unless_saved` does on a disk that can't swap two files, such as an NFS one on
-/// Linux. The old file goes into a hidden folder first, where it's looked at, and the new one gets
-/// its name only while nothing else has it (D-210 gives the one exception). So the name is missing
-/// for a moment. After a kill in that moment, the old file stays in the hidden folder, and
-/// `bring_back` gives it its name only when Cerno scans the folder as a shoot.
-fn replace_aside(mut temp: TempFile, path: &Path, old: Old) -> io::Result<bool> {
+/// Whether the file at `at` has the bytes that sum to `sum`. One that Cerno can't read counts as
+/// having them, since a new file has the old one's permissions, which may not let Cerno read it.
+fn has_sum(at: &Path, sum: u64) -> io::Result<bool> {
+    match File::open(at) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(true),
+        file => Ok(sum_of(file?)? == sum),
+    }
+}
+
+/// Gives the file that `temp` traded names with its name back, as long as `is_new` says of the file at
+/// `path` that it's still the one that took its place.
+///
+/// After an error, nothing is deleted. The other file is then under the hidden name in the error.
+fn swap_back(
+    temp: TempFile,
+    path: &Path,
+    is_new: impl Fn(&Path) -> io::Result<bool>,
+) -> io::Result<()> {
+    let back = || -> io::Result<()> {
+        if !is_new(path)? {
+            return Ok(());
+        }
+        #[cfg(test)]
+        hooks::run(&hooks::BEFORE_REPLACE, path);
+        match swap(&temp.path, path) {
+            Err(e) if e == Errno::NOENT => return Ok(()),
+            swapped => swapped?,
+        }
+        if !is_new(&temp.path)? {
+            // Another app saved it just before the swap.
+            swap(&temp.path, path)?;
+        }
+        Ok(())
+    };
+    if let Err(e) = back() {
+        let hidden = temp.keep();
+        let why = format!("{e}, and the other version is now {}", hidden.display());
+        return Err(io::Error::new(e.kind(), why));
+    }
+    sync_folder(path);
+    Ok(())
+}
+
+/// Does what `trade` does on a disk that can't swap two files, such as an NFS one on Linux. The old
+/// file goes into a hidden folder first, where it's looked at, and the new one gets its name only
+/// while nothing else has it (D-210 gives the one exception). So the name is missing for a moment.
+/// After a kill in that moment, the old file stays in the hidden folder, and `bring_back` gives it its
+/// name only when Cerno scans the folder as a shoot.
+fn trade_aside(
+    mut temp: TempFile,
+    path: &Path,
+    new: Stamp,
+    is_old: impl Fn(&Path) -> io::Result<bool>,
+) -> io::Result<Trade> {
+    let sum = temp.sum;
     let mut written = false;
     let removed = remove_if(path, |hidden| {
-        // Moved in here, so it's closed before the delete. An NFS disk would keep a file that is open.
-        let old = old;
-        if !old.is_unchanged(hidden)? {
+        // Moved in here, so what it holds open is closed before the delete. An NFS disk would keep
+        // that file.
+        let is_old = is_old;
+        if !is_old(hidden)? {
             return Ok(false);
         }
         // The old file goes either way. A file that another app has saved under the name meanwhile
@@ -326,27 +418,30 @@ fn replace_aside(mut temp: TempFile, path: &Path, old: Old) -> io::Result<bool> 
         let placed = place_unless_taken(&mut temp, path)?;
         // Looked at again, since an app that has the old file open can write into it while the new
         // one takes the name (#608).
-        if !old.is_unchanged(hidden)? {
+        if !is_old(hidden)? {
             // The new file goes, so that the old one can have its name back.
-            if let Some(placed) = placed {
-                match remove_unchanged(path, placed) {
+            if placed {
+                let is_new = |there: &Path| {
+                    let stamp = Stamp::of_meta(&fs::symlink_metadata(there)?);
+                    Ok(stamp.same_content(new) && has_sum(there, sum)?)
+                };
+                match remove_if(path, is_new) {
                     // `NotFound` means it has gone already. Passed on, it would read below as the
                     // old file having gone.
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                    _ => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    removed => or_changed(removed)?,
                 }
             }
             return Ok(false);
         }
-        written = placed.is_some();
+        written = placed;
         Ok(true)
     });
     match removed {
-        Ok(_) => Ok(written),
+        Ok(_) if written => Ok(Trade::Done(Kept(None))),
+        Ok(_) => Ok(Trade::Refused),
         // It went before it could be moved.
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            Ok(place_unless_taken(&mut temp, path)?.is_some())
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Trade::Gone(temp)),
         Err(e) => Err(e),
     }
 }
@@ -402,53 +497,56 @@ impl Old {
     }
 }
 
-/// Gives `temp` the name `path`, unless another file has it by now. Gives the file when it did.
-fn place_unless_taken(temp: &mut TempFile, path: &Path) -> io::Result<Option<Held>> {
-    match temp.place(path) {
-        Ok(placed) => {
+/// Gives `temp` the name `path`, unless another file has it by now. Gives whether it did.
+fn place_unless_taken(temp: &mut TempFile, path: &Path) -> io::Result<bool> {
+    // Closed first. An NFS disk keeps a hidden copy of an open file whose name goes, and so the hidden
+    // folder that the name went into.
+    temp.file = None;
+    match rename(&temp.path, path, None) {
+        Ok(_) => {
+            temp.renamed = true;
             sync_folder(path);
-            Ok(Some(placed))
+            Ok(true)
         }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
         // Some disks report a file saved just now this way. Unlike a name that Cerno has only
         // claimed, it holds something.
         Err(e)
             if e.to_string() == new_name_taken().to_string()
                 && fs::symlink_metadata(path).is_ok_and(|there| there.len() > 0) =>
         {
-            Ok(None)
+            Ok(false)
         }
         Err(e) => Err(e),
     }
 }
 
-/// Does what `replace` does to a file that is there, and keeps the old one until the result is dropped.
-/// None means that nothing was written, because `still_wanted` said no or the file has gone.
+/// Does what `replace_unless_saved` does to a file that is there, and keeps the old one until the
+/// result is dropped. `is_old` is asked of the old file, as `trade` says. None means that nothing was
+/// written, because `still_wanted` or `is_old` said no, or because the file has gone.
 pub(crate) fn replace_keeping(
     path: &Path,
     permissions: &fs::Permissions,
     contents: &[u8],
     still_wanted: impl FnOnce() -> io::Result<bool>,
+    is_old: impl Fn(&Path) -> io::Result<bool>,
 ) -> io::Result<Option<Kept>> {
-    let mut temp = TempFile::holding(folder_of(path), Some(permissions), contents)?;
+    let temp = TempFile::holding(folder_of(path), Some(permissions), contents)?;
     if !still_wanted()? {
         return Ok(None);
     }
     #[cfg(test)]
     hooks::run(&hooks::BEFORE_REPLACE, path);
-    let kept = match swap(&temp.path, path) {
-        // The hidden name is the old file's now.
-        Ok(()) => Kept(Some(temp)),
-        Err(e) if e == Errno::NOENT => return Ok(None),
-        Err(e) if CANT_REFUSE.contains(&e) => {
-            fs::rename(&temp.path, path)?;
-            temp.renamed = true;
-            Kept(None)
-        }
-        Err(e) => return Err(e.into()),
-    };
-    sync_folder(path);
-    Ok(Some(kept))
+    // These are the sidecar's writes, so `look_past_a_move` waits for them.
+    let moving = ASIDE.lock().unwrap_or_else(PoisonError::into_inner);
+    ASIDES.fetch_add(1, Ordering::SeqCst);
+    let traded = trade(temp, path, is_old);
+    ASIDES.fetch_add(1, Ordering::SeqCst);
+    drop(moving);
+    Ok(match traded? {
+        Trade::Done(kept) => Some(kept),
+        Trade::Refused | Trade::Gone(_) => None,
+    })
 }
 
 /// Has two files trade names in one step, so neither name is ever missing.
@@ -478,33 +576,14 @@ impl Kept {
         contents: &[u8],
         is_new: impl Fn(&Path) -> io::Result<bool>,
     ) -> io::Result<()> {
-        let Some(temp) = self.0 else {
-            return replace(path, Some(permissions), contents, || is_new(path)).map(drop);
-        };
-        let swap_back = || {
-            if !is_new(path)? {
-                return Ok(());
+        match self.0 {
+            Some(temp) => swap_back(temp, path, is_new),
+            // Only a disk that can't swap two files keeps none.
+            None => {
+                let still = || is_new(path);
+                replace_keeping(path, permissions, contents, still, &is_new).map(drop)
             }
-            #[cfg(test)]
-            hooks::run(&hooks::BEFORE_REPLACE, path);
-            match swap(&temp.path, path) {
-                Err(e) if e == Errno::NOENT => return Ok(()),
-                swapped => swapped?,
-            }
-            if !is_new(&temp.path)? {
-                // Another app saved it just before the swap.
-                swap(&temp.path, path)?;
-            }
-            Ok(())
-        };
-        let result: io::Result<()> = swap_back();
-        if let Err(e) = result {
-            let hidden = temp.keep();
-            let why = format!("{e}, and the other version is now {}", hidden.display());
-            return Err(io::Error::new(e.kind(), why));
         }
-        sync_folder(path);
-        Ok(())
     }
 }
 
@@ -572,7 +651,8 @@ fn copy_permissions(file: &File, permissions: &fs::Permissions) {
 /// into place.
 pub(crate) struct TempFile {
     path: PathBuf,
-    file: File,
+    /// None once `place_unless_taken` has closed it.
+    file: Option<File>,
     /// The sum of what Cerno wrote in it.
     sum: u64,
     renamed: bool,
@@ -601,7 +681,7 @@ impl TempFile {
                 Ok(file) => {
                     return Ok(TempFile {
                         path,
-                        file,
+                        file: Some(file),
                         sum: 0,
                         renamed: false,
                     });
@@ -610,6 +690,10 @@ impl TempFile {
                 Err(e) => return Err(e),
             }
         }
+    }
+
+    fn file(&self) -> &File {
+        self.file.as_ref().expect("it's open until it's placed")
     }
 
     /// A hidden name in `folder` that this run hasn't used yet. `is_temp_name` knows it again.
@@ -626,11 +710,11 @@ impl TempFile {
         contents: &[u8],
     ) -> io::Result<TempFile> {
         let mut temp = TempFile::new(folder, permissions.is_some())?;
-        temp.sum = copy_summed(contents, &mut temp.file)?.1;
+        temp.sum = copy_summed(contents, &mut temp.file())?.1;
         if let Some(permissions) = permissions {
-            copy_permissions(&temp.file, permissions);
+            copy_permissions(temp.file(), permissions);
         }
-        temp.file.sync_all()?;
+        temp.file().sync_all()?;
         Ok(temp)
     }
 
@@ -639,8 +723,8 @@ impl TempFile {
     pub(crate) fn place(&mut self, path: &Path) -> io::Result<Held> {
         let held = Held {
             version: Version::of(&self.path)?,
-            mode: self.file.metadata()?.mode(),
-            file: self.file.try_clone()?,
+            mode: self.file().metadata()?.mode(),
+            file: self.file().try_clone()?,
             sum: self.sum,
             gone: false,
         };
@@ -739,7 +823,7 @@ pub(crate) struct Copied {
 /// is left of the copy.
 pub(crate) fn copy_beside(from: &Path, folder: &Path) -> io::Result<Copied> {
     let mut temp = TempFile::new(folder, true)?;
-    let original = copy_into(from, &mut temp.file)?;
+    let original = copy_into(from, temp.file.as_mut().expect("it was just made"))?;
     temp.sum = original.sum;
     Ok(Copied { temp, original })
 }
@@ -1788,6 +1872,24 @@ pub(crate) mod tests {
         (File::options().write(true).open(path))
             .and_then(|file| file.set_modified(saved))
             .unwrap();
+    }
+
+    /// An NFS disk would leave a hidden folder behind for an open one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_file_is_closed_before_its_hidden_name_goes() {
+        hooks::ONLY_LINKS.set(true);
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a");
+        let (tell, told) = std::sync::mpsc::channel();
+        hooks::on_copy(move |new| {
+            let folder = fs::canonicalize(folder_of(new)).unwrap();
+            let open = fs::read_dir("/proc/self/fd").unwrap();
+            let here = open.filter_map(|fd| fs::read_link(fd.ok()?.path()).ok());
+            let _ = tell.send(here.filter(|file| file.starts_with(&folder)).count());
+        });
+        assert!(replace_unless_saved(&path, None, b"new", || Ok(true)).unwrap());
+        assert_eq!(told.try_recv(), Ok(0));
     }
 
     #[test]

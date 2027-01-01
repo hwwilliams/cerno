@@ -80,7 +80,12 @@ When one of the fields is missing or can't be read, the photo counts as having n
 ## When Cerno writes it
 
 - **On every change.** Cerno writes the sidecar as soon as a mark, crop, border or turn changes. The write runs in the background, and closing the window waits for it.
-- **Whole or not at all.** Cerno writes the new sidecar to a hidden file in the same folder. That file then takes the old one's place in one step. A crash leaves either the old sidecar or the new one.
+- **Whole or not at all.** Cerno writes the new sidecar to a hidden file in the same folder. That file then takes the old one's place in one step. A crash leaves either the old sidecar or the new one. The exceptions are the disks in the next point.
+- **Never over a save from another app.** Another app can save the sidecar after Cerno has read it. Cerno looks again just before it writes, and once more at the old file after the new one has its name. When the other app has saved, its file stays, and Cerno makes its change to that one. A sidecar that appears where there was none is kept the same way.
+  - Some disks can't swap two files in one step, such as many network drives. There Cerno moves the old sidecar into a hidden folder, looks at it there, and gives the new one the name only while no other file has it. Cerno's own reads wait for the name to come back. Another app that looks in that moment finds no sidecar.
+  - On such a disk, another app that has the old sidecar open can still save into it while the new one takes the name. Cerno then removes its new file, gives the old one its name back, and makes its change again on top of it.
+  - A Cerno that is killed while the old sidecar is aside leaves it in the hidden folder. It gets its name back when Cerno next opens the folder that holds the file, which for a link is the folder of the file it leads to.
+  - The kind of disk that D-210 describes, such as an exFAT card on a Mac, can't refuse to replace a file. An empty file takes the name first, and the sidecar is then renamed over it, so a file that another app saves between the last look and that rename is replaced. A kill at that point leaves the empty file, which Cerno can't read as a sidecar. The old sidecar is still in the hidden folder, and it comes back once you delete the empty file and open the folder again.
 - **Only when needed.** A photo that never gets a mark, crop, border or turn never gets a sidecar.
 - **Alongside other apps.** If another app already wrote the sidecar, Cerno keeps every field it doesn't own and changes only its own. Every other byte of the file stays as it was (D-85).
 - **Over another app's crop.** A new crop replaces a straight crop that another app wrote, and clearing the crop removes its fields. Other `crs:` fields stay.
@@ -90,7 +95,7 @@ When one of the fields is missing or can't be read, the photo counts as having n
 - **When the photo goes away during the write.** Another app can move or delete the photo's files while Cerno writes the sidecar. The window then says that the photo isn't there any more.
   - Cerno puts the old sidecar back, so nothing that other apps saved in it is lost. That can leave a sidecar without its photo.
   - A sidecar that this write created is deleted. It stays when the photo is a link to a file that can't be found, since that file's disk may only be disconnected.
-  - A sidecar that went away with its photo doesn't come back. The exception is a disk that can't swap two files in one step, such as some network drives. The old sidecar can then stay behind there.
+  - A sidecar that went away with its photo doesn't come back.
   - A sidecar that Cerno created is still deleted when the write clears the last thing in it.
   - A sidecar that another app has changed since the write stays as it is.
 - **Through a link.** A sidecar that is a link to a file is written through the link. Cerno never deletes a sidecar through a link, and empties one it created instead (D-91).
