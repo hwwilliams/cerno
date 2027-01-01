@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 
-use cerno_core::{Cache, Photo, Rgb, THUMBNAIL_SIZE, make_thumbnail};
+use cerno_core::{Cache, Photo, Rgb, THUMBNAIL_SIZE, linked_drives, make_thumbnail};
 use eframe::egui;
 
+use crate::away::Routes;
 use crate::generations::Generations;
 
 /// Set by a test to make the next thumbnail's worker panic, as a damaged file can (D-154).
@@ -44,6 +45,7 @@ pub struct Thumbs {
     /// for.
     long: f32,
     pixels_per_point: f32,
+    /// The first workers. Those of linked drives aren't waited for, since a drive may never answer.
     workers: Vec<JoinHandle<()>>,
 }
 
@@ -60,10 +62,23 @@ struct Shared {
     wake: Condvar,
 }
 
+/// What a worker needs besides the queue. The workers of linked drives get a copy.
+#[derive(Clone)]
+struct Maker {
+    shared: Arc<Shared>,
+    cache: Option<Arc<Cache>>,
+    send: mpsc::Sender<Done>,
+    ctx: egui::Context,
+    /// How many workers each set of drives gets.
+    workers: usize,
+}
+
 #[derive(Default)]
 struct Queue {
     /// The photos to make. The next one is last.
     wanted: Vec<Job>,
+    /// Which workers make each photo's thumbnail.
+    routes: Routes,
     /// The keys of the photos being made, and of those made and not yet taken in by `poll`.
     making: HashSet<PathBuf>,
     /// Leaves out the thumbnails asked for before the window started over or their photo turned
@@ -114,16 +129,14 @@ impl Thumbs {
             wake: Condvar::new(),
         });
         let (send, done) = mpsc::channel();
-        let workers = (0..workers)
-            .map(|i| {
-                let (shared, cache, send, ctx) =
-                    (shared.clone(), cache.clone(), send.clone(), ctx.clone());
-                thread::Builder::new()
-                    .name(format!("thumbnails {i}"))
-                    .spawn(move || work(&shared, cache.as_deref(), &send, &ctx))
-                    .expect("a thread for thumbnails")
-            })
-            .collect();
+        let maker = Maker {
+            shared: shared.clone(),
+            cache,
+            send: send.clone(),
+            ctx: ctx.clone(),
+            workers,
+        };
+        let workers = maker.start(Vec::new());
         Thumbs {
             ctx: ctx.clone(),
             shared,
@@ -257,13 +270,16 @@ impl Thumbs {
         self.slots.clear();
         let mut queue = lock(&self.shared);
         queue.wanted.clear();
+        queue.routes.clear();
         queue.generations.start_over();
     }
 
     /// Has the thumbnail of a photo that turned or changed made again when it's next asked for. The
     /// one from before shows until the new one comes.
     pub fn renew(&mut self, key: &Path) {
-        lock(&self.shared).generations.change(key);
+        let mut queue = lock(&self.shared);
+        queue.routes.forget(key);
+        queue.generations.change(key);
     }
 
     /// Has a thumbnail that failed made again when it's next asked for, since the photo's file may be
@@ -294,45 +310,86 @@ impl Drop for Thumbs {
     }
 }
 
-/// A worker: makes the next wanted thumbnail until the window stops.
-fn work(shared: &Shared, cache: Option<&Cache>, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
-    loop {
-        let (job, changed) = {
-            let mut queue = lock(shared);
-            loop {
-                if queue.stop {
-                    return;
-                }
-                if let Some(job) = queue.wanted.pop() {
+impl Maker {
+    /// Starts workers for the photos with links to `drives`, or for the others when there are none.
+    fn start(&self, drives: Vec<PathBuf>) -> Vec<JoinHandle<()>> {
+        let start = |i| {
+            let (maker, drives) = (self.clone(), drives.clone());
+            thread::Builder::new()
+                .name(format!("thumbnails {i}"))
+                .spawn(move || maker.work(&drives))
+        };
+        let spawned = (0..self.workers).map(start);
+        spawned
+            .filter_map(|worker| {
+                worker
+                    .inspect_err(|error| log::warn!("No thread for thumbnails: {error}"))
+                    .ok()
+            })
+            .collect()
+    }
+
+    /// A worker: makes the next wanted thumbnail of the photos of `drives` until the window stops.
+    fn work(&self, drives: &[PathBuf]) {
+        let shared = &self.shared;
+        loop {
+            let (job, changed) = {
+                let mut queue = lock(shared);
+                loop {
+                    if queue.stop {
+                        return;
+                    }
+                    // The next one is last.
+                    let mine = |job: &Job| queue.routes.takes(drives, &job.key);
+                    let Some(next) = queue.wanted.iter().rposition(mine) else {
+                        queue = shared.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
+                        continue;
+                    };
+                    let job = queue.wanted.remove(next);
                     // Its photo may be another one by now. The list asks for that one next.
                     if job.generation != queue.generations.of(&job.key) {
                         continue;
                     }
                     queue.making.insert(job.key.clone());
+                    if drives.is_empty() && !queue.routes.knows(&job.key) {
+                        // Off the lock, since the photo's own folder may be slow.
+                        drop(queue);
+                        let linked = linked_drives(&job.photo);
+                        queue = lock(shared);
+                        if queue.routes.learn(job.key.clone(), linked.clone()) {
+                            self.start(linked.clone());
+                        }
+                        if !linked.is_empty() {
+                            queue.making.remove(&job.key);
+                            let at = next.min(queue.wanted.len());
+                            queue.wanted.insert(at, job);
+                            shared.wake.notify_all();
+                            continue;
+                        }
+                    }
                     let changed = queue.generations.is_unmade(&job.key);
                     break (job, changed);
                 }
-                queue = shared.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
+            };
+            // A panic fails this photo, and the worker goes on to the next.
+            let make = || {
+                #[cfg(test)]
+                if PANIC.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    panic!("set off on purpose in a thumbnail by a test");
+                }
+                image(self.cache.as_deref(), &job.photo, job.long, changed)
+            };
+            let image = catch_unwind(AssertUnwindSafe(make)).ok().flatten();
+            let done = Done {
+                key: job.key,
+                generation: job.generation,
+                image,
+            };
+            if self.send.send(done).is_err() {
+                return;
             }
-        };
-        // A panic fails this photo, and the worker goes on to the next.
-        let make = || {
-            #[cfg(test)]
-            if PANIC.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                panic!("set off on purpose in a thumbnail by a test");
-            }
-            image(cache, &job.photo, job.long, changed)
-        };
-        let image = catch_unwind(AssertUnwindSafe(make)).ok().flatten();
-        let done = Done {
-            key: job.key,
-            generation: job.generation,
-            image,
-        };
-        if send.send(done).is_err() {
-            return;
+            self.ctx.request_repaint();
         }
-        ctx.request_repaint();
     }
 }
 
@@ -368,6 +425,7 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Queue> {
 pub(crate) mod tests {
 
     use super::*;
+    use cerno_core::test_drives::Drive;
 
     /// A photo whose JPEG is `jpeg`, alone in its own folder under `root`.
     pub(crate) fn photo(root: &Path, name: &str, jpeg: &[u8]) -> Photo {
@@ -745,7 +803,14 @@ pub(crate) mod tests {
         thumbs.renew(key(&a));
         let (send, done) = mpsc::channel();
         let (shared, ctx) = (thumbs.shared.clone(), thumbs.ctx.clone());
-        let worker = thread::spawn(move || work(&shared, None, &send, &ctx));
+        let maker = Maker {
+            shared,
+            cache: None,
+            send,
+            ctx,
+            workers: 1,
+        };
+        let worker = thread::spawn(move || maker.work(&[]));
         let made = done.recv_timeout(crate::waits::PATIENCE).unwrap();
         assert_eq!(made.key, key(&b));
         let mut queue = lock(&thumbs.shared);
@@ -757,6 +822,59 @@ pub(crate) mod tests {
         drop(queue);
         thumbs.shared.wake.notify_all();
         worker.join().unwrap();
+    }
+
+    /// Photos whose JPEGs are links into a drive of their own, and one with its JPEG in its folder.
+    fn linked() -> (Drive, tempfile::TempDir, Vec<Photo>, Photo) {
+        let tmp = tempfile::tempdir().unwrap();
+        let away = tmp.path().join("away");
+        std::fs::create_dir(&away).unwrap();
+        let linked = ["first", "second"].map(|name| {
+            let photo = photo(tmp.path(), name, &jpeg(30, 20));
+            let (link, target) = (key(&photo), away.join(name).with_extension("jpg"));
+            std::fs::rename(link, &target).unwrap();
+            std::os::unix::fs::symlink(target, link).unwrap();
+            cerno_core::pair([link.to_path_buf()]).remove(0)
+        });
+        let local = photo(tmp.path(), "local", &jpeg(30, 20));
+        (Drive::at(&away), tmp, linked.into(), local)
+    }
+
+    #[test]
+    fn a_linked_drive_that_doesnt_answer_holds_up_no_other_thumbnail() {
+        let mut thumbs = thumbs(1);
+        let (nas, _tmp, linked, local) = linked();
+        nas.stop();
+        let all: Vec<&Photo> = linked.iter().chain([&local]).collect();
+        crate::waits::until_true("the thumbnail of the local photo", || {
+            thumbs.poll();
+            thumbs.want(all.iter().map(|p| (key(p), *p)));
+            matches!(thumbs.get(key(&local)), Thumb::Ready(_))
+        });
+        assert!(matches!(thumbs.get(key(&linked[0])), Thumb::Loading));
+        nas.start();
+        load(&mut thumbs, &all);
+        assert!(matches!(thumbs.get(key(&linked[0])), Thumb::Ready(_)));
+    }
+
+    #[test]
+    fn dropping_waits_for_no_worker_of_a_linked_drive_that_doesnt_answer() {
+        let mut thumbs = thumbs(1);
+        let (nas, _tmp, linked, _) = linked();
+        nas.stop();
+        crate::waits::until_true("the thumbnail of a linked photo", || {
+            thumbs.poll();
+            thumbs.want(linked.iter().map(|p| (key(p), p)));
+            nas.waiting() > 0
+        });
+        let (send, closed) = mpsc::channel();
+        thread::spawn(move || {
+            drop(thumbs);
+            send.send(())
+        });
+        closed
+            .recv_timeout(crate::waits::PATIENCE)
+            .expect("it waits for the drive");
     }
 
     #[test]

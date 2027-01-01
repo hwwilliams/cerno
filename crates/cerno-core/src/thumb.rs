@@ -154,6 +154,7 @@ pub fn make_thumbnail(photo: &Photo) -> io::Result<Thumbnail> {
 /// Makes the photo's thumbnail as `make_thumbnail` does, turned by the orientation `turned`, or by
 /// the camera's when that's None.
 pub(crate) fn make_turned(photo: &Photo, turned: Option<u16>) -> io::Result<Thumbnail> {
+    photo.images().for_each(crate::links::wait_for_drive);
     if let Some((format, path)) = photo.view_only() {
         return view_only_thumbnail(format, path);
     }

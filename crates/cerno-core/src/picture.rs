@@ -172,6 +172,7 @@ fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
 /// `load_picture` turns its preview, and `sharpened` or not (D-108). It takes about a second, and is
 /// for more than the preview holds (`Picture::preview`).
 pub fn develop_picture(photo: &Photo, wanted: Size, sharpened: bool) -> io::Result<Picture> {
+    photo.images().for_each(links::wait_for_drive);
     timed(photo, "develop", || develop(photo, wanted, sharpened))
 }
 

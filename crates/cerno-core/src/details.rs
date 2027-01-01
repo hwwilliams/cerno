@@ -85,6 +85,7 @@ impl Frame {
 /// JPEG that an editor may have turned. A photo with no EXIF gives no details. When a file can't be
 /// read and no other gives any, it's an error.
 pub fn shot_details(photo: &Photo) -> io::Result<ShotDetails> {
+    photo.images().for_each(crate::links::wait_for_drive);
     details_with(photo, |_, read| read())
 }
 

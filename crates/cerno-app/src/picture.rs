@@ -13,9 +13,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 
-use cerno_core::{MOST_CAMERA_PIXELS, MOST_PIXELS, Photo, Size, develop_picture, load_picture};
+use cerno_core::{
+    MOST_CAMERA_PIXELS, MOST_PIXELS, Photo, Size, develop_picture, linked_drives, load_picture,
+};
 use eframe::{egui, egui_wgpu};
 
+use crate::away::Routes;
 use crate::clipped::{self, SeeThrough};
 use crate::generations::Generations;
 
@@ -58,6 +61,7 @@ pub struct Picture {
     /// Leaves out the pictures asked for before the window started over or their photo turned
     /// or changed.
     generations: Generations,
+    /// The first workers. Those of linked drives aren't waited for, since a drive may never answer.
     workers: Vec<JoinHandle<()>>,
 }
 
@@ -121,6 +125,16 @@ struct Shared {
     wake: Condvar,
 }
 
+/// What a worker needs besides the slot. The workers of linked drives get a copy.
+#[derive(Clone)]
+struct Maker {
+    shared: Arc<Shared>,
+    send: mpsc::Sender<Done>,
+    ctx: egui::Context,
+    /// The workers each set of drives gets, one for each of these.
+    kinds: Vec<Kind>,
+}
+
 #[derive(Default)]
 struct Slot {
     /// The pictures to load. The next one is last.
@@ -129,6 +143,8 @@ struct Slot {
     develop: Option<Job>,
     /// The pictures being made, or made and not yet taken in by `poll`.
     making: Vec<Asked>,
+    /// Which workers make each photo's pictures.
+    routes: Routes,
     stop: bool,
 }
 
@@ -272,16 +288,13 @@ impl Picture {
             wake: Condvar::new(),
         });
         let (send, done) = mpsc::channel();
-        let workers = kinds
-            .into_iter()
-            .map(|kind| {
-                let (shared, send, ctx) = (shared.clone(), send.clone(), ctx.clone());
-                thread::Builder::new()
-                    .name(format!("pictures, {kind:?}"))
-                    .spawn(move || work(kind, &shared, &send, &ctx))
-                    .expect("a thread for pictures")
-            })
-            .collect();
+        let maker = Maker {
+            shared: shared.clone(),
+            send: send.clone(),
+            ctx: ctx.clone(),
+            kinds,
+        };
+        let workers = maker.start(Vec::new());
         Picture {
             ctx: ctx.clone(),
             shared,
@@ -664,6 +677,7 @@ impl Picture {
         let mut slot = lock(&self.shared);
         slot.load.clear();
         slot.develop = None;
+        slot.routes.clear();
     }
 
     /// Has the picture of a photo that turned or changed load again when it's next asked for. The one
@@ -672,6 +686,7 @@ impl Picture {
         self.undevelopable.remove(key);
         self.huge.remove(key);
         self.generations.change_uncached(key);
+        lock(&self.shared).routes.forget(key);
     }
 
     /// Has a picture that failed load again when it's next asked for, since the photo's file may be
@@ -712,38 +727,93 @@ impl Drop for Picture {
     }
 }
 
-/// A worker: makes the next waiting picture of its `kind`, until the window stops.
-fn work(kind: Kind, shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
-    loop {
-        let job = {
-            let mut slot = lock(shared);
-            loop {
-                if slot.stop {
-                    return;
-                }
-                let job = match kind {
-                    Kind::Load => slot.load.pop(),
-                    Kind::Develop => slot.develop.take(),
-                };
-                if let Some(job) = job {
+impl Maker {
+    /// Starts workers for the photos with links to `drives`, or for the others when there are none.
+    fn start(&self, drives: Vec<PathBuf>) -> Vec<JoinHandle<()>> {
+        let start = |&kind: &Kind| {
+            let (maker, drives) = (self.clone(), drives.clone());
+            thread::Builder::new()
+                .name(format!("pictures, {kind:?}"))
+                .spawn(move || maker.work(kind, &drives))
+        };
+        let spawned = self.kinds.iter().map(start);
+        spawned
+            .filter_map(|worker| {
+                worker
+                    .inspect_err(|error| log::warn!("No thread for pictures: {error}"))
+                    .ok()
+            })
+            .collect()
+    }
+
+    /// A worker: makes the next waiting picture of its `kind` for the photos of `drives`, until the
+    /// window stops.
+    fn work(&self, kind: Kind, drives: &[PathBuf]) {
+        let shared = &self.shared;
+        loop {
+            let job = {
+                let mut slot = lock(shared);
+                loop {
+                    if slot.stop {
+                        return;
+                    }
+                    let next = {
+                        let slot = &mut *slot;
+                        let mine = |job: &Job| slot.routes.takes(drives, &job.asked.key);
+                        match kind {
+                            // The next one is last.
+                            Kind::Load => (slot.load.iter().rposition(mine))
+                                .map(|at| (at, slot.load.remove(at))),
+                            Kind::Develop => {
+                                slot.develop.take_if(|job| mine(job)).map(|job| (0, job))
+                            }
+                        }
+                    };
+                    let Some((at, job)) = next else {
+                        slot = shared.wake.wait(slot).unwrap_or_else(|e| e.into_inner());
+                        continue;
+                    };
                     slot.making.push(job.asked.clone());
+                    if drives.is_empty() && !slot.routes.knows(&job.asked.key) {
+                        // Off the lock, since the photo's own folder may be slow.
+                        drop(slot);
+                        let linked = linked_drives(&job.photo);
+                        slot = lock(shared);
+                        if slot.routes.learn(job.asked.key.clone(), linked.clone()) {
+                            self.start(linked.clone());
+                        }
+                        if !linked.is_empty() {
+                            if let Some(i) = slot.making.iter().position(|a| *a == job.asked) {
+                                slot.making.swap_remove(i);
+                            }
+                            match kind {
+                                Kind::Load => {
+                                    let at = at.min(slot.load.len());
+                                    slot.load.insert(at, job);
+                                }
+                                // A frame since may have asked for another photo's.
+                                Kind::Develop => _ = slot.develop.get_or_insert(job),
+                            }
+                            shared.wake.notify_all();
+                            continue;
+                        }
+                    }
                     break job;
                 }
-                slot = shared.wake.wait(slot).unwrap_or_else(|e| e.into_inner());
+            };
+            // A panic fails this picture, and the worker goes on to the next.
+            let image = catch_unwind(AssertUnwindSafe(|| image(&job)))
+                .ok()
+                .flatten();
+            let done = Done {
+                asked: job.asked,
+                image,
+            };
+            if self.send.send(done).is_err() {
+                return;
             }
-        };
-        // A panic fails this picture, and the worker goes on to the next.
-        let image = catch_unwind(AssertUnwindSafe(|| image(&job)))
-            .ok()
-            .flatten();
-        let done = Done {
-            asked: job.asked,
-            image,
-        };
-        if send.send(done).is_err() {
-            return;
+            self.ctx.request_repaint();
         }
-        ctx.request_repaint();
     }
 }
 
@@ -785,6 +855,7 @@ pub(crate) fn context_with_textures(side: usize) -> egui::Context {
 mod tests {
 
     use super::*;
+    use cerno_core::test_drives::Drive;
 
     /// A photo whose JPEG is a `width` × `height` red picture, alone in its own folder.
     fn photo(root: &Path, name: &str, width: usize, height: usize) -> (PathBuf, Photo) {
@@ -822,6 +893,89 @@ mod tests {
             true
         });
         size
+    }
+
+    /// A photo whose JPEG is a link into a drive of its own, and one with its JPEG in its folder.
+    fn linked() -> (Drive, tempfile::TempDir, (PathBuf, Photo), (PathBuf, Photo)) {
+        let tmp = tempfile::tempdir().unwrap();
+        let away = tmp.path().join("away");
+        std::fs::create_dir(&away).unwrap();
+        let (link, _) = photo(tmp.path(), "linked", 30, 20);
+        let target = away.join("a.jpg");
+        std::fs::rename(&link, &target).unwrap();
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        let linked = (link.clone(), cerno_core::pair([link]).remove(0));
+        let local = photo(tmp.path(), "local", 30, 20);
+        (Drive::at(&away), tmp, linked, local)
+    }
+
+    #[test]
+    fn a_linked_drive_that_doesnt_answer_holds_up_no_other_picture() {
+        let mut picture = Picture::with_workers(&egui::Context::default(), vec![Kind::Load]);
+        let (nas, _tmp, linked, local) = linked();
+        nas.stop();
+        let wanted = [(&linked.0, &linked.1), (&local.0, &local.1)].map(|(key, photo)| Wanted {
+            key,
+            photo,
+            size: px(100),
+        });
+        crate::waits::until_true("the picture of the local photo", || {
+            picture.poll();
+            picture.want(&wanted, 1);
+            matches!(picture.get(&local.0), Shown::Ready(_))
+        });
+        assert!(matches!(picture.get(&linked.0), Shown::Loading));
+        // Nor does closing wait for the drive.
+        let (send, closed) = mpsc::channel();
+        thread::spawn(move || {
+            drop(picture);
+            send.send(())
+        });
+        closed
+            .recv_timeout(crate::waits::PATIENCE)
+            .expect("it waits for the drive");
+    }
+
+    #[test]
+    fn a_raw_on_a_linked_drive_that_doesnt_answer_holds_up_no_other_raw() {
+        let picture = Picture::with_workers(&egui::Context::default(), vec![Kind::Develop]);
+        let (nas, _tmp, linked, local) = linked();
+        nas.stop();
+        // As `want` asks. Neither has a raw, so each fails once it's tried.
+        let ask = |(key, photo): &(PathBuf, Photo)| {
+            let asked = Asked {
+                key: key.clone(),
+                size: px(100),
+                kind: Kind::Develop,
+                sharpen: false,
+                generation: 0,
+            };
+            let photo = photo.clone();
+            lock(&picture.shared).develop = Some(Job { asked, photo });
+            picture.shared.wake.notify_all();
+        };
+        ask(&linked);
+        crate::waits::until_true("the development of the linked raw", || nas.waiting() > 0);
+        ask(&local);
+        let done = picture.done.recv_timeout(crate::waits::PATIENCE).unwrap();
+        assert_eq!(done.asked.key, local.0);
+        nas.start();
+    }
+
+    #[test]
+    fn a_picture_on_a_linked_drive_loads_once_it_answers() {
+        let mut picture = Picture::with_workers(&egui::Context::default(), vec![Kind::Load]);
+        let (nas, _tmp, linked, _) = linked();
+        nas.stop();
+        let wanted = [Wanted {
+            key: &linked.0,
+            photo: &linked.1,
+            size: px(100),
+        }];
+        picture.want(&wanted, 1);
+        crate::waits::until_true("the read of the linked picture", || nas.waiting() > 0);
+        nas.start();
+        assert_eq!(wait(&mut picture, &linked.0), Some([30, 20]));
     }
 
     /// Pictures with no workers, so a test does their work.
