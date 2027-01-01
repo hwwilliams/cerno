@@ -260,9 +260,9 @@ fn undo_for_a_photo_that_is_gone_from_another_folder_opens_that_folder() {
 
 #[test]
 fn undo_for_a_photo_whose_folder_is_gone_keeps_the_view() {
-    // The marked photos' folder, the folder open when it's deleted, and how many photos were marked.
-    // A subfolder leaves the tree when it's deleted. The top folder stays in it, with an error.
-    for (folder, open, marked) in [("day1", "day2", 1), ("day1", "day2", 2), ("", "day2", 1)] {
+    // The marked photos' folder, and how many of its photos are marked. A subfolder leaves the tree
+    // when it's deleted. The top folder stays in it, with an error.
+    for (folder, marked) in [("day1", 1), ("day1", 2), ("", 1)] {
         let tmp = shoot(&[
             "top/a.jpg",
             "top/day1/b.jpg",
@@ -271,7 +271,7 @@ fn undo_for_a_photo_whose_folder_is_gone_keeps_the_view() {
             "top/day2/e.jpg",
         ]);
         let top = tmp.path().join("top");
-        let (folder, open) = (top.join(folder), top.join(open));
+        let (folder, open) = (top.join(folder), top.join("day2"));
         let case = format!("{} with {marked}", folder.display());
         let mut app = with_picks(&top);
         app.select_folder(folder.clone());
