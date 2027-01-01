@@ -51,7 +51,7 @@ const RETRY_MOST: Duration = Duration::from_secs(30);
 /// It's longer after a look that took long, as on a network drive that stopped answering.
 const CHECK: Duration = Duration::from_secs(5);
 
-/// How long until Cerno looks again at the files that sidecars link to. It's longer after a look that
+/// How long until Cerno looks again at the files that photos and sidecars link to. It's longer after a look that
 /// took long, too.
 const LOOK: Duration = Duration::from_secs(5);
 
@@ -99,7 +99,7 @@ pub(crate) enum Message {
     Lost,
     /// Cerno itself changed what these folders hold, and is done.
     ReadAgain(Vec<PathBuf>),
-    /// The files that sidecars link to have been looked at.
+    /// The files that photos and sidecars link to have been looked at.
     Looked(Looked),
     Stop,
 }
@@ -131,7 +131,7 @@ struct Watching {
     root_saved: Option<SystemTime>,
     /// The numbers of the drives the tree is on, and whether each is a network drive.
     drives: HashMap<u64, bool>,
-    /// The sidecars that are links, whose files the system says nothing about.
+    /// The photo files and sidecars that are links, whose files the system says nothing about.
     links: Links,
 }
 
@@ -190,9 +190,7 @@ impl Watching {
     /// Lists `folder`, which `add` has seen to.
     fn list_watched(&mut self, folder: &Path) -> io::Result<Listing> {
         let mut listing = list(folder);
-        let linked = listing
-            .as_mut()
-            .map(|l| std::mem::take(&mut l.linked_sidecars));
+        let linked = listing.as_mut().map(|l| std::mem::take(&mut l.links));
         self.links.note(folder, linked.unwrap_or_default());
         listing
     }
@@ -334,8 +332,8 @@ impl Watching {
     }
 }
 
-/// The sidecars that are links to files. The system tells of a change to the link, and not of one to
-/// the file it leads to, which can be anywhere. Watching those files' folders could reach the system's
+/// The photo files and sidecars that are links. The system tells of a change to a link, and not of one
+/// to the file it leads to, which can be anywhere. Watching those files' folders could reach the system's
 /// limit on watched folders, so Cerno looks at the files now and then.
 struct Links {
     /// Those of each folder that has any, and the file each one leads to as last looked at. None when
@@ -349,7 +347,7 @@ struct Links {
     send: Sender<Message>,
 }
 
-/// What a look at the files that sidecars link to found.
+/// What a look at the files that links lead to found.
 #[derive(Debug)]
 pub(crate) struct Looked {
     /// The links that lead to another file than before, to a changed one, or to none any more. Those
@@ -375,7 +373,7 @@ impl Links {
             return;
         }
         // One known already keeps what it had. If its file changed since, the next look finds that. One
-        // that leads nowhere now has its sidecar left out, so its file is news again once it's back.
+        // that leads nowhere now has its file left out, so that is news again once it's back.
         let linked = linked.into_iter().map(|(path, now)| {
             let file = old.get(&path).map_or(now, |old| now.and(*old));
             (path, file)
@@ -383,7 +381,7 @@ impl Links {
         self.folders.insert(folder.to_path_buf(), linked.collect());
     }
 
-    /// When to look next. None when no sidecar is a link, or a look is still going on.
+    /// When to look next. None when there are no links, or a look is still going on.
     fn due(&self) -> Option<Instant> {
         (!self.folders.is_empty() && !self.looking).then_some(self.at)
     }
@@ -417,7 +415,7 @@ impl Links {
 
     /// Takes in what a look found. Gives the links that are still there and lead to something else now.
     /// An error is no news, as when a network drive doesn't answer. The file is news once it can be
-    /// looked at again, since the sidecar may have been read meanwhile.
+    /// looked at again, since it may have been read meanwhile.
     fn take_in(&mut self, looked: Looked) -> Vec<PathBuf> {
         self.looking = false;
         self.at = Instant::now() + LOOK.max(4 * looked.took);
@@ -771,7 +769,7 @@ impl<'a> Follower<'a> {
         loop {
             // With no file to look at again, nothing needs doing until something happens, or until
             // it's time to try the folders that can't be read or watched, to check the top folder, or to
-            // look at the files that sidecars link to.
+            // look at the files that links lead to.
             if self.files.held.is_empty() {
                 let due = [
                     self.unread.due(),
@@ -2032,6 +2030,42 @@ pub(crate) mod tests {
         assert!(write("a.jpg"));
     }
 
+    /// A link to a file that another app writes again is news, as the file itself would be (#510).
+    #[test]
+    fn a_change_to_the_file_a_photo_links_to_is_found() {
+        let tmp = shoot(&["shoot/b.jpg", "away/a.jpg"]);
+        let (root, away) = (tmp.path().join("shoot"), tmp.path().join("away/a.jpg"));
+        std::os::unix::fs::symlink(&away, root.join("a.jpg")).unwrap();
+        let mut scan = watch(&root);
+        let_late_news_pass(&mut scan);
+        fs::write(&away, b"other").unwrap();
+        assert!(change(&mut scan, "a").files);
+    }
+
+    /// A link to a file in a folder that can't be entered is left out. It comes once the folder can be,
+    /// and a change of the file's own permissions is news too.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_of_the_permissions_behind_a_photo_link_is_found() {
+        use crate::file::tests::set_mode;
+        if is_root() {
+            return;
+        }
+        let tmp = shoot(&["shoot/b.jpg", "away/a.jpg"]);
+        let (root, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
+        std::os::unix::fs::symlink(away.join("a.jpg"), root.join("a.jpg")).unwrap();
+        set_mode(&away, 0o000);
+        let mut scan = watch(&root);
+        let_late_news_pass(&mut scan);
+        let before = photos(scan.scanned(), &root);
+        set_mode(&away, 0o700);
+        assert_eq!(before, ["b Jpg"]);
+        until(&mut scan, |s| photos(s, &root) == ["a Jpg", "b Jpg"]);
+        scan.take_changes();
+        set_mode(&away.join("a.jpg"), 0o000);
+        assert!(change(&mut scan, "a").files);
+    }
+
     #[test]
     fn a_sidecar_that_is_a_link_to_nothing_shows_as_a_change() {
         let tmp = shoot(&["a.jpg", "b.jpg"]);
@@ -2134,7 +2168,7 @@ pub(crate) mod tests {
         lead_to(&away);
         let (send, heard) = mpsc::channel();
         let mut links = Links::new(send);
-        links.note(&root, list(&root).unwrap().linked_sidecars);
+        links.note(&root, list(&root).unwrap().links);
         let look = |links: &mut Links| {
             links.at = Instant::now();
             links.look(Arc::new(AtomicBool::new(false)));
@@ -2156,9 +2190,9 @@ pub(crate) mod tests {
 
         // Its folder is read again meanwhile, which leaves the sidecar out.
         lead_to(&tmp.path().join("none"));
-        links.note(&root, list(&root).unwrap().linked_sidecars);
+        links.note(&root, list(&root).unwrap().links);
         lead_to(&away);
-        links.note(&root, list(&root).unwrap().linked_sidecars);
+        links.note(&root, list(&root).unwrap().links);
         assert_eq!(look(&mut links), [link.as_path()]);
 
         // A file in the place of a folder on the way.
@@ -2167,12 +2201,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_folders_with_linked_sidecars_are_looked_at_and_one_look_at_a_time() {
+    fn only_folders_with_links_are_looked_at_and_one_look_at_a_time() {
         let tmp = shoot(&["a.jpg", "a.xmp", "sub/b.jpg", ".away/b.xmp"]);
         let root = tmp.path();
         let link = root.join("sub/b.xmp");
-        // A link to a photo is no sidecar.
-        std::os::unix::fs::symlink("a.jpg", root.join("c.jpg")).unwrap();
+        // A link whose name is no photo's or sidecar's isn't looked at.
+        std::os::unix::fs::symlink("a.jpg", root.join("c.txt")).unwrap();
         unwatched(root, |follower, _| {
             let links = &mut follower.watching.links;
             assert_eq!(links.due(), None);

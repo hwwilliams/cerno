@@ -5,7 +5,7 @@ This page describes the parts of Cerno that move between states: what the states
 Update this page in the same pull request as a change to one of these states or transitions. Each rule names a test that guards it where one test does. An event that a table doesn't list for a state leaves that state as it is.
 
 - [Shared parts](#shared-parts): [background task](#background-task), [generations](#generations)
-- [Reading the folder](#reading-the-folder): [scan](#scan), [a file being written](#a-file-being-written), [a folder that can't be read or watched](#a-folder-that-cant-be-read-or-watched)
+- [Reading the folder](#reading-the-folder): [scan](#scan), [a file being written](#a-file-being-written), [a folder that can't be read or watched](#a-folder-that-cant-be-read-or-watched), [a link](#a-link)
 - [What Cerno knows of a photo](#what-cerno-knows-of-a-photo): [sidecar](#sidecar), [undo](#undo), [thumbnail](#thumbnail), [shot details](#shot-details), [picture](#picture), [SVG helper](#svg-helper)
 - [The view](#the-view): [open folder](#open-folder), [current photo](#current-photo), [selection](#selection), [filter](#filter), [view and modes](#view-and-modes), [dragging a crop](#dragging-a-crop), [border preview](#border-preview)
 - [Dialogs and long jobs](#dialogs-and-long-jobs): [dialogs](#dialogs), [focus in a dialog about marks](#focus-in-a-dialog-about-marks), [Clear marks](#clear-marks), [Apply marks](#apply-marks), [moving or trashing one photo](#moving-or-trashing-one-photo), [export](#export), [Settings](#settings), [cache](#cache), [Copy image](#copy-image)
@@ -93,6 +93,21 @@ Update this page in the same pull request as a change to one of these states or 
 | Given up | The top folder becomes another folder | Working |
 
 - The window hears of each reason once, when the reason changes.
+
+### A link
+
+A photo file or a sidecar can be a link. The system tells of a change to the link, and not of one to the file it leads to. So `Links` in `crates/cerno-core/src/watch.rs` looks at those files every five seconds.
+
+| From | Event | To |
+|---|---|---|
+| To a file | The file is written, or its permissions change | To a file, and the link counts as changed |
+| To a file | The file goes | To nothing, and the link counts as changed |
+| To nothing | A file is there, or can be reached again | To a file, and the link counts as changed |
+| Either | The file can't be looked at | To nothing, with no news |
+
+- A link that counts as changed is held like a [file being written](#a-file-being-written), and then its folder is read again.
+- A photo file that is a link to nothing is left out of its folder. A sidecar that is one stays, as a sidecar that can't be read (D-91).
+- A change of permissions behind a link counts as a change to the photo's files, so it is loaded again (`a_change_of_the_permissions_behind_a_photo_link_is_found`).
 
 ## What Cerno knows of a photo
 
@@ -622,5 +637,4 @@ A signal that asks Cerno to quit closes the window (`a_signal_to_quit_closes_the
 These are transitions that Cerno gets wrong or lacks today:
 
 - After an undo on photos that weren't read yet, a mark key goes by marks that aren't known (#474).
-- A photo that is a link isn't loaded again when the file it leads to changes, or when its permissions do (#510).
 - A link to a drive that doesn't answer can hold up the news of every other photo (#511).
