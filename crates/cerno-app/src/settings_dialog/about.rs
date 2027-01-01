@@ -137,7 +137,6 @@ fn default_app(ui: &mut egui::Ui, app: &DefaultApp) -> bool {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::time::Instant;
 
     use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -208,13 +207,19 @@ mod tests {
             dialog.default_app.make = Some(Arc::new(move || answer.clone()));
             let mut harness = shown(dialog);
             click(&mut harness, MAKE_DEFAULT);
-            let start = Instant::now();
-            while harness.query_by_label(shows).is_none() {
-                assert!(start.elapsed() < crate::waits::PATIENCE, "no {shows}");
-                std::thread::yield_now();
-                harness.step();
-            }
+            crate::waits::until(&mut harness, shows, |harness| {
+                harness.query_by_label(shows).is_some()
+            });
         }
+    }
+
+    #[test]
+    fn opening_the_dialog_again_forgets_how_the_last_try_went() {
+        let mut dialog = dialog(None, None);
+        dialog.default_app.ended = Some(Ok(()));
+        dialog.close();
+        dialog.open();
+        assert_eq!(dialog.default_app.ended, None);
     }
 
     #[test]
