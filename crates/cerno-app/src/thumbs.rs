@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 
-use cerno_core::{Cache, Photo, Rgb, THUMBNAIL_SIZE, linked_drives, make_thumbnail};
+use cerno_core::{
+    Cache, Photo, Rgb, THUMBNAIL_SIZE, linked_drives, make_thumbnail, raf_refused,
+};
 use eframe::egui;
 
 use crate::away::Routes;
@@ -35,7 +37,8 @@ pub struct Thumbs {
     send: mpsc::Sender<Done>,
     done: mpsc::Receiver<Done>,
     slots: HashMap<PathBuf, Slot>,
-    /// The photos being made whose file may have become readable since. One that fails is tried again.
+    /// The photos being made whose file may have become readable since. One that fails, or is made
+    /// without its RAF, is tried again.
     retry: HashSet<PathBuf>,
     /// Counts calls to `poll`, so each slot knows when it was last shown.
     frame: u64,
@@ -99,6 +102,8 @@ struct Done {
     key: PathBuf,
     generation: u64,
     image: Option<egui::ColorImage>,
+    /// The photo's RAF couldn't be read for lack of permission when it was made.
+    without_raf: bool,
 }
 
 struct Slot {
@@ -108,6 +113,8 @@ struct Slot {
     /// The generation it was asked for in. One from before its photo turned or changed shows until the
     /// new one comes.
     generation: u64,
+    /// As in `Done`.
+    without_raf: bool,
 }
 
 impl Thumbs {
@@ -176,11 +183,12 @@ impl Thumbs {
             key,
             generation,
             image,
+            without_raf,
         } in done
         {
             // Taken out of `making` as its slot goes in, so `want` always sees one or the other.
             queue.making.remove(&key);
-            let retry = self.retry.remove(&key) && image.is_none();
+            let retry = self.retry.remove(&key) && (image.is_none() || without_raf);
             if retry || generation != queue.generations.of(&key) {
                 continue;
             }
@@ -199,6 +207,7 @@ impl Thumbs {
                 texture,
                 shown: self.frame,
                 generation,
+                without_raf,
             };
             self.slots.insert(key, slot);
         }
@@ -295,14 +304,22 @@ impl Thumbs {
         lock(&self.shared).routes.forget(key);
     }
 
-    /// Has a thumbnail that failed made again when it's next asked for, since the photo's file may be
-    /// readable now. One that shows stays.
+    /// Has a thumbnail that failed, or was made without its RAF, made again when it's next asked
+    /// for, since the photo's file may be readable now. Any other that shows stays.
     pub fn retry(&mut self, key: &Path) {
-        if self.slots.get(key).is_some_and(|s| s.texture.is_none()) {
-            self.slots.remove(key);
+        let mut queue = lock(&self.shared);
+        match self.slots.get(key) {
+            Some(slot) if slot.texture.is_none() => {
+                self.slots.remove(key);
+            }
+            // It shows until the new one comes. One from an older generation is made again anyway.
+            Some(slot) if slot.without_raf && slot.generation == queue.generations.of(key) => {
+                queue.generations.change_uncached(key);
+            }
+            _ => {}
         }
         // It may have been refused just before.
-        if lock(&self.shared).making.contains(key) {
+        if queue.making.contains(key) {
             self.retry.insert(key.to_path_buf());
         }
     }
@@ -386,13 +403,18 @@ impl Maker {
                 if PANIC.swap(false, std::sync::atomic::Ordering::Relaxed) {
                     panic!("set off on purpose in a thumbnail by a test");
                 }
-                image(self.cache.as_deref(), &job.photo, job.long, changed)
+                // Looked at before and after, in case its permissions change while it's made.
+                let refused = raf_refused(&job.photo);
+                let image = image(self.cache.as_deref(), &job.photo, job.long, changed);
+                (image, refused || raf_refused(&job.photo))
             };
-            let image = catch_unwind(AssertUnwindSafe(make)).ok().flatten();
+            let (image, without_raf) =
+                catch_unwind(AssertUnwindSafe(make)).unwrap_or((None, false));
             let done = Done {
                 key: job.key,
                 generation: job.generation,
                 image,
+                without_raf,
             };
             if self.send.send(done).is_err() {
                 return;
@@ -486,6 +508,7 @@ pub(crate) mod tests {
                 key: key.to_path_buf(),
                 generation,
                 image: Some(image),
+                without_raf: false,
             })
             .unwrap();
     }
@@ -496,6 +519,7 @@ pub(crate) mod tests {
             key: key.to_path_buf(),
             generation: 0,
             image: None,
+            without_raf: false,
         };
         thumbs.send.send(done).unwrap();
     }
@@ -634,6 +658,45 @@ pub(crate) mod tests {
         thumbs.retry(key(&p));
         assert_eq!(ask(&mut thumbs), 0);
         assert!(matches!(thumbs.get(key(&p)), Thumb::Ready(_)));
+    }
+
+    #[test]
+    fn a_thumbnail_made_without_its_raf_is_made_again_when_its_asked_to_retry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), "a", &jpeg(30, 20));
+        let ask = |thumbs: &mut Thumbs| {
+            thumbs.want([(key(&p), &p)].into_iter());
+            queued(thumbs).len()
+        };
+        let without_raf = |thumbs: &Thumbs| {
+            let generation = lock(&thumbs.shared).generations.of(key(&p));
+            let image = egui::ColorImage::filled([2, 2], egui::Color32::RED);
+            let done = Done {
+                key: key(&p).to_path_buf(),
+                generation,
+                image: Some(image),
+                without_raf: true,
+            };
+            thumbs.send.send(done).unwrap();
+        };
+        let mut thumbs = thumbs(0);
+        without_raf(&thumbs);
+        thumbs.poll();
+        assert_eq!(ask(&mut thumbs), 0);
+        // It shows until the new one comes.
+        thumbs.retry(key(&p));
+        assert_eq!(ask(&mut thumbs), 1);
+        assert!(matches!(thumbs.get(key(&p)), Thumb::Ready(_)));
+        // One made just before the RAF could be read is left out.
+        lock(&thumbs.shared).making.insert(key(&p).to_path_buf());
+        thumbs.retry(key(&p));
+        without_raf(&thumbs);
+        thumbs.poll();
+        assert_eq!(ask(&mut thumbs), 1);
+        // A changed photo's old one leaves the cache distrusted until the new one is made.
+        thumbs.renew(key(&p));
+        thumbs.retry(key(&p));
+        assert!(lock(&thumbs.shared).generations.is_unmade(key(&p)));
     }
 
     #[test]

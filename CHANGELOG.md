@@ -37,6 +37,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - When an export can't read a photo's shot details, it now names the photo whose border lacks them. The photo is still exported.
 - When Cerno couldn't read a photo's sidecar, such as for lack of permission, it now reads it once you put that right. The mark, turn, crop and border show without opening the folder again.
 - When Cerno could read only one file of a RAF and JPEG pair for lack of permission, the picture now loads again once you put that right.
+- A thumbnail that showed on its side because its RAF couldn't be read now turns upright once you put the RAF's permissions right.
 - In a folder with subfolders, a photo that Cerno couldn't read for lack of permission now moves to the place of the time it was taken once you put that right.
 - Undo for a photo that's gone now stays on the current photo when that photo's folder is already open. It went to the first photo in the folder.
 - Undo for a photo whose folder is gone now stays on the current folder and photo. It switched to the folder that was gone.

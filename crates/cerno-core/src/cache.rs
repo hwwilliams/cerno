@@ -24,7 +24,7 @@ use crate::pairing::Photo;
 use crate::preview::{jpeg_header, may_be_turned};
 use crate::recipe::RecipeSettings;
 use crate::sidecar::shown_orientation;
-use crate::thumb::{Rgb, Thumbnail, make_turned};
+use crate::thumb::{Rgb, Thumbnail, make_turned, raf_refused};
 
 /// The cache's default size limit, 1 GB (D-55).
 pub const DEFAULT_LIMIT: u64 = 1_000_000_000;
@@ -157,13 +157,17 @@ impl Cache {
     }
 
     /// Makes the photo's thumbnail and keeps it. `stamp` is from before it was made: if the file
-    /// changed meanwhile, the next look misses and makes it again.
+    /// changed meanwhile, the next look misses and makes it again. One that goes by a RAF that can't
+    /// be read isn't kept, since putting the RAF's permissions right leaves its time as it was.
     fn make(&self, photo: &Photo, mut stamp: Stamp) -> io::Result<Thumbnail> {
+        let refused = raf_refused(photo);
         let thumbnail = make_turned(photo, stamp.turned)?;
         // A turn in the sidecar doesn't replace it, since the RAF also says whether the JPEG was
         // turned upright already.
         if !goes_by_raf(photo) {
             stamp.raf = None;
+        } else if refused || raf_refused(photo) {
+            return Ok(thumbnail);
         }
         let _ = self.with_db(|inner, limit| inner.put(&stamp, &thumbnail, limit));
         Ok(thumbnail)
@@ -1083,6 +1087,34 @@ mod tests {
         cache.thumbnail(&pair).unwrap();
         fs::remove_file(pair.raf().unwrap()).unwrap();
         assert_eq!(cache.get(&alone).unwrap(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_thumbnail_made_while_the_raf_couldnt_be_read_isnt_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = open(tmp.path());
+        let turned = camera_jpeg(&solid_jpeg(64, 48, [200, 0, 0]), Some(6), None, 0);
+        let pair = photo(
+            tmp.path(),
+            &[
+                ("a.jpg", solid_jpeg(64, 48, [200, 0, 0])),
+                ("a.raf", raf_with(&turned)),
+            ],
+        );
+        set_mode(pair.raf().unwrap(), 0o000);
+        if is_root() {
+            return;
+        }
+        // Without the RAF, nothing says the camera turned it.
+        assert_eq!(cache.thumbnail(&pair).unwrap().width, 64);
+        assert_eq!(rows(&cache), 0);
+        set_mode(pair.raf().unwrap(), 0o600);
+        assert_eq!(cache.thumbnail(&pair).unwrap().width, 48);
+        assert_eq!(rows(&cache), 1);
+        // One kept from before it was locked stays.
+        set_mode(pair.raf().unwrap(), 0o000);
+        assert_eq!(cache.thumbnail(&pair).unwrap().width, 48);
     }
 
     #[test]

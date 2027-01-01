@@ -1,5 +1,6 @@
 //! Makes a photo's thumbnail: 512 px on its long side, upright, as a JPEG (D-55).
 
+use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,6 +13,7 @@ use turbojpeg::{
 };
 
 use crate::crop::Cut;
+use crate::file;
 use crate::pairing::Photo;
 use crate::picture::{MOST_CAMERA_PIXELS, Size, invalid};
 use crate::preview::{Preview, camera_orientation, preview, whole_jpeg};
@@ -152,6 +154,13 @@ impl Rgb {
             pixels,
         })
     }
+}
+
+/// Whether the photo is a pair whose RAF can't be opened for lack of permission. A thumbnail of the
+/// JPEG made then lacks what the RAF says of the camera's turn (D-97), so it may show on its side.
+pub fn raf_refused(photo: &Photo) -> bool {
+    let raf = photo.jpg().and(photo.raf());
+    raf.is_some_and(|raf| File::open(raf).is_err_and(|e| file::refused(&e)))
 }
 
 /// Makes the photo's thumbnail from the preview inside its files (D-02). The preview's black bars
