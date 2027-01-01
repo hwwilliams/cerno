@@ -13,7 +13,7 @@ use std::fmt;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -295,8 +295,8 @@ enum Edit {
         key: PathBuf,
         photo: Photo,
         border: Option<Border>,
-        /// The border is written only if the photo's picture loads.
-        check: bool,
+        /// For a border that's written only if the photo's picture loads, says whether it does.
+        check: Option<mpsc::Receiver<bool>>,
     },
     /// Says when every edit queued before it is done.
     Tell(mpsc::Sender<()>),
@@ -1028,6 +1028,7 @@ impl Marks {
             return;
         }
         let batch = self.new_batch(rows.len(), Some(Given::Border(border)), left_out);
+        let mut checks = Vec::new();
         let mut queue = lock(&self.shared);
         for row in rows {
             self.writes += 1;
@@ -1037,16 +1038,23 @@ impl Marks {
                 border,
             };
             self.bordering.insert(row.key.clone().into(), set);
+            let check = shown.is_some_and(|shown| row.key != shown).then(|| {
+                let (tell, told) = mpsc::channel();
+                checks.push((row.photo.clone(), tell));
+                told
+            });
             queue.edits.push_back(Edit::Border {
                 number,
                 batch,
                 key: row.key.clone(),
                 photo: row.photo.clone(),
                 border,
-                check: shown.is_some_and(|shown| row.key != shown),
+                check,
             });
         }
         self.shared.wake.notify_one();
+        drop(queue);
+        check_pictures(checks);
     }
 
     /// Whether the last border of the photo is still to be written, by its row's key.
@@ -1381,7 +1389,9 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
                         border,
                         check,
                     } => {
-                        let result = if check && !can_show(&photo) {
+                        // No answer counts as a picture that can't be shown.
+                        let shows = check.is_none_or(|told| told.recv().unwrap_or(false));
+                        let result = if !shows {
                             Ok(false)
                         } else {
                             guarded("edit", || write_border(&photo, border)).map(|()| true)
@@ -1424,16 +1434,41 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
     }
 }
 
-/// Whether the photo's picture can be shown, found out by loading a small one.
+/// Loads a small picture of each of these photos, on every core and in this order, and says whether
+/// it could. The marks thread waits for each answer only as it comes to that photo's border.
+fn check_pictures(photos: Vec<(Photo, mpsc::Sender<bool>)>) {
+    let cores = thread::available_parallelism().map_or(4, |n| n.get());
+    let threads = cores.min(photos.len());
+    let photos = Arc::new(Mutex::new(photos.into_iter()));
+    for _ in 0..threads {
+        let photos = Arc::clone(&photos);
+        let check = move || {
+            loop {
+                let next = photos.lock().unwrap_or_else(PoisonError::into_inner).next();
+                let Some((photo, tell)) = next else { break };
+                // The marks thread is gone when nobody hears.
+                let _ = tell.send(can_show(&photo));
+            }
+        };
+        thread::spawn(check);
+    }
+}
+
+/// Whether the photo's picture can be shown, found out by loading a small one. True for a photo that's
+/// gone, so that writing its border says so.
 fn can_show(photo: &Photo) -> bool {
     let load = || load_picture(photo, Size::long_side(64)).map(drop);
     // A panic counts as it does for the picture on screen.
     let loaded = catch_unwind(load).unwrap_or_else(|_| Err(io::Error::other("Cerno panicked")));
-    if let Err(error) = &loaded {
-        let name = photo.key().unwrap_or(Path::new("")).display();
-        log::warn!("No border for {name}, since its picture can't be shown: {error}");
+    match loaded {
+        Ok(()) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+        Err(error) => {
+            let name = photo.key().unwrap_or(Path::new("")).display();
+            log::warn!("No border for {name}, since its picture can't be shown: {error}");
+            false
+        }
     }
-    loaded.is_ok()
 }
 
 /// Writes marks, and keeps what each sidecar held before, so undo goes back to that whichever of the
@@ -2227,6 +2262,23 @@ pub(crate) mod tests {
         let why = "Can't change the border of a: the sidecar is read-only";
         assert_eq!(written(&mut marks), (vec![], vec![why.to_owned()]));
         assert_eq!(marks.border(&rows[0].key), original);
+    }
+
+    #[test]
+    fn a_selected_photo_that_is_gone_says_so_when_a_border_is_saved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        let mut marks = Marks::new(&egui::Context::default());
+        std::fs::remove_file(rows[1].photo.jpg().unwrap()).unwrap();
+        let border = black_border().unwrap();
+        marks.set_selected_borders(&rows, border, 0, &rows[0].key);
+        let finished = Finished {
+            given: Given::Border(Some(border)),
+            photos: 1,
+            left_out: 0,
+        };
+        let why = "Can't change the border of b: the photo isn't there any more";
+        assert_eq!(written(&mut marks), (vec![finished], vec![why.to_owned()]));
     }
 
     #[test]

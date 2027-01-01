@@ -1481,6 +1481,7 @@ mod tests {
         let e = export_to(&p, &sized(None, false), &to, IfTaken::Keep).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
         assert!(e.to_string().contains("already there"), "{e}");
+        assert!(!is_own_file_error(&e), "{e}");
         assert_eq!(fs::read(&to).unwrap(), b"someone's file");
         assert_eq!(names(out.path()), ["taken.jpg"], "no hidden file is left");
         export_to(&p, &sized(None, false), &to, IfTaken::Replace).unwrap();
@@ -1546,6 +1547,7 @@ mod tests {
             let e = export_to(&p, &sized(None, false), &to, if_taken).unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{name}");
             assert!(e.to_string().contains("own files"), "{name}: {e}");
+            assert!(is_own_file_error(&e), "{name}");
             assert_eq!(contents(tmp.path()), before, "{name}");
         }
         // `save` refuses them too, when it's called on its own.

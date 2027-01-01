@@ -2,6 +2,7 @@
 
 use super::letters::clean;
 use super::{Border, BorderLayout, BorderText};
+use crate::capture::has_damaged_exif;
 use crate::details::{ShotDetails, details_with, shot_details};
 use crate::pairing::Photo;
 use crate::recipe::Recipe;
@@ -75,9 +76,9 @@ impl BorderWords {
             || text.date
             || (text.recipe_settings && border.layout != BorderLayout::BottomBar)
             || (text.recipe_name && !choices.recipes.is_empty());
-        let lacks = unread
-            && beside_camera == ShotDetails::default()
-            && (shows_other || (text.camera && details.camera.is_none()));
+        let lacks = beside_camera == ShotDetails::default()
+            && (shows_other || (text.camera && details.camera.is_none()))
+            && (unread || has_damaged_exif(photo));
         let file_name = photo.base().to_string_lossy();
         let words = BorderWords::new(text, &details, &file_name, choices);
         (words, lacks)
@@ -121,7 +122,7 @@ impl BorderWords {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::preview::tests::{jpeg_with, photo, solid_jpeg};
+    use crate::preview::tests::{jpeg_with, photo, segment, solid_jpeg};
     use crate::recipe::RecipeSettings;
     use crate::recipe::tests::{acros, notes};
     use exif::{Tag, Value};
@@ -231,6 +232,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_border_lacks_what_an_exif_block_that_wont_read_may_hold() {
+        let tmp = tempfile::tempdir().unwrap();
+        let picture = solid_jpeg(8, 8, [0; 3]);
+        let mut file = picture[..2].to_vec();
+        segment(&mut file, 0xE1, b"Exif\0\0II*\0\xFF\xFF\xFF\x7F");
+        file.extend(&picture[2..]);
+        let damaged = photo(tmp.path(), &[("a.jpg", file)]);
+        assert!(lacks(&damaged, BorderLayout::Tiers, BorderText::ALL));
+        let file_name = BorderText {
+            file_name: true,
+            ..BorderText::default()
+        };
+        assert!(!lacks(&damaged, BorderLayout::Tiers, file_name));
+    }
+
+    #[test]
     fn a_border_lacks_only_what_it_shows_and_a_file_that_cant_be_read_may_hold() {
         use BorderLayout::{BottomBar, Tiers};
         let tmp = tempfile::tempdir().unwrap();
@@ -267,8 +284,31 @@ pub(crate) mod tests {
         };
         assert!(lacks(&bare, Tiers, camera));
         assert!(lacks(&bare, Tiers, BorderText::ALL));
-        assert!(lacks(&bare, Tiers, settings));
+        // Each detail on its own.
+        let exposure = BorderText {
+            exposure: true,
+            ..none
+        };
+        let film = BorderText { film: true, ..none };
+        let date = BorderText { date: true, ..none };
+        let recipe_name = BorderText {
+            recipe_name: true,
+            ..none
+        };
+        for text in [exposure, film, date, recipe_name, settings] {
+            assert!(lacks(&bare, Tiers, text), "{text:?}");
+        }
         assert!(!lacks(&bare, BottomBar, settings));
+        // Without recipes, no border shows a recipe's name.
+        let unnamed = Border {
+            text: recipe_name,
+            ..Border::default()
+        };
+        let no_recipes = WordChoices {
+            recipes: Vec::new(),
+            ..choices(ShutterUnit::S)
+        };
+        assert!(!BorderWords::of_border(&bare, &unnamed, &no_recipes).1);
         assert!(!lacks(&bare, Tiers, file_name));
         assert!(!lacks(&bare, Tiers, none));
         assert!(!lacks(&named, Tiers, camera));
