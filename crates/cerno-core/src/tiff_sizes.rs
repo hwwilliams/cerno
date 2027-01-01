@@ -676,8 +676,9 @@ pub(crate) mod tests {
     #[test]
     fn a_narrow_raw_whose_turned_square_is_too_big_is_refused() {
         // 65,535 × 1,024 is within the limit, but turned it takes 66,047 px a side. A side of 0
-        // still leaves a square as wide as the other side.
-        for (width, height) in [(65535, 1024), (65535, 0), (0, 65535)] {
+        // still leaves a square as wide as the other side. 20,000 × 6,700 takes 23,350 px a side,
+        // only just too many.
+        for (width, height) in [(65535, 1024), (65535, 0), (0, 65535), (20_000, 6700)] {
             let fuji = [
                 (RAW_WIDTH, TYPE_SHORT, 1, width),
                 (RAW_HEIGHT, TYPE_SHORT, 1, height),
