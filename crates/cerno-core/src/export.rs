@@ -609,6 +609,7 @@ mod tests {
     use crate::colour::tests::{ADOBE, adobe_jpeg};
     use crate::details::tests::ascii;
     use crate::file::hooks;
+    use crate::file::tests::set_mode;
     use crate::picture::picture;
     use crate::preview::Preview;
     use crate::preview::tests::{
@@ -1692,6 +1693,57 @@ mod tests {
             assert_eq!(fs::read(&to).unwrap(), b"new", "{links}");
             assert_eq!(names(out.path()), ["taken.jpg"], "{links}");
         }
+    }
+
+    #[test]
+    fn what_an_app_writes_into_the_old_file_while_it_is_compared_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("taken.jpg");
+        fs::write(&to, "old").unwrap();
+        let mut theirs = Some(fs::File::options().write(true).open(&to).unwrap());
+        hooks::on_sum(move |_| {
+            if let Some(theirs) = theirs.take() {
+                // The system's clock for the time a file was touched can stand still for up to
+                // 10 ms.
+                std::thread::sleep(Duration::from_millis(50));
+                written_in_place(&theirs);
+            }
+        });
+        let e = export_to(&p, &sized(None, false), &to, IfTaken::Replace);
+        hooks::AFTER_SUM.take();
+        assert_eq!(e.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&to).unwrap(), b"new");
+        assert_eq!(names(out.path()), ["taken.jpg"]);
+    }
+
+    #[test]
+    fn an_old_file_that_cerno_cant_read_is_still_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("taken.jpg");
+        fs::write(&to, "old").unwrap();
+        set_mode(&to, 0o200);
+        export_to(&p, &sized(None, false), &to, IfTaken::Replace).unwrap();
+        // The export keeps the old file's permissions.
+        set_mode(&to, 0o600);
+        assert_eq!(decoded_size(&fs::read(&to).unwrap()), (60, 40));
+        assert_eq!(names(out.path()), ["taken.jpg"]);
+    }
+
+    #[test]
+    fn a_named_pipe_under_the_exports_name_is_replaced_without_waiting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("taken.jpg");
+        let made = std::process::Command::new("mkfifo").arg(&to).status();
+        assert!(made.unwrap().success());
+        export_to(&p, &sized(None, false), &to, IfTaken::Replace).unwrap();
+        assert_eq!(decoded_size(&fs::read(&to).unwrap()), (60, 40));
+        assert_eq!(names(out.path()), ["taken.jpg"]);
     }
 
     #[test]
