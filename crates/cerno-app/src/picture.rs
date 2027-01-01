@@ -1007,6 +1007,13 @@ mod tests {
         picture.want(&[], 0);
         assert_eq!(picture.bytes(&a, zoomed, false), 16_384 * 16_384 * 4);
         assert_eq!(picture.bytes(&a, px(100), false), 100 * 100 * 4);
+        // A 100 MP photo is past the guess too, though Cerno can load it whole.
+        let (b, pb) = fake("b");
+        want(&mut picture, &b, &pb, 100);
+        let asked = take(&picture);
+        finish_of(&mut picture, asked, Some([4, 3]), (11_648, 8736), None);
+        picture.want(&[], 0);
+        assert_eq!(picture.bytes(&b, zoomed, false), 11_648 * 8736 * 4);
         // The file may hold another photo now.
         picture.renew(&a);
         assert_eq!(picture.bytes(&a, zoomed, false), MOST_PIXELS * 4);

@@ -344,7 +344,6 @@ fn longest_within((width, height): (u32, u32), most: usize) -> u32 {
     let (width, height) = (width as usize, height as usize);
     Decompressor::supported_scaling_factors()
         .into_iter()
-        .filter(|f| f.num() <= f.denom())
         .filter(|f| f.scale(width).saturating_mul(f.scale(height)) <= most)
         .map(|f| f.scale(width.max(height)) as u32)
         .max()
