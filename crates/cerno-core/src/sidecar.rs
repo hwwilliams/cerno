@@ -12,7 +12,8 @@ use std::sync::{Mutex, MutexGuard};
 use crate::border::Border;
 use crate::crop::Crop;
 use crate::file::{self, Kept, Target, exists, folder_of, sync_folder};
-use crate::links::linked_drives;
+use crate::links::wait_for_drive;
+use crate::mounts;
 use crate::pairing::Photo;
 use crate::preview::camera_orientation;
 use crate::thumb::{Turn, turned};
@@ -22,9 +23,9 @@ use crate::xmp::{self, Fields, Mark};
 const TRIES: usize = 3;
 
 /// Held through each write, so a mark and a turn written at the same moment both stay. There's one for
-/// each set of other drives that links lead to, and the empty set is for photos with no such link.
-/// So a write that waits with a drive that has stopped answering holds up no write elsewhere.
-static WRITING: Mutex<BTreeMap<Vec<PathBuf>, &Mutex<()>>> = Mutex::new(BTreeMap::new());
+/// each sidecar, so a write that waits with a drive that has stopped answering holds up no write
+/// elsewhere. Photos whose links lead to one sidecar share it.
+static WRITING: Mutex<BTreeMap<PathBuf, &Mutex<()>>> = Mutex::new(BTreeMap::new());
 
 /// Where a photo's sidecar is, or goes when it has none yet: the base name with `.xmp`, in the
 /// photo's folder. None for a photo that can't be marked.
@@ -192,8 +193,10 @@ pub fn write_mark_keeping_unless(
 /// another app has changed it since, only the old mark comes back, and the other app's change stays.
 pub fn put_back(photo: &Photo, before: &Before) -> io::Result<()> {
     let _writing = lock(photo);
-    // One that the write deleted comes back under its own name.
-    let gone = (before.path.as_deref()).filter(|_| matches!(on_disk(photo), Ok(None)));
+    // One that the write deleted comes back under its own name. While it's there, the other spellings
+    // aren't looked at, since one may be a link to a drive that has stopped answering.
+    let gone = (before.path.as_deref())
+        .filter(|path| !exists(path).unwrap_or(false) && matches!(on_disk(photo), Ok(None)));
     write_locked_to(photo, gone, |now| {
         if let Some(text) = &before.text {
             let left = xmp::with_mark(text.as_deref(), before.written.as_ref())?;
@@ -279,15 +282,27 @@ fn write_locked_to(
 
 /// Keeps the photo's sidecar from being written for as long as it's held.
 pub(crate) fn lock(photo: &Photo) -> MutexGuard<'static, ()> {
-    let drives = linked_drives(photo);
-    // One is made for each set of drives that comes up, and stays.
+    // One is made for each sidecar that comes up, and stays.
     let writing: &Mutex<()> = WRITING
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .entry(drives)
+        .entry(lock_key(photo))
         .or_insert_with(|| Box::leak(Box::default()));
     // A write that panicked leaves the sidecar whole.
     writing.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The sidecar that a write for the photo changes, with the links on the way to it followed as far as
+/// they lead, and its name in lower case, since a disk may ignore letter case.
+fn lock_key(photo: &Photo) -> PathBuf {
+    let path = photo
+        .sidecar()
+        .map_or_else(|| new_path(photo), Path::to_owned);
+    let to = fs::read_link(&path).map(|to| folder_of(&path).join(to));
+    let to = to.unwrap_or(path);
+    let real = mounts::real(&to).unwrap_or(to);
+    let name = real.file_name().map(|name| name.to_ascii_lowercase());
+    name.map_or_else(|| real.clone(), |name| real.with_file_name(name))
 }
 
 /// An error for a photo that has none of its files left where they were. A link counts while it leads to
@@ -440,7 +455,11 @@ pub(crate) fn file_named(folder: &Path, base: &OsStr, ext: &str) -> io::Result<O
 /// The first of `paths` that is a file, or a link to one.
 fn first_file(paths: &[PathBuf]) -> Option<PathBuf> {
     // `Path::is_file` follows a link.
-    paths.iter().find(|path| path.is_file()).cloned()
+    let leads_to_file = |path: &&PathBuf| {
+        wait_for_drive(path);
+        path.is_file()
+    };
+    paths.iter().find(leads_to_file).cloned()
 }
 
 /// Everything `folder` holds with exactly this base name, and the extension `ext` in any letter case, in
@@ -1885,6 +1904,39 @@ pub(crate) mod tests {
 
     /// The write that waits holds a lock, which the other write mustn't want (#587).
     #[cfg(unix)]
+    #[test]
+    fn a_write_through_a_link_waits_for_one_to_the_same_sidecar() {
+        let tmp = crate::watch::tests::shoot(&["shoot/a.jpg", "other/a.jpg", "other/a.xmp"]);
+        let (shoot, other) = (tmp.path().join("shoot"), tmp.path().join("other"));
+        fs::write(other.join("a.xmp"), OTHER_APP.replace("RATING", "3")).unwrap();
+        std::os::unix::fs::symlink(other.join("a.xmp"), shoot.join("a.xmp")).unwrap();
+        let (linked, own) = (photo(&shoot, "a"), photo(&other, "a"));
+        let writing = lock(&own);
+        let (send, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(write_mark(&linked, Some(&Mark::Delete)).map(drop)));
+        assert!(done.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(writing);
+        let written = done.recv_timeout(Duration::from_secs(20));
+        written.expect("it was never written").unwrap();
+    }
+
+    #[test]
+    fn undo_leaves_a_link_by_another_spelling_alone() {
+        let tmp = crate::watch::tests::shoot(&["shoot/a.jpg", "shoot/a.xmp", "away/a.xmp"]);
+        let (shoot, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
+        fs::write(shoot.join("a.xmp"), OTHER_APP.replace("RATING", "3")).unwrap();
+        let a = photo(&shoot, "a");
+        // One that came since the scan, before the other in byte order.
+        std::os::unix::fs::symlink(away.join("a.xmp"), shoot.join("a.XMP")).unwrap();
+        let before = write_mark_keeping(&a, Some(&Mark::Delete)).unwrap();
+        let nas = crate::test_drives::Drive::at(&away);
+        nas.stop();
+        let (send, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(put_back(&a, &before)));
+        let undone = done.recv_timeout(Duration::from_secs(20));
+        undone.expect("it waits for the drive").unwrap();
+    }
+
     #[test]
     fn a_write_that_waits_for_a_linked_drive_holds_up_no_write_elsewhere() {
         let tmp = crate::watch::tests::shoot(&["shoot/a.jpg", "shoot/b.jpg", "away/a.xmp"]);

@@ -11,6 +11,7 @@ use crate::colour::to_srgb;
 use crate::crop::Cut;
 use crate::develop::{cut_to_shape, develop_raw};
 use crate::file::refused;
+use crate::links;
 use crate::pairing::Photo;
 use crate::preview::{
     Preview, camera_and_already, jpeg_header, raf_preview, raf_raw_size, whole_jpeg,
@@ -97,6 +98,7 @@ pub fn load_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
 }
 
 fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
+    photo.images().for_each(links::wait_for_drive);
     if let Some((format, path)) = photo.view_only() {
         return view_only::picture(format, path, wanted, For::Picture);
     }
