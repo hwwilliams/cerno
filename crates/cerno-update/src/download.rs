@@ -45,6 +45,9 @@ pub fn fetch(
     stopped(stop)?;
     let signature = fetch_signature(client, download.signature)?;
     let checker = Checker::new(&signature, &asset.name, public_key)?;
+    // Again, since the window may have closed while the signature was on its way. Closing doesn't
+    // wait for the download, and Cerno may end before it could delete a file made now.
+    stopped(stop)?;
     let file = File::create_new(to).map_err(Error::Write)?;
     let result = save(client, asset, file, &checker, stop, progress);
     if result.is_err() {
@@ -139,6 +142,7 @@ fn missing(asset: &Asset) -> Error {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     use super::*;
     use crate::http::server::{Answer, Server};
@@ -311,6 +315,17 @@ mod tests {
         assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
         assert!(setup.server.paths().is_empty());
         assert!(!setup.to().exists());
+    }
+
+    #[test]
+    fn stop_while_the_signature_is_on_its_way_makes_no_file() {
+        let setup = Setup::new(b"Cerno");
+        let stop = Arc::new(AtomicBool::new(false));
+        setup.server.set_when_asked("/file.minisig", stop.clone());
+        // Without its folder, making the file would fail the download another way.
+        fs::remove_dir_all(setup.tmp.path()).unwrap();
+        let result = setup.fetch_with(&stop, |_| {});
+        assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
     }
 
     #[test]

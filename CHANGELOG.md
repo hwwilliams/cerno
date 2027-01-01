@@ -28,6 +28,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - A JPEG from a 100 MP camera is now sharp at 100%. It was stretched from a smaller picture, and beside a RAF it showed the RAF's preview.
 - When the graphics card can't hold a photo at its full size, Cerno now says that it's too big to show sharp.
 - With more than 300 photos on screen, all of their thumbnails now stay. Some went missing, and Cerno made them again and again.
+- Closing Cerno while it downloads an update no longer leaves part of the download behind as a hidden file.
 
 ## 0.1.0 – 2027-01-01
 

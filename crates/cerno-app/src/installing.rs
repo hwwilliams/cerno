@@ -2,10 +2,10 @@
 //! download and install on a thread of their own (D-135). The steps themselves are in the
 //! cerno-update crate.
 
-use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::{fs, io};
 
 use cerno_update::signature::RELEASE_KEY;
 use cerno_update::{Client, Error, Place, Release, System};
@@ -18,13 +18,16 @@ use crate::task::Task;
 pub type Installer =
     Arc<dyn Fn(&Release, &AtomicBool, &mut Tell) -> Result<(), Error> + Send + Sync>;
 
-/// Takes a step of an install. It gives `Error::Stopped` for `Step::Replacing` when Stop came first, and
-/// the file must not go in place then.
+/// Takes a step of an install. Once Stop has come, it gives `Error::Stopped` for `Step::Saving` and
+/// `Step::Replacing`. The file must not be made or go in place then.
 pub type Tell<'a> = dyn FnMut(Step) -> Result<(), Error> + 'a;
 
 /// A step of an install, as the installer tells it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
+    /// The download goes to this file, which closing the window deletes. Told before the file is
+    /// made.
+    Saving(PathBuf),
     /// The bytes of the download that have arrived, and the file's size.
     Arrived { arrived: u64, size: u64 },
     /// The download is checked, and the file is going in place. Stop no longer stops it.
@@ -66,6 +69,7 @@ fn installer(place: Place) -> Installer {
             .download_path()
             .ok_or_else(|| cant_replace("this copy can't replace itself"))?;
         place.remove_leftovers();
+        progress(Step::Saving(to.clone()))?;
         let size = download.file.size;
         progress(Step::Arrived { arrived: 0, size })?;
         // `fetch` looks at `stop` itself.
@@ -74,7 +78,7 @@ fn installer(place: Place) -> Installer {
         };
         cerno_update::fetch(&Client::new(), download, &to, RELEASE_KEY, stop, arrived)?;
         progress(Step::Replacing).inspect_err(|_| {
-            let _ = std::fs::remove_file(&to);
+            let _ = fs::remove_file(&to);
         })?;
         place.replace_with(&to)
     })
@@ -147,25 +151,37 @@ struct Running {
     /// Left to end by itself as the window closes, unless the file is going in place.
     task: Task<Result<(), Error>>,
     stop: Arc<AtomicBool>,
-    /// The step it's at. Stop is set, and this becomes `Replacing`, only while it's locked, so
-    /// whichever comes first keeps the other out.
-    step: Arc<Mutex<Step>>,
+    /// How far it is. Stop is set, and it takes a step, only while this is locked, so whichever
+    /// comes first keeps the other out.
+    progress: Arc<Mutex<Progress>>,
+}
+
+/// How far an install is, by the steps it has told.
+#[derive(Default)]
+struct Progress {
+    /// Where the download goes, once it's told.
+    file: Option<PathBuf>,
+    /// The bytes of the download that have arrived.
+    arrived: u64,
+    /// The size of the file to download.
+    size: u64,
+    /// Whether the file is going in place.
+    replacing: bool,
 }
 
 impl Running {
     /// Asks the install to stop, unless the file is going in place. Gives whether it is.
     fn stop(&self) -> bool {
-        let step = lock(&self.step);
-        let replacing = *step == Step::Replacing;
-        if !replacing {
+        let progress = lock(&self.progress);
+        if !progress.replacing {
             self.stop.store(true, Ordering::Relaxed);
         }
-        replacing
+        progress.replacing
     }
 }
 
-fn lock(step: &Mutex<Step>) -> MutexGuard<'_, Step> {
-    step.lock().unwrap_or_else(|e| e.into_inner())
+fn lock(progress: &Mutex<Progress>) -> MutexGuard<'_, Progress> {
+    progress.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Installing {
@@ -175,29 +191,34 @@ impl Installing {
             return;
         }
         let stop = Arc::new(AtomicBool::new(false));
-        let not_yet = Step::Arrived {
-            arrived: 0,
-            size: 0,
-        };
-        let step = Arc::new(Mutex::new(not_yet));
+        let progress = Arc::new(Mutex::new(Progress::default()));
         let task = {
             let (installer, release) = (installer.clone(), release.clone());
-            let (stop, now, ctx) = (stop.clone(), step.clone(), window.clone());
+            let (stop, progress, ctx) = (stop.clone(), progress.clone(), window.clone());
             // A download stalled on the network may take a minute to give up, so closing the
             // window doesn't wait for one.
             Task::start_detached(window, "update", move || {
                 installer(&release, &stop, &mut |step| {
-                    let mut now = lock(&now);
-                    if step == Step::Replacing && stop.load(Ordering::Relaxed) {
-                        return Err(Error::Stopped);
+                    let mut progress = lock(&progress);
+                    let stopped = stop.load(Ordering::Relaxed);
+                    match step {
+                        Step::Saving(_) | Step::Replacing if stopped => return Err(Error::Stopped),
+                        Step::Saving(file) => progress.file = Some(file),
+                        Step::Arrived { arrived, size } => {
+                            (progress.arrived, progress.size) = (arrived, size);
+                        }
+                        Step::Replacing => progress.replacing = true,
                     }
-                    *now = step;
                     ctx.request_repaint();
                     Ok(())
                 })
             })
         };
-        self.phase = Phase::Running(Running { task, stop, step });
+        self.phase = Phase::Running(Running {
+            task,
+            stop,
+            progress,
+        });
     }
 
     /// Asks a running install to stop. A file being put in place is finished first.
@@ -208,12 +229,17 @@ impl Installing {
     }
 
     /// Stops the install as the window closes. A file being put in place is waited for, so it's
-    /// never left half replaced. A download is left to end by itself.
+    /// never left half replaced. A download is left to end by itself, and its file is deleted
+    /// here. Cerno may end before a stalled download can delete it.
     pub fn finish(&mut self) {
-        if let Phase::Running(running) = &mut self.phase
-            && running.stop()
-        {
+        let Phase::Running(running) = &mut self.phase else {
+            return;
+        };
+        if running.stop() {
             running.task.wait();
+        } else if let Some(file) = &lock(&running.progress).file {
+            // It may not be made yet, which is fine.
+            let _ = fs::remove_file(file);
         }
     }
 
@@ -236,14 +262,18 @@ impl Installing {
     pub fn state(&self) -> State<'_> {
         match &self.phase {
             Phase::Idle => State::Idle,
-            Phase::Running(running) => match *lock(&running.step) {
-                Step::Replacing => State::Replacing,
-                Step::Arrived { arrived, size } => State::Running {
-                    arrived,
-                    size,
-                    stopping: running.stop.load(Ordering::Relaxed),
-                },
-            },
+            Phase::Running(running) => {
+                let progress = lock(&running.progress);
+                if progress.replacing {
+                    State::Replacing
+                } else {
+                    State::Running {
+                        arrived: progress.arrived,
+                        size: progress.size,
+                        stopping: running.stop.load(Ordering::Relaxed),
+                    }
+                }
+            }
             Phase::Ended(Ok(())) => State::Done,
             Phase::Ended(Err(why)) => State::Failed(why),
         }
@@ -398,6 +428,83 @@ mod tests {
         installing.finish();
         drop(installing);
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn closing_deletes_the_file_of_a_stalled_download() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join(".Cerno-update-1.AppImage");
+        let (made, wait) = mpsc::channel();
+        // Holds the download until the test ends, as a stalled network does.
+        let (ends, ended) = mpsc::channel::<()>();
+        let ended = Mutex::new(ended);
+        let installer: Installer = {
+            let file = file.clone();
+            Arc::new(move |_, _, progress| {
+                progress(Step::Saving(file.clone()))?;
+                std::fs::write(&file, b"part of it").unwrap();
+                let _ = made.send(());
+                let _ = ended.lock().unwrap().recv_timeout(crate::waits::PATIENCE);
+                Err(Error::Stopped)
+            })
+        };
+        let mut installing = Installing::default();
+        installing.start(&egui::Context::default(), &installer, &release());
+        wait.recv_timeout(crate::waits::PATIENCE).unwrap();
+        installing.finish();
+        assert!(!file.exists());
+        drop(ends);
+    }
+
+    #[test]
+    fn a_download_stopped_before_its_file_is_made_doesnt_make_it() {
+        for close in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let file = tmp.path().join(".Cerno-update-1.AppImage");
+            let (go, waits) = mpsc::channel::<()>();
+            let waits = Mutex::new(waits);
+            let (ended, end) = mpsc::channel();
+            let installer: Installer = {
+                let file = file.clone();
+                Arc::new(move |_, _, progress| {
+                    let waits = waits.lock().unwrap();
+                    waits.recv_timeout(crate::waits::PATIENCE).unwrap();
+                    let result = progress(Step::Saving(file.clone()));
+                    if result.is_ok() {
+                        std::fs::write(&file, b"part of it").unwrap();
+                    }
+                    let _ = ended.send(());
+                    result
+                })
+            };
+            let mut installing = Installing::default();
+            installing.start(&egui::Context::default(), &installer, &release());
+            if close {
+                installing.finish();
+            } else {
+                installing.stop();
+            }
+            go.send(()).unwrap();
+            end.recv_timeout(crate::waits::PATIENCE).unwrap();
+            assert!(!file.exists(), "closing: {close}");
+        }
+    }
+
+    #[test]
+    fn the_download_tells_where_it_goes_before_it_starts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let place = Place::AppImage(tmp.path().join("Cerno.AppImage"));
+        let mut told = Vec::new();
+        // Stop is set already, so nothing is asked of the network.
+        let result = installer(place.clone())(&release(), &AtomicBool::new(true), &mut |step| {
+            told.push(step);
+            Ok(())
+        });
+        assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
+        assert_eq!(
+            told.first(),
+            place.download_path().map(Step::Saving).as_ref()
+        );
     }
 
     #[test]

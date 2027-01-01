@@ -123,6 +123,7 @@ pub(crate) mod server {
     use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
 
@@ -133,6 +134,8 @@ pub(crate) mod server {
         pub body: Vec<u8>,
         /// The length the answer claims, when it isn't the body's own.
         pub claimed_length: Option<usize>,
+        /// A flag to set when the answer is asked for, before it's given.
+        pub sets: Option<Arc<AtomicBool>>,
     }
 
     impl Answer {
@@ -145,6 +148,7 @@ pub(crate) mod server {
                 status,
                 body: body.into(),
                 claimed_length: None,
+                sets: None,
             }
         }
     }
@@ -197,6 +201,12 @@ pub(crate) mod server {
             answers.insert(path.into(), answer);
         }
 
+        /// Sets `flag` when `path` is asked for from now on. It needs an answer already.
+        pub(crate) fn set_when_asked(&self, path: &str, flag: Arc<AtomicBool>) {
+            let mut answers = self.shared.answers.lock().unwrap();
+            answers.get_mut(path).unwrap().sets = Some(flag);
+        }
+
         /// The full address of `path` on this server.
         pub(crate) fn url(&self, path: &str) -> String {
             format!("{}{path}", self.base)
@@ -227,6 +237,9 @@ pub(crate) mod server {
         shared.asked.lock().unwrap().push(request);
         let answer = shared.answers.lock().unwrap().get(&path).cloned();
         let answer = answer.unwrap_or_else(|| Answer::status(404, "Not Found"));
+        if let Some(flag) = &answer.sets {
+            flag.store(true, Ordering::Relaxed);
+        }
         let head = format!(
             "HTTP/1.1 {} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             answer.status,
