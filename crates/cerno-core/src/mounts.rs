@@ -18,6 +18,22 @@ pub(crate) fn missing_disk(_folder: &Path, _from: &Path) -> Option<PathBuf> {
     None
 }
 
+/// The top folders of the disks that are connected.
+pub(crate) fn points() -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let points = std::fs::read("/proc/self/mountinfo")
+        .map(|mounted| places(&mounted, 4).collect::<Vec<_>>())
+        .unwrap_or_default();
+    // macOS puts every other disk there. Listing it asks none of them for anything.
+    #[cfg(not(target_os = "linux"))]
+    let points = std::fs::read_dir("/Volumes")
+        .map(|disks| disks.flatten().map(|disk| disk.path()).collect::<Vec<_>>())
+        .unwrap_or_default();
+    #[cfg(test)]
+    let points = [points, crate::links::test_drives::points()].concat();
+    points
+}
+
 /// `folder` with its links followed, as far as it's there.
 pub(crate) fn real(folder: &Path) -> Option<PathBuf> {
     folder.ancestors().find_map(|there| {

@@ -19,7 +19,7 @@ use crate::view::{ExportFolder, View};
 use crate::watch::{self, Change, Message, Unwatched};
 
 /// Sort times go out in batches of this many, so the receiver isn't woken for every photo.
-const BATCH: usize = 64;
+pub(crate) const BATCH: usize = 64;
 
 /// What the scan's threads send, in this order: the folders, `Listed`, the photos' sort times,
 /// then `Done`. A scan that watches the tree then sends any of them but `Folder`, `Listed` and `Done`,
@@ -34,6 +34,8 @@ pub(crate) enum Update {
     /// Sort times (D-32, D-76) for photos already sent, by the path of the photo's JPEG, or its
     /// RAF when it has no JPEG.
     Times(Vec<(PathBuf, Timestamp)>),
+    /// Sort times that a drive gave late, after their photos were sent.
+    LateTimes(Vec<(PathBuf, Timestamp)>),
     /// The top folder couldn't be read. Nothing follows.
     Failed(io::Error),
     /// Everything has been sent.
@@ -224,11 +226,6 @@ impl Out {
         self.cancel.load(Ordering::Relaxed)
     }
 
-    /// Tells a thread that sends nothing itself whether the scan was cancelled.
-    pub(crate) fn cancel_flag(&self) -> Arc<AtomicBool> {
-        self.cancel.clone()
-    }
-
     /// Sends an update unless the scan was cancelled. Returns whether the scan should go on.
     pub(crate) fn send(&self, update: Update) -> bool {
         if self.cancelled() || self.tx.send(update).is_err() {
@@ -346,6 +343,7 @@ impl Scanned {
                 }
                 return !self.done || moved;
             }
+            Update::LateTimes(times) => self.times.extend(times),
             Update::Failed(e) => {
                 self.error = Some(e);
                 self.done = true;

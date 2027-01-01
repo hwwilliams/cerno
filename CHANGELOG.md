@@ -11,6 +11,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 ### Fixed
 
 - When a photo is a link to a file in another folder, its thumbnail and picture now follow that file. Before, they stayed as they were until you opened the folder again.
+- When a photo or a sidecar is a link to a drive that has stopped answering, Cerno now goes on without that drive. The folder still opens, and changes to your other photos still show.
 - With photos selected, the key of a mark that they all have now clears it, also on a busy computer, once Cerno has read their marks.
 - After 0 and then undo, the key of a mark that the photos have again clears it.
 - A photo that Cerno left in a hidden folder, because it was stopped during a move, now gets its name back when you open the folder again.

@@ -78,13 +78,17 @@ pub(crate) struct Stamp {
 impl Stamp {
     /// The stamp of the file at `path`, or of the one it links to. None when there's no file.
     pub(crate) fn of(path: &Path) -> Option<Stamp> {
-        let meta = fs::metadata(path).ok()?;
-        Some(Stamp {
+        Some(Stamp::of_meta(&fs::metadata(path).ok()?))
+    }
+
+    /// The stamp of the file with this `meta`.
+    pub(crate) fn of_meta(meta: &fs::Metadata) -> Stamp {
+        Stamp {
             size: meta.len(),
             modified: meta.modified().ok(),
             #[cfg(unix)]
-            number: std::os::unix::fs::MetadataExt::ino(&meta),
-        })
+            number: std::os::unix::fs::MetadataExt::ino(meta),
+        }
     }
 
     /// Whether the file was saved less than `within` away from now. A network drive's clock may be
@@ -152,11 +156,22 @@ pub fn touched(path: &Path) -> io::Result<SystemTime> {
     }
 }
 
-/// Whether the file at `path` was `touched` at `time` or later.
+/// Whether the file at `path` was `touched` at `time` or later. For a link, only the link itself
+/// counts. Its file isn't looked at, since the drive that holds it may not answer.
 pub(crate) fn touched_since(path: &Path, time: SystemTime) -> bool {
     let since = time.duration_since(SystemTime::UNIX_EPOCH);
     let since = Duration::from_secs(since.unwrap_or_default().as_secs());
-    touched(path).is_ok_and(|at| at >= SystemTime::UNIX_EPOCH + since)
+    let at = match fs::symlink_metadata(path) {
+        #[cfg(unix)]
+        Ok(meta) => {
+            let at = std::os::unix::fs::MetadataExt::ctime(&meta).max(0);
+            SystemTime::UNIX_EPOCH + Duration::from_secs(at as u64)
+        }
+        #[cfg(not(unix))]
+        Ok(_) => SystemTime::now(),
+        Err(_) => return false,
+    };
+    at >= SystemTime::UNIX_EPOCH + since
 }
 
 /// Whether anything is at `path`, a link to nothing included.

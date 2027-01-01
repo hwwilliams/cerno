@@ -1,11 +1,11 @@
 //! Reads folders and pairs their files into photos, one folder at a time or a whole tree.
 
 use std::ffi::OsStr;
+use std::fs::Metadata;
 use std::io;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use crate::export::Found;
 use crate::file::is_temp_name;
 use crate::pairing::{Photo, file_type, pair};
 
@@ -108,7 +108,7 @@ pub(crate) struct Listing {
     pub(crate) dirs: Vec<PathBuf>,
     /// The photo files and sidecars that are links, those to nothing included, and the file each one
     /// leads to as it was then.
-    pub(crate) links: Vec<(PathBuf, Option<Found>)>,
+    pub(crate) links: Vec<(PathBuf, Option<Metadata>)>,
     /// The hidden folders that a file goes into to be deleted. One that is still there may hold a
     /// file that a kill left (#548).
     pub(crate) hidden_rooms: Vec<PathBuf>,
@@ -122,6 +122,24 @@ pub(crate) fn is_hidden(name: &OsStr) -> bool {
 /// file counts as that file. An entry that can't be read, such as one that disappears during the
 /// listing or a link to nothing, is skipped. An error on the folder itself is returned.
 pub(crate) fn list(dir: &Path) -> io::Result<Listing> {
+    list_with(dir, |links| {
+        // `fs::metadata` follows the link, so a link to a file counts.
+        let file = |link| std::fs::metadata(link).ok().filter(Metadata::is_file);
+        links.iter().map(file).collect()
+    })
+}
+
+/// Whether `dir` can be listed. No link in it is followed.
+pub(crate) fn readable(dir: &Path) -> io::Result<()> {
+    list_with(dir, |_| Vec::new()).map(drop)
+}
+
+/// Lists a folder as `list` does, and has `follow` give the file that each link leads to, in the
+/// same order.
+pub(crate) fn list_with(
+    dir: &Path,
+    follow: impl FnOnce(&[PathBuf]) -> Vec<Option<Metadata>>,
+) -> io::Result<Listing> {
     let entries = std::fs::read_dir(dir)?;
     // Listing a folder needs read permission, but opening anything in it needs search
     // permission. Looking up `.` inside it needs search permission too, so a folder that can be
@@ -133,6 +151,7 @@ pub(crate) fn list(dir: &Path) -> io::Result<Listing> {
         links: Vec::new(),
         hidden_rooms: Vec::new(),
     };
+    let mut links = Vec::new();
     for entry in entries {
         let entry = entry?;
         // `DirEntry::file_type` doesn't follow links, so a link to a folder is never a folder here.
@@ -148,17 +167,16 @@ pub(crate) fn list(dir: &Path) -> io::Result<Listing> {
             }
         } else if kind.is_file() {
             listing.files.push(path);
-        } else if kind.is_symlink() {
-            // `fs::metadata` follows the link, so a link to a file counts.
-            let meta = std::fs::metadata(&path).ok().filter(|meta| meta.is_file());
-            if file_type(&path).is_some() {
-                let file = meta.as_ref().map(Found::new);
-                listing.links.push((path.clone(), file));
-            }
-            if meta.is_some() {
-                listing.files.push(path);
-            }
+        } else if kind.is_symlink() && file_type(&path).is_some() {
+            links.push(path);
         }
+    }
+    let files = follow(&links);
+    for (link, file) in links.into_iter().zip(files) {
+        if file.is_some() {
+            listing.files.push(link.clone());
+        }
+        listing.links.push((link, file));
     }
     listing.dirs.sort();
     Ok(listing)
@@ -194,17 +212,20 @@ pub fn scan_tree(root: &Path) -> io::Result<Folder> {
 /// An error on `root` is returned before anything is visited. A subfolder that can't be read is
 /// visited with its error. A subfolder removed during the walk is left out.
 pub fn walk(root: &Path, mut visit: impl FnMut(Folder) -> ControlFlow<()>) -> io::Result<()> {
-    walk_files(root, list, |dir, files| {
-        visit(Folder::read(dir, files.map(pair)))
+    walk_files(root, list, |dir, listing| {
+        visit(Folder::read(
+            dir,
+            listing.map(|listing| pair(listing.files)),
+        ))
     })
 }
 
-/// Walks the tree as `walk` does, listing each folder with `list`, and hands `visit` the files each
-/// one holds.
+/// Walks the tree as `walk` does, listing each folder with `list`, and hands `visit` what each one
+/// holds, without its subfolders.
 pub(crate) fn walk_files(
     root: &Path,
     mut list: impl FnMut(&Path) -> io::Result<Listing>,
-    mut visit: impl FnMut(PathBuf, io::Result<Vec<PathBuf>>) -> ControlFlow<()>,
+    mut visit: impl FnMut(PathBuf, io::Result<Listing>) -> ControlFlow<()>,
 ) -> io::Result<()> {
     let listing = list(root)?;
     let _ = walk_from(root, listing, &mut list, &mut visit);
@@ -215,10 +236,12 @@ fn walk_from(
     dir: &Path,
     listing: Listing,
     list: &mut impl FnMut(&Path) -> io::Result<Listing>,
-    visit: &mut impl FnMut(PathBuf, io::Result<Vec<PathBuf>>) -> ControlFlow<()>,
+    visit: &mut impl FnMut(PathBuf, io::Result<Listing>) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
-    visit(dir.to_path_buf(), Ok(listing.files))?;
-    for sub in listing.dirs {
+    let mut listing = listing;
+    let dirs = std::mem::take(&mut listing.dirs);
+    visit(dir.to_path_buf(), Ok(listing))?;
+    for sub in dirs {
         match list(&sub) {
             Ok(l) => walk_from(&sub, l, list, visit)?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}

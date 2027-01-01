@@ -20,6 +20,7 @@ mod ico;
 pub mod instance;
 #[cfg(test)]
 mod kills;
+mod links;
 mod lock;
 pub mod log_file;
 mod maker_notes;
