@@ -744,11 +744,7 @@ fn not_the_one() -> io::Error {
 /// only the file `only`, if that's given, as far as it can tell before the rename.
 fn rename(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(Went, Option<Id>)> {
     #[cfg(test)]
-    if hooks::NO_SAFE_RENAME.get() {
-        return claim_then_rename(from, to, only);
-    }
-    #[cfg(test)]
-    if hooks::ONLY_LINKS.get() {
+    if hooks::NO_SAFE_RENAME.get() || hooks::ONLY_LINKS.get() {
         return link_then_remove(from, to, only);
     }
     match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
@@ -837,11 +833,20 @@ fn copy_across(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(Went, Op
     }
 }
 
+/// `fs::hard_link`, which fails in a test that stands in for a disk with no hard links.
+fn hard_link(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if hooks::NO_SAFE_RENAME.get() {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    fs::hard_link(from, to)
+}
+
 /// Does what `rename_new` does, in two steps: the file gets its new name, and then loses the old one.
 /// A crash between the two leaves it under both.
 fn link_then_remove(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(Went, Option<Id>)> {
     let file = Id::of_meta(&fs::symlink_metadata(from)?);
-    if let Err(e) = fs::hard_link(from, to) {
+    if let Err(e) = hard_link(from, to) {
         return match e.kind() {
             io::ErrorKind::AlreadyExists
             | io::ErrorKind::NotFound
@@ -1869,6 +1874,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_file_that_replaces_the_one_meant_as_the_name_is_taken_stays() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
+        fs::write(&from, "mine").unwrap();
+        let mine = File::open(&from).unwrap();
+        let id = Id::of_meta(&mine.metadata().unwrap());
+        fs::write(tmp.path().join("theirs"), "theirs").unwrap();
+        let (theirs, over) = (tmp.path().join("theirs"), from.clone());
+        hooks::on_claim(move |_| fs::rename(&theirs, &over).unwrap());
+        hooks::NO_SAFE_RENAME.set(true);
+        rename_only(&from, &to, id).unwrap_err();
+        assert_eq!(fs::read_to_string(&from).unwrap(), "theirs");
+        assert!(!exists(&to).unwrap());
+    }
+
+    #[test]
     fn a_new_name_that_another_app_takes_never_costs_the_last_link() {
         let tmp = tempfile::tempdir().unwrap();
         let at = |name: &str| tmp.path().join(name);
@@ -1900,22 +1921,42 @@ pub(crate) mod tests {
 
     #[test]
     fn a_file_saved_over_the_empty_one_is_never_replaced() {
-        // Over it, and in its place.
-        for in_place in [true, false] {
+        // Over it, and in its place, even with another empty file.
+        for (in_place, saved) in [(true, "theirs"), (false, "theirs"), (false, "")] {
             let tmp = tempfile::tempdir().unwrap();
             let at = |name: &str| tmp.path().join(name);
             fs::write(at("a"), "mine").unwrap();
-            fs::write(at("theirs"), "theirs").unwrap();
+            fs::write(at("theirs"), saved).unwrap();
             let theirs = at("theirs");
             hooks::on_claim(move |new| match in_place {
-                true => fs::write(new, "theirs").unwrap(),
+                true => fs::write(new, saved).unwrap(),
                 false => fs::rename(&theirs, new).unwrap(),
             });
             let error = claim_then_rename(&at("a"), &at("b")).unwrap_err();
             assert_eq!(error.to_string(), new_name_taken().to_string());
             assert_eq!(fs::read_to_string(at("a")).unwrap(), "mine");
-            assert_eq!(fs::read_to_string(at("b")).unwrap(), "theirs");
+            assert_eq!(fs::read_to_string(at("b")).unwrap(), saved);
         }
+    }
+
+    #[test]
+    fn the_empty_file_goes_when_the_rename_over_it_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (folder, to) = (tmp.path().join("folder"), tmp.path().join("b"));
+        fs::create_dir(&folder).unwrap();
+        let from = folder.join("a");
+        fs::write(&from, "mine").unwrap();
+        // Nothing can leave a folder that can't be written to.
+        let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+        let locked = folder.clone();
+        hooks::on_claim(move |_| {
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+        });
+        let moved = claim_then_rename(&from, &to);
+        mode(0o700);
+        assert_eq!(moved.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read_to_string(&from).unwrap(), "mine");
+        assert!(!exists(&to).unwrap());
     }
 
     #[test]
@@ -1952,6 +1993,11 @@ pub(crate) mod tests {
     #[test]
     fn a_hidden_folder_in_use_is_left_alone() {
         let tmp = tempfile::tempdir().unwrap();
+        // An empty one may be about to get a file.
+        let room = hidden_folder(tmp.path()).unwrap();
+        bring_back(std::slice::from_ref(&room), &mut Vec::new());
+        assert!(exists(&room).unwrap());
+        fs::remove_dir(&room).unwrap();
         let file = tmp.path().join("a");
         fs::write(&file, "mine").unwrap();
         let removed = remove_if(&file, |hidden| {

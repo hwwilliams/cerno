@@ -6,11 +6,9 @@ use std::fs;
 use std::path::Path;
 
 use super::{Write, kill_tests, tiny_jpeg};
-use crate::crash::{child_folder, run_child};
-use crate::file::{hooks, is_temp_name};
+use crate::file::hooks;
 use crate::preview::tests::raf_with;
-use crate::sidecar::tests::{names, photo};
-use crate::watch::tests::watch;
+use crate::sidecar::tests::photo;
 use crate::{Mark, Turn, move_photo, scan_folder, turn_photo, write_mark};
 
 /// The photos that are moved, by their base names.
@@ -104,6 +102,11 @@ kill_tests!(
 #[cfg(target_os = "linux")]
 #[test]
 fn a_photo_left_in_a_hidden_folder_comes_back_at_the_next_scan() {
+    use crate::crash::{child_folder, run_child};
+    use crate::file::is_temp_name;
+    use crate::sidecar::tests::names;
+    use crate::watch::tests::watch;
+
     if let Some(run) = child_folder() {
         hooks::on_hide(|_| {
             // As `kill -9` does, with nothing run on the way out.
@@ -133,7 +136,7 @@ fn a_photo_left_in_a_hidden_folder_comes_back_at_the_next_scan() {
     };
     assert_eq!(gone(&shoot), 1, "the kill left one file hidden");
 
-    let mut scan = watch(&shoot);
+    let scan = watch(&shoot);
 
     assert_eq!(gone(&shoot), 0, "the scan didn't bring it back");
     for (base, ext) in files() {
