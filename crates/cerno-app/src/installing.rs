@@ -439,13 +439,15 @@ mod tests {
         // Holds the download until the test ends, as a stalled network does.
         let (ends, ended) = mpsc::channel::<()>();
         let ended = Mutex::new(ended);
+        let gave_up = Arc::new(AtomicBool::new(false));
         let installer: Installer = {
-            let file = file.clone();
+            let (file, gave_up) = (file.clone(), gave_up.clone());
             Arc::new(move |_, _, progress| {
                 progress(Step::Saving(file.clone()))?;
                 std::fs::write(&file, b"part of it").unwrap();
                 let _ = made.send(());
                 let _ = ended.lock().unwrap().recv_timeout(crate::waits::PATIENCE);
+                gave_up.store(true, Ordering::Relaxed);
                 Err(Error::Stopped)
             })
         };
@@ -453,6 +455,10 @@ mod tests {
         installing.start(&egui::Context::default(), &installer, &release());
         wait.recv_timeout(crate::waits::PATIENCE).unwrap();
         installing.finish();
+        assert!(
+            !gave_up.load(Ordering::Relaxed),
+            "closing waited for the download"
+        );
         assert!(!file.exists());
         drop(ends);
     }
