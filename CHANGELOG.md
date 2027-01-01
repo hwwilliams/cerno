@@ -4,6 +4,8 @@ This page lists what changed in each version of Cerno, with the newest version f
 
 ## Unreleased
 
+## 0.1.0 – 2027-01-01
+
 ### Added
 
 - Cerno starts with no folder open, and an Open folder button in the middle of the window. You can also drop a folder on the window, except on Wayland. A switch in Settings opens the last folder instead.
