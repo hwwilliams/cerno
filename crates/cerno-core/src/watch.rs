@@ -694,6 +694,9 @@ struct Follower<'a> {
     files: Files,
     /// The photos whose sort times have been sent, by their keys.
     timed: HashSet<PathBuf>,
+    /// The keys of the photos whose sort time was read while a file of theirs couldn't be, for lack of
+    /// permission. It's read again when their files' permissions change.
+    untimed: HashSet<PathBuf>,
     /// What the window was last told about changes that can't be seen.
     said: Option<Unwatched>,
 }
@@ -715,6 +718,7 @@ impl<'a> Follower<'a> {
             check_at: Instant::now() + CHECK,
             files: Files::default(),
             timed: HashSet::new(),
+            untimed: HashSet::new(),
             said: None,
         }
     }
@@ -1150,6 +1154,14 @@ impl<'a> Follower<'a> {
                 heard.extend(photos.filter_map(by_key));
             }
         }
+        // A time read without one of the photo's files is read again. The others stay as they are.
+        let mut again = false;
+        for key in heard.keys().filter(|key| self.untimed.contains(*key)) {
+            again |= self.timed.remove(key);
+        }
+        if again && !self.send_times() {
+            return false;
+        }
         heard.is_empty() || self.out.send(Update::Attributes(heard))
     }
 
@@ -1163,10 +1175,14 @@ impl<'a> Follower<'a> {
         for photo in self.folders.values().flatten() {
             if let Some(key) = photo.key().filter(|key| !self.timed.contains(*key)) {
                 self.timed.insert(key.to_path_buf());
+                self.untimed.remove(key);
                 photos.push(photo.clone());
             }
         }
-        send_times(&photos, self.out)
+        let refused = send_times(&photos, self.out);
+        let sent = refused.is_some();
+        self.untimed.extend(refused.into_iter().flatten());
+        sent
     }
 
     /// Says that not every change can be seen, once for each reason to say so. That a folder will be
