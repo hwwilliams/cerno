@@ -18,19 +18,41 @@ fn u_reads_the_marks_that_havent_come_in_yet() {
 }
 
 #[test]
-fn u_says_that_the_filter_or_a_scan_may_still_let_an_unmarked_photo_in() {
+fn u_waits_for_marks_that_undo_is_still_putting_back() {
+    let (_tmp, mut app) = open_jpegs(2);
+    app.marks_read_for = waits::PATIENCE;
+    select_all(&mut app);
+    app.mark(MarkKey::Clear);
+    app.undo();
+    app.selection.clear();
+    app.current.pick(&app.rows, 0);
+    app.go_to_unmarked(false);
+    assert_eq!(app.current.index(), Some(1));
+}
+
+#[test]
+fn u_says_that_a_filter_a_scan_or_an_undo_may_still_let_an_unmarked_photo_in() {
     let none = "No unmarked photo after this one.";
     let none_yet = "No unmarked photo after this one yet. Cerno is still reading the folder.";
-    for (filter, scans, text) in [
-        (Filter::All, false, none),
-        (Filter::Unmarked, false, none_yet),
-        (Filter::All, true, none_yet),
+    for (filter, scans, restores, text) in [
+        (Filter::All, false, false, none),
+        (Filter::Unmarked, false, false, none_yet),
+        (Filter::All, true, false, none_yet),
+        (Filter::All, false, true, none_yet),
     ] {
         let (tmp, mut app) = open_jpegs(1);
         read_marks(&mut app);
         app.pick_filter(filter);
         // Nothing asks for them again until the rows are rebuilt.
         app.marks.clear();
+        if restores {
+            // Nothing gets written, so what undo puts back stays a guess.
+            app.marks = crate::marks::tests::with_no_worker();
+            app.marks_read_for = Duration::ZERO;
+            select_all(&mut app);
+            app.mark(MarkKey::Clear);
+            app.undo();
+        }
         let mut harness = crate::one_device::builder()
             .with_size([600.0, 400.0])
             .build_eframe(|cc| styled(cc, app));

@@ -652,18 +652,24 @@ impl Marks {
     }
 
     /// When the mark of one of these photos is only a guess, waits until `until` at most for the writes made so
-    /// far, which say what it is. For a key that acts on the marks the photos have.
+    /// far, which say what it is, and takes in what has come back. For a key that acts on the marks the photos
+    /// have.
     pub fn wait_for_guessed<'a>(
         &mut self,
         rows: impl IntoIterator<Item = &'a Row>,
         until: Instant,
     ) {
-        let guessed =
-            |row: &Row| (self.marks.get(row.key.as_os_str())).is_some_and(|held| held.guessed);
-        let left = until.saturating_duration_since(Instant::now());
-        if rows.into_iter().any(guessed) && self.when_written().recv_timeout(left).is_ok() {
+        if rows.into_iter().any(|row| self.is_guessed(&row.key)) {
+            // What has come back counts, also when the writes of other photos take longer.
+            let left = until.saturating_duration_since(Instant::now());
+            let _ = self.when_written().recv_timeout(left);
             self.failures = self.poll();
         }
+    }
+
+    /// Whether the mark of the photo, by its row's key, is a guess at what undo is still putting back.
+    pub fn is_guessed(&self, key: &Path) -> bool {
+        (self.marks.get(key.as_os_str())).is_some_and(|held| held.guessed)
     }
 
     /// Counts a write of `batch` as back, by whether it `changed` its photo or `failed`. Once they're all
@@ -1632,6 +1638,27 @@ pub(crate) mod tests {
         marks.set_selected(&rows, Some(Mark::Delete), 0);
         marks.undo(Row::clone);
         assert_eq!(marks.known(key), Some(Ok(None)));
+    }
+
+    /// Marks that nothing reads or writes, for a window test.
+    pub fn with_no_worker() -> Marks {
+        Marks::without_worker().0
+    }
+
+    #[test]
+    fn a_mark_that_has_come_back_is_taken_in_when_the_other_writes_take_too_long() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a"]);
+        write_mark(&rows[0].photo, delete().as_ref()).unwrap();
+        let (mut marks, _send) = Marks::without_worker();
+        marks.set_selected(&rows, None, 0);
+        marks.undo(Row::clone);
+        // Both writes are back, and what was queued after them isn't done.
+        let mut writer = Writer::default();
+        write_next(&marks, &mut writer, false);
+        write_next(&marks, &mut writer, false);
+        marks.wait_for_guessed(&rows, Instant::now());
+        assert_eq!(marks.known(&rows[0].key), Some(Ok(delete().as_ref())));
     }
 
     #[test]
