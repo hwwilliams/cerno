@@ -2149,7 +2149,11 @@ pub(crate) mod tests {
         // File systems keep this time in whole seconds here.
         thread::sleep(Duration::from_millis(1100));
         unwatched(root, |follower, sent| {
-            follower.began = SystemTime::now();
+            // The time a file written now gets. The file system's clock can be a few milliseconds
+            // behind SystemTime::now. So just after a second starts, a file written after `now`
+            // can get a time in the second before.
+            let mark = tempfile::NamedTempFile::new().unwrap();
+            follower.began = crate::file::touched(mark.path()).unwrap();
             add(root, "sub/c.jpg");
             fs::write(root.join("sub/b.raf"), b"other").unwrap();
             fs::remove_file(root.join("sub/d.jpg")).unwrap();
