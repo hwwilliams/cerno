@@ -239,9 +239,11 @@ pub(crate) mod tests {
         assert!(thumbnail.turn(MOST_SHARED).is_none());
         assert!(For::Picture.turn(big).is_none());
         let (sender, receiver) = channel();
+        // Another file on the same drive, so it waits for the first.
+        let other = For::Thumbnail(Path::new("b.png"));
         std::thread::scope(|scope| {
             scope.spawn(move || {
-                let _turn = thumbnail.turn(big);
+                let _turn = other.turn(big);
                 sender.send(()).unwrap();
             });
             let early = receiver.recv_timeout(Duration::from_millis(50));
