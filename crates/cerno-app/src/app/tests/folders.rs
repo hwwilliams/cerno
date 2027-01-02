@@ -284,9 +284,17 @@ fn a_changed_sidecar_has_its_photos_links_looked_at_again() {
     let app = App::new(&egui::Context::default(), Some(tmp.path().into()), None);
     let mut app = app.with_settings(None, Settings::default(), None);
     settle(&mut app);
+    // macOS may still tell of the JPEG, just made, and the app then loads it again, which looks at its
+    // links too. So that news has to be in before anything is planted, and it is once a later photo is
+    // listed. The mark is read first, or the news would load the photo once more in the first frame.
+    poll_marks_until(&mut app, |app| app.marks.is_read(&jpg));
+    fs::write(tmp.path().join("b.jpg"), b"").unwrap();
+    waits::until_true("the later photo", || {
+        app.refresh();
+        app.rows.len() == 2
+    });
     // As if a worker had found that their links lead to a drive. Only looking again takes that away,
-    // so the test can't miss it, however soon a worker looks. One may look in the same frame: macOS
-    // can tell of the JPEG, just made, with the sidecar, and the app then loads it again (#638).
+    // so the test can't miss it, however soon a worker looks (#638).
     let nas = Path::new("/nas");
     app.thumbs.with_routes(|routes| routes.plant(&jpg, nas));
     app.picture.with_routes(|routes| routes.plant(&jpg, nas));
