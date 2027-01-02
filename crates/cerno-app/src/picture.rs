@@ -547,8 +547,7 @@ impl Picture {
         };
         // Off screen no raw is developed, and one that wouldn't develop isn't tried again. Either
         // way, the photo gets no more than its preview.
-        let undevelopable = self.undevelopable.contains(key);
-        let by_preview = !on_screen || undevelopable;
+        let by_preview = !on_screen || self.undevelopable.contains(key);
         let pixels = match self.loaded.get(key) {
             None => match self.huge.get(key) {
                 Some(&(full, preview)) => {
@@ -607,7 +606,8 @@ impl Picture {
     }
 
     /// Why the photo's picture can't show sharp at `scale` of 100%, by its key. None when it can,
-    /// and while a sharper one may still come.
+    /// and while a sharper one may still come. A JPEG that wouldn't load is the reason from the size
+    /// of the preview that stands in for it, up.
     pub fn unsharp(&self, key: &Path, scale: f32) -> Option<Unsharp> {
         let loaded = self.loaded.get(key)?;
         let zoomed = Size {

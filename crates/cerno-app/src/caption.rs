@@ -206,12 +206,10 @@ fn label(side: &str, caption: &Caption<'_>) -> String {
     if let Some(zoom) = &caption.zoom {
         label.push_str(&format!(", zoomed to {zoom}"));
     }
-    label.push_str(match caption.unsharp {
-        Some(Unsharp::TooBig) => ", too big to show sharp",
-        Some(Unsharp::JpegFailed) => ", can't load the JPEG",
-        Some(Unsharp::RawFailed) => ", can't develop the raw",
-        None => "",
-    });
+    if let Some(why) = caption.unsharp {
+        let (first, rest) = why.text().split_at(1);
+        label.push_str(&format!(", {}{rest}", first.to_ascii_lowercase()));
+    }
     label
 }
 
