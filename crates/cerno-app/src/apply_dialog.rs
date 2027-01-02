@@ -203,8 +203,9 @@ impl ApplyDialog {
     }
 
     /// Does what a click on Apply does, for a test that says itself when the marks are written. Stop
-    /// doesn't end that wait here, so the run can't end while the test looks at the dialog. Gives what
-    /// tells whether it's stopping.
+    /// doesn't end that wait here, so the run can't end while the test looks at the dialog. The wait
+    /// has a limit, because closing the dialog waits for the run. Gives what tells whether it's
+    /// stopping.
     #[cfg(test)]
     pub(crate) fn start_once(
         &mut self,
@@ -213,7 +214,7 @@ impl ApplyDialog {
     ) -> impl Fn() -> bool + Send + 'static {
         let open = self.open.as_mut().unwrap();
         let wait = move |_: &_| {
-            let _ = written.recv();
+            let _ = written.recv_timeout(crate::waits::PATIENCE);
         };
         let run = Run::start_after(ctx, &open.live.plan, self.places.clone(), wait);
         open.run.insert(run).stopping()
