@@ -528,6 +528,21 @@ mod tests {
         serve(&folder);
     }
 
+    /// A link whose file isn't there stands for one whose drive says nothing (#623), since the fake
+    /// drive can't hold up the system's own calls.
+    #[test]
+    fn a_photos_link_to_another_drive_is_taken_without_looking_at_the_file() {
+        let (tmp, folder) = runtime();
+        let (_server, _) = serve(&folder);
+        let (shoot, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
+        fs::create_dir(&shoot).unwrap();
+        fs::create_dir(&away).unwrap();
+        let _drive = crate::links::test_drives::Drive::at(&away);
+        let link = shoot.join("a.jpg");
+        symlink(fs::canonicalize(&away).unwrap().join("a.jpg"), &link).unwrap();
+        assert_eq!(sent(&folder, &Request::Open(link)), Ok(()));
+    }
+
     #[test]
     fn a_path_that_names_no_folder_or_file_or_isnt_a_full_path_is_refused() {
         let (tmp, folder) = runtime();
