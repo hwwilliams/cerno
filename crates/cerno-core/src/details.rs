@@ -10,7 +10,7 @@ use jiff::civil::DateTime;
 use crate::capture::{camera_time, jpeg_exif, raf_exif, text};
 use crate::maker_notes::{maker_notes, number, pair};
 use crate::pairing::Photo;
-use crate::preview::{header_of, jpeg_header, orientation_in, raf_raw_size};
+use crate::preview::{JpegHeader, header_of, jpeg_header, orientation_in, raf_raw_size};
 use crate::recipe::RecipeSettings;
 use crate::settings::ShutterUnit;
 
@@ -56,10 +56,10 @@ pub struct ShotDetails {
     /// counted it. Only the photo's RAF still has the layout it counts on, so the point is the RAF's
     /// or none.
     pub focus_from_raf: bool,
-    /// The width and height of a JPEG with a focus point whose data was coded again since the camera
-    /// stored it. It may have been cropped, so the RAF's point counts only when the JPEG is still the
-    /// size of the whole photo.
-    pub coded_again: Option<(u32, u32)>,
+    /// The width and height of a JPEG that another app may have cropped since the camera stored it.
+    /// The RAF's focus point then counts only when they're the whole photo's. Only a JPEG with a focus
+    /// point, or with no shot details of its own, has them read.
+    pub changed_size: Option<(u32, u32)>,
     /// The frame's place in its burst or bracket, as the camera took it. None for a single shot.
     pub frame: Option<Frame>,
 }
@@ -107,6 +107,7 @@ pub(crate) fn details_with(
     ];
     let mut none = Ok(ShotDetails::default());
     let mut camera = None;
+    let mut changed_size = None;
     for (file, read_file) in files {
         let Some(file) = file else { continue };
         let read = || read_file(file);
@@ -119,10 +120,16 @@ pub(crate) fn details_with(
         };
         // An app that saves a JPEG again can keep the camera's name and drop the rest.
         let named = details.camera.take();
+        // The JPEG's, which also counts for the point that the photo takes from its RAF.
+        changed_size = changed_size.or(details.changed_size.take());
         if details != ShotDetails::default() {
-            if details.focus_from_raf
+            // A cropped JPEG shows only a part of the photo that the RAF's point counts on.
+            let cropped = changed_size
+                .is_some_and(|size| !photo.raf().is_some_and(|raf| is_whole(raf, size)));
+            if cropped {
+                details.focus = None;
+            } else if details.focus_from_raf
                 && let Some(raf) = photo.raf()
-                && details.coded_again.is_none_or(|size| is_whole(raf, size))
             {
                 // Without it the photo has no focus point, and the rest of the details still show.
                 let from_raf = get(raf, &|| raf_details(raf));
@@ -157,20 +164,46 @@ fn raf_details(raf: &Path) -> io::Result<ShotDetails> {
 
 /// The shot details in a JPEG's EXIF, with no focus point when its pixels may have been changed.
 fn jpeg_details(jpg: &Path) -> io::Result<ShotDetails> {
-    let Some(exif) = jpeg_exif(jpg)? else {
-        return Ok(ShotDetails::default());
-    };
-    let mut details = ShotDetails::from_exif(&exif);
+    let exif = jpeg_exif(jpg)?;
+    let mut details = (exif.as_ref().map(ShotDetails::from_exif)).unwrap_or_default();
     // A turn can swap the EXIF's sizes and leave the point outside them, so any point counts here.
-    if focus_pixel(&exif).is_some() {
-        let header = jpeg_header(jpg)?;
-        details.coded_again = header.coded_again.then(|| header.size.unwrap_or_default());
-        if header.coded_again || !as_the_camera_stored(&exif, header.size) {
-            details.focus = None;
-            details.focus_from_raf = true;
-        }
+    let point = exif
+        .as_ref()
+        .is_some_and(|exif| focus_pixel(exif).is_some());
+    // With no details of its own, the photo takes the RAF's, focus point and all.
+    let bare = ShotDetails {
+        camera: None,
+        ..details.clone()
+    } == ShotDetails::default();
+    if !(point || bare) {
+        return Ok(details);
+    }
+    let header = match jpeg_header(jpg) {
+        // A file too damaged to have a header keeps what it has.
+        Err(_) if !point => return Ok(details),
+        header => header?,
+    };
+    // A camera's JPEG always has EXIF.
+    let changed = exif
+        .as_ref()
+        .is_none_or(|exif| may_be_cropped(exif, &header));
+    details.changed_size = changed.then(|| header.size.unwrap_or_default());
+    if point && (changed || exif.is_some_and(|exif| !as_the_camera_stored(&exif, header.size))) {
+        details.focus = None;
+        details.focus_from_raf = true;
     }
     Ok(details)
+}
+
+/// Whether another app may have cropped the JPEG. It coded the picture data again, or it saved the
+/// file without the camera's small preview and put its own name in the EXIF. A Fujifilm camera
+/// writes a name there that starts with "Digital Camera".
+fn may_be_cropped(exif: &Exif, header: &JpegHeader) -> bool {
+    let editor = || {
+        let name = text(exif, Tag::Software);
+        name.is_some_and(|name| !name.starts_with("Digital Camera "))
+    };
+    header.coded_again || header.saved_again && editor()
 }
 
 /// Whether a JPEG's pixels are still laid out as the camera stored them, by its orientations and its
@@ -222,7 +255,7 @@ impl ShotDetails {
             taken: camera_time(exif),
             focus: focus(exif),
             focus_from_raf: false,
-            coded_again: None,
+            changed_size: None,
             frame: maker_notes(exif).and_then(frame),
         }
     }
@@ -855,6 +888,76 @@ pub(crate) mod tests {
             let files = [("a.jpg", jpg), ("a.raf", raf_claiming(&raf, 400, 300))];
             let details = shot_details(&photo(tmp.path(), &files)).unwrap();
             assert_eq!(details.focus, Some(FOCUSED), "{size:?}");
+        }
+    }
+
+    /// jpegtran drops the EXIF of a JPEG it crops unless asked to keep it, so the photo takes the RAF's
+    /// details.
+    #[test]
+    fn a_cropped_jpeg_without_its_exif_takes_no_focus_point_from_the_raf() {
+        let raf = focused_jpeg((400, 300), (400, 300), Some(1), None);
+        let named = jpeg_with(
+            &solid_jpeg(320, 240, [0; 3]),
+            &[(Tag::Make, ascii("FUJIFILM")), (Tag::Model, ascii("X-T5"))],
+        );
+        for (name, jpg, focus) in [
+            ("stripped", solid_jpeg(320, 240, [0; 3]), None),
+            ("only a camera's name", named, None),
+            ("whole", solid_jpeg(400, 300, [0; 3]), Some(FOCUSED)),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let files = [("a.jpg", jpg), ("a.raf", raf_claiming(&raf, 400, 300))];
+            let details = shot_details(&photo(tmp.path(), &files)).unwrap();
+            assert_eq!(details.focus, focus, "{name}");
+            assert_eq!(details.shutter, Some(0.004), "{name}");
+        }
+    }
+
+    /// An editor such as Photoshop keeps the restart markers, and may keep the maker notes. It saves the
+    /// file without the camera's small preview and puts its own name in the EXIF. A camera without that
+    /// preview writes its own.
+    #[test]
+    fn a_jpeg_that_an_editor_saved_again_has_no_focus_point_of_its_own() {
+        let raf = focused_jpeg((400, 300), (400, 300), Some(1), None);
+        let saved = |software: &str, (width, height): (u16, u16)| {
+            let notes = maker_notes_of(&[(FOCUS_PIXEL, &[99, 149])]);
+            with_restart_interval(&jpeg_with(
+                &solid_jpeg(width.into(), height.into(), [0; 3]),
+                &[
+                    (Tag::ExposureTime, rational(1, 250)),
+                    (Tag::Software, ascii(software)),
+                    (Tag::PixelXDimension, Value::Short(vec![width])),
+                    (Tag::PixelYDimension, Value::Short(vec![height])),
+                    (Tag::MakerNote, Value::Undefined(notes, 0)),
+                ],
+            ))
+        };
+        let camera = "Digital Camera X-E2 Ver2.00";
+        let editor = "Adobe Photoshop CC 2017 (Windows)";
+        for (name, jpg, with_raf, focus) in [
+            (
+                "the camera's",
+                saved(camera, (400, 300)),
+                false,
+                Some(FOCUSED),
+            ),
+            ("cropped", saved(editor, (320, 240)), false, None),
+            ("cropped, in a pair", saved(editor, (320, 240)), true, None),
+            ("alone", saved(editor, (400, 300)), false, None),
+            (
+                "whole, in a pair",
+                saved(editor, (400, 300)),
+                true,
+                Some(FOCUSED),
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut files = vec![("a.jpg", jpg)];
+            if with_raf {
+                files.push(("a.raf", raf_claiming(&raf, 400, 300)));
+            }
+            let details = shot_details(&photo(tmp.path(), &files)).unwrap();
+            assert_eq!(details.focus, focus, "{name}");
         }
     }
 

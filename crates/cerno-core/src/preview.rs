@@ -230,7 +230,8 @@ pub(crate) struct JpegHeader {
     /// Its picture data has been coded again since a camera stored it, as by an app that crops or
     /// turns it. A Fujifilm camera writes restart markers, which libjpeg leaves out unless asked.
     /// A FinePix HS10 writes none. It keeps its Huffman tables in one block and writes FlashPix
-    /// blocks, where libjpeg writes a block for each table.
+    /// blocks, where libjpeg writes a block for each table. mozjpeg writes one block too, so the
+    /// camera's model has to name the HS10 as well.
     pub coded_again: bool,
 }
 
@@ -493,13 +494,15 @@ impl Headers {
         let exif = (self.exif.clone()).and_then(|tiff| Reader::new().read_raw(tiff).ok());
         let orientation = |directory| orientation_in(exif.as_ref()?, directory);
         let maker = exif.as_ref().and_then(|exif| text(exif, Tag::Make));
+        let model = exif.as_ref().and_then(|exif| text(exif, Tag::Model));
+        let hs10 = model.is_some_and(|model| model.contains("HS10"));
         JpegHeader {
             orientation: orientation(In::PRIMARY),
             size: self.size.filter(|&(w, h)| w > 0 && h > 0),
             thumbnail_orientation: orientation(In::THUMBNAIL),
             saved_again: self.exif.is_some() && !self.has_flashpix,
             fujifilm: maker.is_some_and(|maker| maker.starts_with("FUJIFILM")),
-            coded_again: !self.restarts && !(self.has_flashpix && self.huffman_blocks == 1),
+            coded_again: !self.restarts && !(hs10 && self.has_flashpix && self.huffman_blocks == 1),
         }
     }
 
@@ -774,9 +777,10 @@ pub(crate) mod tests {
         assert!(all(&thumbnail.rgb(512).unwrap(), [0, 0, 200]));
     }
 
-    /// A FinePix HS10 writes no restart markers, and its preview is still the camera's.
+    /// A FinePix HS10 writes no restart markers, and its preview is still the camera's. mozjpeg keeps
+    /// the Huffman tables in one block too, so the block counts only in an HS10's JPEG.
     #[test]
-    fn a_camera_jpeg_without_restart_markers_still_gives_its_preview() {
+    fn only_an_hs10s_jpeg_without_restart_markers_gives_its_preview() {
         let tmp = tempfile::tempdir().unwrap();
         // A restart interval of 0 turns restart markers off.
         let mut off = halved_camera_jpeg();
@@ -785,9 +789,19 @@ pub(crate) mod tests {
             .position(|pair| pair == [0xFF, 0xDD])
             .unwrap();
         off[marker + 4..marker + 6].fill(0);
+        let hs10 = |jpeg: &[u8]| {
+            let model = Value::Ascii(vec!["FinePix HS10 HS11".into()]);
+            let orientation = Value::Short(vec![1]);
+            jpeg_with(
+                jpeg,
+                &[(Tag::Orientation, orientation), (Tag::Model, model)],
+            )
+        };
+        let one_block = with_one_huffman_block(&halved_camera_jpeg());
         for (name, jpg, cameras) in [
             ("usual", halved_camera_jpeg(), true),
-            ("hs10", with_one_huffman_block(&halved_camera_jpeg()), true),
+            ("hs10", hs10(&one_block), true),
+            ("mozjpeg", one_block, false),
             ("restarts off", off, false),
         ] {
             let dir = tmp.path().join(name);
@@ -798,7 +812,7 @@ pub(crate) mod tests {
         // Without FlashPix blocks, one block of Huffman tables doesn't make it a camera's.
         let other = tmp.path().join("other.jpg");
         let tables = with_one_huffman_block(&jpeg(16, 16, |_, _| [0, 0, 0]));
-        fs::write(&other, tables).unwrap();
+        fs::write(&other, hs10(&tables)).unwrap();
         assert!(jpeg_header(&other).unwrap().coded_again);
     }
 
