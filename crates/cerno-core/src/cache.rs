@@ -1124,6 +1124,12 @@ mod tests {
         // One kept from before it was locked stays.
         set_mode(pair.raf().unwrap(), 0o000);
         assert_eq!(cache.thumbnail(&pair).unwrap().width, 48);
+        // A RAF that's gone isn't one that was refused, and a RAF alone has no JPEG to keep.
+        let alone = crate::pairing::pair([pair.raf().unwrap().to_path_buf()]).remove(0);
+        assert!(!raf_refused(&alone));
+        assert!(raf_refused(&pair));
+        fs::remove_file(pair.raf().unwrap()).unwrap();
+        assert!(!raf_refused(&pair));
     }
 
     #[test]
