@@ -140,20 +140,23 @@ pub(crate) fn may_be_turned(jpeg: &JpegHeader) -> bool {
 }
 
 /// The preview to make the photo's thumbnail from. A JPEG's FlashPix preview comes first. A
-/// JPEG without one, or with pixels that an editor may have turned, gives the whole JPEG. A photo
+/// JPEG without one, or with pixels that an editor may have turned or cropped, gives the whole JPEG. A photo
 /// with only a RAF gives the RAF's preview. A view-only file has none.
 pub(crate) fn preview(photo: &Photo) -> io::Result<Preview> {
     match (photo.jpg(), photo.raf()) {
         (Some(jpg), _) => {
             let preview = jpeg_preview(jpg)?;
-            // An editor that turned the JPEG's pixels may have kept the camera's small preview as it
-            // was, so a turned JPEG is used whole. A camera stores its JPEG wider than tall and asks
-            // for the turn in its orientation. So one that's stored tall and asks for no turn may
-            // have been turned, with or without a RAF to say so.
+            // An app that changed the JPEG's pixels may have kept the camera's small preview as it
+            // was, so such a JPEG is used whole. One that cropped or turned it without saving it
+            // again still coded its data again. Should such an app keep the restart markers, the
+            // picture's shape may still show a turn: a camera stores its JPEG wider than tall and
+            // asks for the turn in its orientation.
             let header = preview.header;
             let tall = header.size.is_some_and(|(width, height)| height > width);
             let upright = tall && may_be_turned(&header);
-            if preview.shape.is_some() && (upright || turned_already(photo, &header) != 1) {
+            if preview.shape.is_some()
+                && (header.coded_again || upright || turned_already(photo, &header) != 1)
+            {
                 return whole_jpeg(jpg);
             }
             Ok(preview)
@@ -224,6 +227,11 @@ pub(crate) struct JpegHeader {
     pub saved_again: bool,
     /// Its EXIF names Fujifilm as the maker.
     pub fujifilm: bool,
+    /// Its picture data has been coded again since a camera stored it, as by an app that crops or
+    /// turns it. A Fujifilm camera writes restart markers, which libjpeg leaves out unless asked.
+    /// A FinePix HS10 writes none. It keeps its Huffman tables in one block and writes FlashPix
+    /// blocks, where libjpeg writes a block for each table.
+    pub coded_again: bool,
 }
 
 /// What the header of the JPEG at `path` says of its picture. Only the header is read.
@@ -388,6 +396,10 @@ struct Headers {
     size: Option<(u32, u32)>,
     /// Each part of the colour profile, after its `ICC_PROFILE\0` name.
     icc: Vec<IccPart>,
+    /// Whether the picture data is cut up by restart markers.
+    restarts: bool,
+    /// How many blocks of Huffman tables there are.
+    huffman_blocks: u32,
 }
 
 /// A part of a JPEG's colour profile: its number from 1, how many parts there are, and its bytes.
@@ -465,7 +477,12 @@ impl Headers {
                     let width = u16::from_be_bytes([segment[3], segment[4]]);
                     headers.size = Some((width.into(), height.into()));
                 }
-                _ => skip(r, len.into())?,
+                _ => {
+                    // The restart interval, and the Huffman tables.
+                    headers.restarts |= marker == 0xDD;
+                    headers.huffman_blocks += u32::from(marker == 0xC4);
+                    skip(r, len.into())?;
+                }
             }
         }
     }
@@ -481,6 +498,7 @@ impl Headers {
             thumbnail_orientation: orientation(In::THUMBNAIL),
             saved_again: self.exif.is_some() && !self.has_flashpix,
             fujifilm: maker.is_some_and(|maker| maker.starts_with("FUJIFILM")),
+            coded_again: !self.restarts && !(self.has_flashpix && self.huffman_blocks == 1),
         }
     }
 
@@ -656,7 +674,8 @@ pub(crate) mod tests {
     }
 
     /// `jpeg` with an EXIF block holding `orientation`, and FlashPix blocks holding `preview` as
-    /// a Fujifilm camera stores it. The preview is split over blocks of at most `part` bytes.
+    /// a Fujifilm camera stores it. The preview is split over blocks of at most `part` bytes. With a
+    /// preview it has restart markers too, as a camera's picture does.
     pub(crate) fn camera_jpeg(
         jpeg: &[u8],
         orientation: Option<u16>,
@@ -668,6 +687,8 @@ pub(crate) mod tests {
             exif_segment(&mut out, &[(Tag::Orientation, Value::Short(vec![o]))]);
         }
         if let Some(preview) = preview {
+            // A restart interval longer than these small pictures, so their data needs no marker.
+            segment(&mut out, 0xDD, &[0xFF, 0xFF]);
             // A header before the JPEG, as the camera writes one.
             let stream = [vec![0u8; 47], preview.to_vec()].concat();
             let mut list = vec![0, 1, 0, 2];
@@ -689,6 +710,75 @@ pub(crate) mod tests {
         }
         out.extend(&jpeg[2..]);
         out
+    }
+
+    /// A JPEG from a camera, 640 × 480 with its left half red and its right half blue, whose FlashPix
+    /// preview shows the same.
+    fn halved_camera_jpeg() -> Vec<u8> {
+        let halves = |width: usize| {
+            move |x, _| {
+                if x < width / 2 {
+                    [200, 0, 0]
+                } else {
+                    [0, 0, 200]
+                }
+            }
+        };
+        let preview = jpeg(160, 120, halves(160));
+        camera_jpeg(&jpeg(640, 480, halves(640)), Some(1), Some(&preview), 1000)
+    }
+
+    /// `jpeg` with its Huffman tables in one block, as a camera writes them.
+    fn with_one_huffman_block(jpeg: &[u8]) -> Vec<u8> {
+        let (mut out, mut tables, mut at) = (jpeg[..2].to_vec(), Vec::new(), 2);
+        while jpeg[at + 1] != 0xDA {
+            let len = usize::from(u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]));
+            let block = &jpeg[at..at + 2 + len];
+            match jpeg[at + 1] {
+                0xC4 => tables.extend(&block[4..]),
+                // The camera writes no restart interval in this one either.
+                0xDD => {}
+                _ => out.extend(block),
+            }
+            at += 2 + len;
+        }
+        segment(&mut out, 0xC4, &tables);
+        out.extend(&jpeg[at..]);
+        out
+    }
+
+    /// An app that crops a JPEG without saving it again, as jpegtran does, keeps the camera's preview
+    /// of the whole photo (#598).
+    #[test]
+    fn a_jpeg_cropped_without_saving_it_again_is_used_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut crop = turbojpeg::Transform::default();
+        crop.crop = Some(turbojpeg::TransformCrop {
+            x: 320,
+            y: 0,
+            width: Some(320),
+            height: Some(240),
+        });
+        let cropped = turbojpeg::transform(&crop, &halved_camera_jpeg()).unwrap();
+        let photo = photo(tmp.path(), &[("a.jpg", cropped.to_vec())]);
+        let thumbnail = crate::make_thumbnail(&photo).unwrap();
+        assert_eq!((thumbnail.width, thumbnail.height), (320, 240));
+        assert!(all(&thumbnail.rgb(512).unwrap(), [0, 0, 200]));
+    }
+
+    /// A FinePix HS10 writes no restart markers, and its preview is still the camera's.
+    #[test]
+    fn a_camera_jpeg_without_restart_markers_still_gives_its_preview() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (name, jpg) in [
+            ("usual", halved_camera_jpeg()),
+            ("hs10", with_one_huffman_block(&halved_camera_jpeg())),
+        ] {
+            let dir = tmp.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            let photo = photo(&dir, &[("a.jpg", jpg)]);
+            assert!(preview(&photo).unwrap().shape.is_some(), "{name}");
+        }
     }
 
     /// `jpeg` with these Fujifilm maker notes in its EXIF block.
@@ -1010,6 +1100,24 @@ pub(crate) mod tests {
             assert_eq!((header.width, header.height), (640, 480), "{photo:?}");
             assert_eq!(p.shape, Some((7728, 5152)), "{photo:?}");
         }
+    }
+
+    #[test]
+    #[ignore = "reads the owner's sample photos, which git doesn't hold"]
+    fn a_sample_jpeg_cropped_without_saving_it_again_is_used_whole() {
+        let sample = &crate::details::tests::samples()[0];
+        let mut crop = turbojpeg::Transform::default();
+        crop.crop = Some(turbojpeg::TransformCrop {
+            x: 0,
+            y: 0,
+            width: Some(6000),
+            height: Some(4000),
+        });
+        let jpg = fs::read(sample.jpg().unwrap()).unwrap();
+        let cropped = turbojpeg::transform(&crop, &jpg).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let photo = photo(tmp.path(), &[("a.jpg", cropped.to_vec())]);
+        assert_eq!(preview(&photo).unwrap().shape, None);
     }
 
     #[test]
