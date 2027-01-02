@@ -8,6 +8,10 @@ This page lists what changed in each version of Cerno, with the newest version f
 
 - The pages in Settings now leave some space under the last setting, so it no longer sits against the line above Save and Cancel.
 
+### Fixed
+
+- When a photo or its sidecar is a link to a drive that has stopped answering, Stop and closing Cerno now work while Cerno applies marks or exports. Cerno gives up on that photo after about five seconds and names it. Opening a link to a photo on such a drive no longer freezes the window.
+
 ## 0.1.1 – 2027-01-02
 
 ### Added

@@ -195,7 +195,8 @@ impl Request {
         if !path.is_absolute() {
             return Err("the path isn't a full path".into());
         }
-        if !fs::metadata(path).is_ok_and(|found| found.is_dir() || found.is_file()) {
+        // A photo's link is asked about first, so a drive that stopped keeps no later start waiting.
+        if !crate::is_file(path) && !path.is_dir() {
             return Err("the path doesn't name a folder or a file".into());
         }
         Ok(Request::Open(path.to_path_buf()))
@@ -525,6 +526,21 @@ mod tests {
         drop(server);
         assert!(!folder.join(SOCKET).exists());
         serve(&folder);
+    }
+
+    /// A link whose file isn't there stands for one whose drive says nothing (#623), since the fake
+    /// drive can't hold up the system's own calls.
+    #[test]
+    fn a_photos_link_to_another_drive_is_taken_without_looking_at_the_file() {
+        let (tmp, folder) = runtime();
+        let (_server, _) = serve(&folder);
+        let (shoot, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
+        fs::create_dir(&shoot).unwrap();
+        fs::create_dir(&away).unwrap();
+        let _drive = crate::links::test_drives::Drive::at(&away);
+        let link = shoot.join("a.jpg");
+        symlink(fs::canonicalize(&away).unwrap().join("a.jpg"), &link).unwrap();
+        assert_eq!(sent(&folder, &Request::Open(link)), Ok(()));
     }
 
     #[test]

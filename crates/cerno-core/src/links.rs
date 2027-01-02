@@ -29,7 +29,7 @@ use crate::pairing::Photo;
 const LOOK: Duration = Duration::from_secs(5);
 
 /// A drive that has said nothing for this long isn't waited for any more, until it answers.
-const PATIENCE: Duration = Duration::from_secs(2);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(2);
 
 /// The file a link leads to, as far as it's known. None until the drive of the link has answered, and
 /// `Some(None)` when there's no file, or it can't be looked at.
@@ -173,7 +173,7 @@ impl Links {
                     let real = mounts::real(folder).unwrap_or_else(|| folder.to_path_buf());
                     own = (folder.to_path_buf(), real);
                 }
-                drive_of(link, &own.1, &mounts)
+                drive_of(link, &own.1, &mounts).0
             })
             .collect();
         let jobs = links.iter().zip(&drives).map(|(link, drive)| {
@@ -500,10 +500,49 @@ pub(crate) fn wait_for_drive(path: &Path) {
     let _ = path;
 }
 
+/// Whether `path` is a file, or a link to one. A link with a photo's name that leads to another drive
+/// counts as one without asking that drive, which may never answer (#623).
+pub fn is_file(path: &Path) -> bool {
+    if path.is_symlink() && crate::pairing::file_type(path).is_some() {
+        let folder = crate::file::folder_of(path);
+        if !ends_away(folder, &[path.to_path_buf()]).is_empty() {
+            return true;
+        }
+    }
+    wait_for_drive(path);
+    path.is_file()
+}
+
+/// Asks for a file in `folder`, and returns once its drive answers, which a drive that has stopped
+/// never does.
+pub fn ask_folder(folder: &Path) {
+    // A name of its own, so the drive is asked and nothing kept from before answers for it.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    let name = folder.join(format!(".cerno-{}-{nanos}-here", std::process::id()));
+    wait_for_drive(&name);
+    let _ = name.symlink_metadata();
+}
+
 /// The top folders of the drives that the photo's links lead to, other than the drive of its own
 /// folder: those of its files and of its sidecar. Such a drive can stop answering, so whatever reads
 /// or writes the photo does it where that holds up nothing else. Nothing on those drives is looked at.
 pub fn linked_drives(photo: &Photo) -> Vec<PathBuf> {
+    let drives: BTreeSet<PathBuf> = linked_ends(photo).into_iter().map(|end| end.0).collect();
+    drives.into_iter().collect()
+}
+
+/// The folders on other drives that the photo's links lead into. Asking in one of them reaches the
+/// drive that holds it, even a drive that sits inside another's folder. Nothing on those drives is
+/// looked at.
+pub fn linked_folders(photo: &Photo) -> Vec<PathBuf> {
+    let folders: BTreeSet<PathBuf> = linked_ends(photo).into_iter().map(|end| end.1).collect();
+    folders.into_iter().collect()
+}
+
+/// What `ends_away` gives for the photo's links.
+fn linked_ends(photo: &Photo) -> Vec<(PathBuf, PathBuf)> {
     let Some(folder) = photo.images().next().and_then(Path::parent) else {
         return Vec::new();
     };
@@ -517,21 +556,31 @@ pub fn linked_drives(photo: &Photo) -> Vec<PathBuf> {
     let paths = photo.images().chain(sidecar).map(Path::to_owned);
     let paths = paths.chain(others.into_iter().flatten());
     let links: Vec<PathBuf> = paths.filter(|path| path.is_symlink()).collect();
+    ends_away(folder, &links)
+}
+
+/// For each of `links` in `folder` that leads to another drive than the folder's own: the top folder
+/// of that drive, and the folder there that the link leads into.
+fn ends_away(folder: &Path, links: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
     if links.is_empty() {
         return Vec::new();
     }
     let mounts = mounts::points();
     let real = mounts::real(folder).unwrap_or_else(|| folder.to_path_buf());
     let own = mounts::deepest(mounts.iter().cloned(), &real).unwrap_or_default();
-    let drives = links.iter().map(|link| drive_of(link, &real, &mounts));
-    let drives: BTreeSet<PathBuf> = drives.filter(|drive| *drive != own).collect();
-    drives.into_iter().collect()
+    let ends = links.iter().map(|link| drive_of(link, &real, &mounts));
+    let away = ends.filter(|(drive, _)| *drive != own);
+    away.map(|(drive, mut end)| {
+        end.pop();
+        (drive, end)
+    })
+    .collect()
 }
 
 /// The top folder of the drive that the link at `link` leads to, going by the drives' top folders in
-/// `mounts`. `own` is the link's folder, with no links in it. Nothing on another drive is looked at,
-/// since that drive may not answer.
-fn drive_of(link: &Path, own: &Path, mounts: &[PathBuf]) -> PathBuf {
+/// `mounts`, and what it leads to there. `own` is the link's folder, with no links in it. Nothing on
+/// another drive is looked at, since that drive may not answer.
+fn drive_of(link: &Path, own: &Path, mounts: &[PathBuf]) -> (PathBuf, PathBuf) {
     let mut at = own.to_path_buf();
     // The parts still to walk, the next one last.
     let mut left = Vec::new();
@@ -552,16 +601,19 @@ fn drive_of(link: &Path, own: &Path, mounts: &[PathBuf]) -> PathBuf {
     );
     // As many links as the system follows.
     let mut hops = 40;
+    let mut drive = None;
     while let Some(part) = left.pop() {
         if part == ".." {
             at.pop();
             continue;
         }
         at.push(part);
-        if mounts.contains(&at) && !own.starts_with(&at) {
-            return at;
+        if drive.is_none() && mounts.contains(&at) && !own.starts_with(&at) {
+            drive = Some(at.clone());
         }
-        if hops > 0
+        // Once it's on another drive, the rest is taken as it's written.
+        if drive.is_none()
+            && hops > 0
             && let Ok(to) = std::fs::read_link(&at)
         {
             hops -= 1;
@@ -569,7 +621,8 @@ fn drive_of(link: &Path, own: &Path, mounts: &[PathBuf]) -> PathBuf {
             follow(&mut at, &mut left, &to);
         }
     }
-    mounts::deepest(mounts.iter().cloned(), &at).unwrap_or_default()
+    let drive = drive.or_else(|| mounts::deepest(mounts.iter().cloned(), &at));
+    (drive.unwrap_or_default(), at)
 }
 
 #[cfg(all(test, unix))]
@@ -957,6 +1010,35 @@ mod tests {
     }
 
     #[test]
+    fn a_linked_folder_is_the_one_on_a_drive_inside_another() {
+        let (_tmp, root, away) = apart();
+        fs::create_dir_all(away.join("share/shoot")).unwrap();
+        fs::write(away.join("share/shoot/a.jpg"), b"").unwrap();
+        fs::remove_file(root.join("a.jpg")).unwrap();
+        symlink(away.join("share/shoot/a.jpg"), root.join("a.jpg")).unwrap();
+        let (_outer, _inner) = (Nas::at(&away), Nas::at(&away.join("share")));
+        let photo = pair([root.join("a.jpg")]).remove(0);
+        assert_eq!(linked_drives(&photo), std::slice::from_ref(&away));
+        assert_eq!(linked_folders(&photo), [away.join("share/shoot")]);
+    }
+
+    #[test]
+    fn a_photos_link_to_another_drive_is_a_file_without_asking_that_drive() {
+        let (_tmp, root, away) = apart();
+        fs::create_dir(away.join("folder")).unwrap();
+        let nas = Nas::at(&away);
+        // A link of another name is asked about, as it may lead to a folder.
+        symlink(away.join("folder"), root.join("folder")).unwrap();
+        assert!(!is_file(&root.join("folder")));
+        // So is a photo's link that stays on the folder's own drive.
+        symlink(root.join("gone.jpg"), root.join("b.jpg")).unwrap();
+        assert!(!is_file(&root.join("b.jpg")));
+        symlink(away.join("a.jpg"), root.join("c.jpg")).unwrap();
+        nas.stop();
+        assert!(is_file(&root.join("c.jpg")));
+    }
+
+    #[test]
     fn a_link_leads_to_the_deepest_drive_on_its_way() {
         let tmp = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(tmp.path()).unwrap();
@@ -974,7 +1056,7 @@ mod tests {
             let link = root.join("shoot/a.jpg");
             _ = fs::remove_file(&link);
             symlink(to, &link).unwrap();
-            drive_of(&link, &root.join("shoot"), &mounts)
+            drive_of(&link, &root.join("shoot"), &mounts).0
         };
         assert_eq!(drive("b.jpg"), Path::new("/"));
         // Nothing under the first drive is looked at, so what is under it makes no difference.
@@ -991,7 +1073,7 @@ mod tests {
         symlink("share/a.jpg", own.join("a.jpg")).unwrap();
         symlink(own.join("share/a.jpg"), own.join("b.jpg")).unwrap();
         for link in ["a.jpg", "b.jpg"] {
-            let found = drive_of(&own.join(link), &own, &mounts);
+            let found = drive_of(&own.join(link), &own, &mounts).0;
             assert_eq!(found, root.join("nas/deep/share"), "{link}");
         }
     }

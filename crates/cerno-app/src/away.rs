@@ -2,10 +2,21 @@
 //! can stop answering, as a network drive does, and then only what's asked of it waits (#587).
 
 use std::collections::{HashMap, HashSet};
+use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// How long a linked drive may say nothing, over a write or the work on a photo, before Cerno no
+/// longer waits for it.
+pub(crate) const SILENT: Duration = Duration::from_secs(5);
+
+/// How often a wait that can be stopped looks whether it's to.
+pub(crate) const STOP_LOOK: Duration = Duration::from_millis(50);
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -84,6 +95,71 @@ impl Drive {
         }
         Drive { jobs, since }
     }
+}
+
+/// Runs `work`, on a photo whose links lead into `folders` on other drives, and waits for it. With no
+/// such folder, it runs here. Otherwise it runs on a thread of its own, and a drive that answers is
+/// waited for, however slow. Once `stop` is set and a drive says nothing for `patience`, the wait
+/// ends with a `TimedOut` error and the thread is left behind. Work that hasn't started by then never
+/// does (#623).
+pub fn until_stopped<T: Send + 'static>(
+    folders: Vec<PathBuf>,
+    patience: Duration,
+    stop: &AtomicBool,
+    work: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    if folders.is_empty() {
+        return work();
+    }
+    // Set by the thread as it starts the work, or by this one as it gives up before that.
+    let claimed = Arc::new(AtomicBool::new(false));
+    let (send, done) = mpsc::channel();
+    let (theirs, asked) = (claimed.clone(), folders.clone());
+    thread::Builder::new().name("away".into()).spawn(move || {
+        // Work starts only once the drives answer, so that none starts long after it was given up.
+        asked
+            .iter()
+            .for_each(|folder| cerno_core::ask_folder(folder));
+        if !theirs.swap(true, Ordering::SeqCst) {
+            // Nothing takes it once the wait has ended.
+            _ = send.send(catch_unwind(AssertUnwindSafe(work)));
+        }
+    })?;
+    let mut look = STOP_LOOK;
+    let went = loop {
+        match done.recv_timeout(look) {
+            Err(RecvTimeoutError::Timeout) => {}
+            went => break went.ok(),
+        }
+        if stop.load(Ordering::Relaxed) {
+            if !answers(&folders, patience) {
+                // It may have ended while the drives were asked.
+                break done.try_recv().ok();
+            }
+            look = patience / 5;
+        }
+    };
+    if let Some(went) = went {
+        return went.unwrap_or_else(|panic| resume_unwind(panic));
+    }
+    let why = if claimed.swap(true, Ordering::SeqCst) {
+        "its drive stopped answering partway. Cerno stopped waiting, and it may still finish when \
+         the drive answers"
+    } else {
+        "its drive doesn't answer, so Cerno left it alone"
+    };
+    Err(io::Error::new(io::ErrorKind::TimedOut, why))
+}
+
+/// Whether the drive of each of `folders` answers within `wait` of being asked.
+fn answers(folders: &[PathBuf], wait: Duration) -> bool {
+    folders.iter().all(|folder| {
+        let asked = folder.clone();
+        let ask = move || cerno_core::ask_folder(&asked);
+        // On a thread that's left behind when the drive never answers.
+        let mut away = Away::default();
+        away.ask(vec![folder.clone()], wait, ask).is_some()
+    })
 }
 
 /// Which workers of a pool take each photo's job, for a pool that gives the photos with links to other
@@ -169,9 +245,119 @@ impl Routes {
 
 #[cfg(test)]
 pub mod tests {
+    use std::io;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
 
-    use super::Routes;
+    use cerno_core::test_drives::Drive;
+
+    use super::{Routes, answers, until_stopped};
+
+    /// A short time for a linked drive to answer, so a test doesn't wait as long as the user would.
+    const SHORT: Duration = Duration::from_millis(200);
+
+    /// A made-up drive, and its top folder.
+    fn drive() -> (Drive, tempfile::TempDir, Vec<PathBuf>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let top = std::fs::canonicalize(tmp.path()).unwrap();
+        (Drive::at(&top), tmp, vec![top])
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a drive that's slow takes its time"
+    )]
+    fn a_while() {
+        thread::sleep(3 * SHORT);
+    }
+
+    #[test]
+    fn work_on_a_drive_that_answers_is_waited_for_however_slow() {
+        let (_drive, _tmp, drives) = drive();
+        let stop = AtomicBool::new(true);
+        let slow = || {
+            a_while();
+            Ok(1)
+        };
+        assert_eq!(until_stopped(drives, SHORT, &stop, slow).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_drive_is_waited_for_until_stop_is_set() {
+        let (drive, _tmp, drives) = drive();
+        drive.stop();
+        let went = thread::scope(|scope| {
+            scope.spawn(|| {
+                a_while();
+                drive.start();
+            });
+            until_stopped(drives, SHORT, &AtomicBool::new(false), || Ok(1))
+        });
+        assert_eq!(went.unwrap(), 1);
+    }
+
+    #[test]
+    fn work_whose_drive_stops_partway_is_left_behind() {
+        let (drive, _tmp, drives) = drive();
+        let (begin, begun) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let went: io::Result<()> = thread::scope(|scope| {
+            let nas = &drive;
+            scope.spawn(move || {
+                begun.recv_timeout(crate::waits::PATIENCE).unwrap();
+                nas.stop();
+            });
+            until_stopped(drives, SHORT, &AtomicBool::new(true), move || {
+                begin.send(()).unwrap();
+                let _ = released.recv_timeout(crate::waits::PATIENCE);
+                Ok(())
+            })
+        });
+        let why = went.unwrap_err().to_string();
+        assert!(
+            why.starts_with("its drive stopped answering partway"),
+            "{why}"
+        );
+        drop(release);
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "each drive takes its time to answer"
+    )]
+    #[test]
+    fn each_drive_has_its_own_time_to_answer() {
+        let (one, _one_tmp, first) = drive();
+        let (two, _two_tmp, second) = drive();
+        one.stop();
+        two.stop();
+        let folders = [first, second].concat();
+        thread::scope(|scope| {
+            let (one, two) = (&one, &two);
+            scope.spawn(move || {
+                thread::sleep(3 * SHORT);
+                one.start();
+                thread::sleep(3 * SHORT + SHORT / 2);
+                two.start();
+            });
+            // Each within five of the short times, but not both.
+            assert!(answers(&folders, 5 * SHORT));
+        });
+    }
+
+    #[test]
+    fn a_panic_in_the_work_goes_on_to_the_caller() {
+        let (_drive, _tmp, drives) = drive();
+        let went = catch_unwind(AssertUnwindSafe(|| {
+            let panics = || -> io::Result<()> { panic!("on purpose") };
+            until_stopped(drives, SHORT, &AtomicBool::new(false), panics)
+        }));
+        assert!(went.is_err());
+    }
 
     /// Moves `file` to `to`, which is on another drive, and leaves a link to it in its place.
     pub fn link_away(file: &Path, to: &Path) {

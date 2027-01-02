@@ -282,11 +282,14 @@ fn write_locked_to(
 
 /// Keeps the photo's sidecar from being written for as long as it's held.
 pub(crate) fn lock(photo: &Photo) -> MutexGuard<'static, ()> {
+    // It looks at the drive a linked sidecar is on, which may never answer, so it comes before the
+    // lock on them all.
+    let key = lock_key(photo);
     // One is made for each sidecar that comes up, and stays.
     let writing: &Mutex<()> = WRITING
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .entry(lock_key(photo))
+        .entry(key)
         .or_insert_with(|| Box::leak(Box::default()));
     // A write that panicked leaves the sidecar whole.
     writing.lock().unwrap_or_else(|e| e.into_inner())
@@ -300,6 +303,7 @@ fn lock_key(photo: &Photo) -> PathBuf {
         .map_or_else(|| new_path(photo), Path::to_owned);
     let to = fs::read_link(&path).map(|to| folder_of(&path).join(to));
     let to = to.unwrap_or(path);
+    wait_for_drive(&to);
     let real = mounts::real(&to).unwrap_or(to);
     let name = real.file_name().map(|name| name.to_ascii_lowercase());
     name.map_or_else(|| real.clone(), |name| real.with_file_name(name))

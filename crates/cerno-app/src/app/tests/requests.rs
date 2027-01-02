@@ -21,6 +21,24 @@ fn a_folder_from_a_later_start_opens_at_once_and_closes_a_dialog_without_changes
     });
 }
 
+/// The drive of a link can stop answering, so a photo's link to another drive counts as a file
+/// without asking that drive (#623). The fake drive can't hold up the system's own calls, so a link
+/// with no file at its end stands for one whose drive says nothing.
+#[test]
+fn a_photos_link_to_another_drive_opens_its_folder_without_looking_at_the_file() {
+    let (shoot, away) = (shoot(&["a.jpg"]), tempfile::tempdir().unwrap());
+    let _drive = cerno_core::test_drives::Drive::at(away.path());
+    let folder = shoot.path().canonicalize().unwrap();
+    let away = away.path().canonicalize().unwrap();
+    let link = folder.join("b.jpg");
+    std::os::unix::fs::symlink(away.join("b.jpg"), &link).unwrap();
+    // Through a linked folder, whose name gives way to the folder's own.
+    let other = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(&folder, other.path().join("alias")).unwrap();
+    let opened = crate::app::requests::folder_and_photo(other.path().join("alias/b.jpg"));
+    assert_eq!(opened, (folder, Some(link)));
+}
+
 /// Where the window doesn't get the focus, as on Wayland, it asks for attention (D-153).
 #[test]
 fn a_window_that_doesnt_come_to_the_front_asks_for_attention() {

@@ -99,7 +99,9 @@ impl App {
     /// Says why `path`, which was to open in another app, came back to Cerno. The window stays as it is
     /// (D-176).
     fn say_its_the_default(&mut self, path: &Path) {
-        self.notice.warn(match path.is_dir() {
+        // A photo's link is asked about first, so a drive that stopped keeps nothing waiting.
+        let folder = !cerno_core::is_file(path) && path.is_dir();
+        self.notice.warn(match folder {
             true => format!(
                 "Cerno is the default app for folders, so no file manager opened {}.",
                 path.display()
@@ -185,7 +187,7 @@ impl App {
 /// The folder a file dropped on the window or sent by the system stands for (D-161). None for a
 /// folder, or a path that isn't there, which open as they are.
 pub(super) fn folder_of_file(path: &Path) -> Option<&Path> {
-    path.parent().filter(|_| path.is_file())
+    path.parent().filter(|_| cerno_core::is_file(path))
 }
 
 /// The folder that `path` opens, and the key of the photo shown in it, which only a photo gives
