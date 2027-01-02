@@ -795,6 +795,11 @@ pub(crate) mod tests {
             let photo = photo(&dir, &[("a.jpg", jpg)]);
             assert_eq!(preview(&photo).unwrap().shape.is_some(), cameras, "{name}");
         }
+        // Without FlashPix blocks, one block of Huffman tables doesn't make it a camera's.
+        let other = tmp.path().join("other.jpg");
+        let tables = with_one_huffman_block(&jpeg(16, 16, |_, _| [0, 0, 0]));
+        fs::write(&other, tables).unwrap();
+        assert!(jpeg_header(&other).unwrap().coded_again);
     }
 
     /// `jpeg` with these Fujifilm maker notes in its EXIF block.
