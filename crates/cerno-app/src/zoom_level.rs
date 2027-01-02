@@ -1,5 +1,5 @@
 //! How far full view is zoomed in, such as "100%", in its top right corner, and a note when a picture
-//! is too big to show sharp. Both are only painted, so the mouse still acts on the picture under them.
+//! can't show sharp. Both are only painted, so the mouse still acts on the picture under them.
 
 use eframe::egui;
 
@@ -21,13 +21,33 @@ pub fn show(ui: &egui::Ui, space: egui::Rect, scale: f32) -> egui::Rect {
     boxed(ui, space, "zoom level", text, &label)
 }
 
-/// What's said of a picture that can't show sharp at its zoom.
-pub const TOO_BIG: &str = "Too big to show sharp";
+/// Why a picture can't show sharp at its zoom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsharp {
+    /// The zoom wants more than the graphics card or Cerno can hold in one picture.
+    TooBig,
+    /// The pair's JPEG wouldn't load, so the RAF's preview shows.
+    JpegFailed,
+    /// The raw wouldn't develop, so its preview shows.
+    RawFailed,
+}
 
-/// Draws `TOO_BIG` in the top right corner of `space`, which in full view is the space under the zoom
-/// level. Side by side and crop mode say it beside the photo (D-113).
-pub fn note_too_big(ui: &egui::Ui, space: egui::Rect) {
-    boxed(ui, space, "too big", TOO_BIG.to_owned(), TOO_BIG);
+impl Unsharp {
+    /// What's written of it.
+    pub fn text(self) -> &'static str {
+        match self {
+            Unsharp::TooBig => "Too big to show sharp",
+            Unsharp::JpegFailed => "Can't load the JPEG",
+            Unsharp::RawFailed => "Can't develop the raw",
+        }
+    }
+}
+
+/// Draws why the picture isn't sharp in the top right corner of `space`, which in full view is the
+/// space under the zoom level. Side by side and crop mode say it beside the photo (D-113).
+pub fn note(ui: &egui::Ui, space: egui::Rect, why: Unsharp) {
+    let text = why.text();
+    boxed(ui, space, "unsharp", text.to_owned(), text);
 }
 
 /// Draws `text` on a shade in the top right corner of `space`, and gives the shade's box. A screen

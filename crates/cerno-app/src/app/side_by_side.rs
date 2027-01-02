@@ -279,7 +279,7 @@ impl App {
             targets: &settings.targets,
             exposure: caption::values(exposure(&row.key), theirs.as_ref()),
             zoom: scale.map(zoom_level::text),
-            too_big: scale.is_some_and(|scale| self.picture.too_big(&row.key, scale)),
+            unsharp: scale.and_then(|scale| self.picture.unsharp(&row.key, scale)),
         }
     }
 }

@@ -12,7 +12,8 @@ use eframe::egui::{
 use cerno_core::{Mark, MoveTarget};
 
 use crate::overlay::{TAG_PADDING, Tag};
-use crate::{list, look, slots, zoom_level};
+use crate::zoom_level::Unsharp;
+use crate::{list, look, slots};
 
 /// The space between the caption's text and its edges.
 const MARGIN: egui::Vec2 = egui::vec2(8.0, 6.0);
@@ -75,7 +76,7 @@ pub struct Caption<'a> {
     /// How far it's zoomed in, such as "100%".
     pub zoom: Option<String>,
     /// It can't show sharp that far in, which is said in place of `zoom`.
-    pub too_big: bool,
+    pub unsharp: Option<Unsharp>,
 }
 
 /// How a caption is laid out, by its width. It doesn't depend on the photo, so the picture over it keeps
@@ -205,9 +206,12 @@ fn label(side: &str, caption: &Caption<'_>) -> String {
     if let Some(zoom) = &caption.zoom {
         label.push_str(&format!(", zoomed to {zoom}"));
     }
-    if caption.too_big {
-        label.push_str(", too big to show sharp");
-    }
+    label.push_str(match caption.unsharp {
+        Some(Unsharp::TooBig) => ", too big to show sharp",
+        Some(Unsharp::JpegFailed) => ", can't load the JPEG",
+        Some(Unsharp::RawFailed) => ", can't develop the raw",
+        None => "",
+    });
     label
 }
 
@@ -288,13 +292,10 @@ fn lay_out(ui: &egui::Ui, rect: egui::Rect, caption: &Caption<'_>) -> Vec<(Part,
         }
     };
     let zoom = caption.zoom.clone().map(|text| Value {
-        text: match caption.too_big {
-            true => zoom_level::TOO_BIG.to_owned(),
-            false => text,
-        },
+        text: caption.unsharp.map_or(text, |why| why.text().to_owned()),
         differs: false,
     });
-    // What the zoom leaves for the mark's tag, which only the longer `TOO_BIG` can take.
+    // What the zoom leaves for the mark's tag, which only a longer note of why can take.
     let tag_least = caption.mark.map_or(0.0, |_| TAG_MIN + 2.0 * TAG_PADDING.x);
     let [shutter, aperture, iso] = caption.exposure.clone();
     match shape {
@@ -302,10 +303,10 @@ fn lay_out(ui: &egui::Ui, rect: egui::Rect, caption: &Caption<'_>) -> Vec<(Part,
             let exposure = widest_exposure(ui);
             let after = 2.0 * GAP.x + slot(ui, WIDEST_ZOOM) + TAG_ROOM;
             // In the middle, as far as the name and what comes after it leave it there.
-            // The name gives way further to `TOO_BIG`, which is longer than a zoom level.
-            let name_least = match caption.too_big {
-                true => NAME_MIN,
-                false => NAME_MIN_ON_ONE,
+            // The name gives way further to a note of why, which is longer than a zoom level.
+            let name_least = match caption.unsharp {
+                Some(_) => NAME_MIN,
+                None => NAME_MIN_ON_ONE,
             };
             let before = PartKind::Dotted.indent() + name_least + GAP.x;
             let middle = rect.center().x - exposure / 2.0;
@@ -382,7 +383,7 @@ mod tests {
             targets: &[],
             exposure: values(texts(exposure), None),
             zoom: None,
-            too_big: false,
+            unsharp: None,
         }
     }
 
@@ -439,11 +440,13 @@ mod tests {
             let widths = (0..).map(|step| NARROWEST + 7.0 * step as f32);
             for width in widths.take_while(|width| *width < 1000.0) {
                 for (name, speed) in names.into_iter().flat_map(|n| speeds.map(|s| (n, s))) {
-                    for (mark, too_big) in [(&mark, false), (&Mark::Delete, false), (&mark, true)] {
+                    let too_big = Some(Unsharp::TooBig);
+                    for (mark, unsharp) in [(&mark, None), (&Mark::Delete, None), (&mark, too_big)]
+                    {
                         let mut shown = caption(name, [speed, "f/2.8", "ISO 102400"], true);
                         shown.mark = Some(mark);
                         shown.zoom = Some("100%".to_owned());
-                        shown.too_big = too_big;
+                        shown.unsharp = unsharp;
                         let (rect, parts) = placed(ui, width, &shown);
                         let at = format!("{width}, {name}, {speed}");
                         let mut tags = 0;
@@ -466,7 +469,7 @@ mod tests {
                         let is_cut = |(part, _): &(Part, Rect)| part.galley.elided;
                         let exposure_is_cut = parts.iter().any(|it| {
                             let text = it.0.galley.text();
-                            is_cut(it) && !names.contains(&text) && text != zoom_level::TOO_BIG
+                            is_cut(it) && !names.contains(&text) && text != Unsharp::TooBig.text()
                         });
                         let has_room = width >= SMALLEST_WINDOW;
                         assert!(!exposure_is_cut || !has_room, "{at}: the exposure is cut");
@@ -493,18 +496,24 @@ mod tests {
     }
 
     #[test]
-    fn a_photo_too_big_to_show_sharp_says_so_in_the_smallest_window() {
+    fn why_a_photo_isnt_sharp_shows_whole_in_the_smallest_window() {
         in_a_window(|ui| {
             let mut shown = caption("DSCF1234", ["1/8000 s", "f/2.8", "ISO 12800"], true);
             shown.zoom = Some("100%".to_owned());
-            shown.too_big = true;
-            for width in [SMALLEST_WINDOW, 520.0, 900.0] {
-                let (_, parts) = placed(ui, width, &shown);
-                let note = parts
-                    .iter()
-                    .find(|(part, _)| part.galley.text() == zoom_level::TOO_BIG);
-                let (note, _) = note.unwrap_or_else(|| panic!("{width}: no note"));
-                assert!(!note.galley.elided, "{width}: the note is cut");
+            let reasons = [Unsharp::TooBig, Unsharp::JpegFailed, Unsharp::RawFailed];
+            for why in reasons {
+                shown.unsharp = Some(why);
+                for width in [SMALLEST_WINDOW, 520.0, 900.0] {
+                    let (_, parts) = placed(ui, width, &shown);
+                    let note = parts
+                        .iter()
+                        .find(|(part, _)| part.galley.text() == why.text());
+                    let at = format!("{width}, {why:?}");
+                    let (note, _) = note.unwrap_or_else(|| panic!("{at}: no note"));
+                    assert!(!note.galley.elided, "{at}: the note is cut");
+                }
+                let spoken = label("Left", &shown).to_lowercase();
+                assert!(spoken.ends_with(&why.text().to_lowercase()), "{spoken}");
             }
         });
     }

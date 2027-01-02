@@ -21,6 +21,7 @@ use eframe::{egui, egui_wgpu};
 use crate::away::Routes;
 use crate::clipped::{self, SeeThrough};
 use crate::generations::Generations;
+use crate::zoom_level::Unsharp;
 
 /// The most memory the pictures take, though those on screen are always kept (D-107). A photo
 /// from the X100VI takes 159 MB at 100%, and one from a GFX100 407 MB.
@@ -219,6 +220,8 @@ struct Image {
     orientation: u16,
     /// One file of the pair stood in for the other, which may not be read.
     stood_in: bool,
+    /// The long side of the RAF's preview, which shows because the pair's JPEG wouldn't load.
+    jpeg_failed: Option<u32>,
 }
 
 struct Loaded {
@@ -247,6 +250,8 @@ struct Loaded {
     /// One file of the pair stood in for the other, which may not be read. It loads again when that
     /// may have changed (`Picture::retry`).
     stood_in: bool,
+    /// The long side of the RAF's preview, which shows because the pair's JPEG wouldn't load.
+    jpeg_failed: Option<u32>,
 }
 
 impl Loaded {
@@ -387,6 +392,7 @@ impl Picture {
                             outdated: false,
                             generation,
                             stood_in: false,
+                            jpeg_failed: None,
                         };
                         self.loaded.insert(key, failed);
                     }
@@ -440,6 +446,7 @@ impl Picture {
                 outdated: false,
                 generation,
                 stood_in: image.stood_in,
+                jpeg_failed: image.jpeg_failed,
             };
             if again {
                 self.generations.change_uncached(&key);
@@ -596,21 +603,31 @@ impl Picture {
         loaded.texture.is_some().then_some(loaded.full)
     }
 
-    /// Whether the photo's picture can't show sharp at `scale` of 100%, by its key. The zoom then
-    /// wants more of the photo than the graphics card or Cerno can hold in one picture.
-    pub fn too_big(&self, key: &Path, scale: f32) -> bool {
-        let Some(loaded) = self.loaded.get(key) else {
-            return false;
-        };
+    /// Why the photo's picture can't show sharp at `scale` of 100%, by its key. None when it can,
+    /// and while a sharper one may still come.
+    pub fn unsharp(&self, key: &Path, scale: f32) -> Option<Unsharp> {
+        let loaded = self.loaded.get(key)?;
         let zoomed = Size {
             within: [u32::MAX; 2],
             scale,
         };
         let needed = zoomed.long(loaded.full);
         let most = self.ctx.input(|i| i.max_texture_side);
+        let short = loaded.got() < needed as usize;
         // Past what Cerno decodes, a smaller picture comes, and then no other.
-        let short = loaded.serves(needed) && loaded.got() < needed as usize;
-        needed as usize > most || (pixel_total(loaded.full) > MOST_CAMERA_PIXELS && short)
+        let past_decoding =
+            pixel_total(loaded.full) > MOST_CAMERA_PIXELS && loaded.serves(needed) && short;
+        // A raw that wouldn't develop leaves its preview, or a smaller raw developed before.
+        let raw_failed = self.undevelopable.contains(key)
+            && loaded.preview.is_some_and(|preview| needed > preview)
+            && short;
+        if needed as usize > most || past_decoding {
+            Some(Unsharp::TooBig)
+        } else if loaded.jpeg_failed.is_some_and(|preview| needed >= preview) {
+            Some(Unsharp::JpegFailed)
+        } else {
+            raw_failed.then_some(Unsharp::RawFailed)
+        }
     }
 
     /// The long side of the preview in the photo's RAF, by its key, when a bigger picture comes from the raw.
@@ -842,6 +859,7 @@ fn image(job: &Job) -> Option<Image> {
         preview: picture.preview,
         orientation: picture.orientation,
         stood_in: picture.stood_in,
+        jpeg_failed: picture.jpeg_failed,
     })
 }
 
@@ -1073,6 +1091,7 @@ mod tests {
             preview,
             orientation: 1,
             stood_in: false,
+            jpeg_failed: None,
         });
         picture.send.send(Done { asked, image }).unwrap();
         picture.poll();
@@ -1138,14 +1157,14 @@ mod tests {
         let (a, pa) = fake("a");
         // Textures here go up to 2048 px.
         let mut picture = idle();
-        assert!(!picture.too_big(&a, 1.0), "nothing loaded");
+        assert_eq!(picture.unsharp(&a, 1.0), None, "nothing loaded");
         want(&mut picture, &a, &pa, 100);
         let asked = take(&picture);
         finish(&mut picture, asked, Some([100, 75]));
         // 4000 × 3000 at 100%.
-        assert!(picture.too_big(&a, 1.0));
-        assert!(picture.too_big(&a, 8.0));
-        assert!(!picture.too_big(&a, 0.5));
+        assert_eq!(picture.unsharp(&a, 1.0), Some(Unsharp::TooBig));
+        assert_eq!(picture.unsharp(&a, 8.0), Some(Unsharp::TooBig));
+        assert_eq!(picture.unsharp(&a, 0.5), None);
 
         // 30,000 px square, which is more than Cerno decodes, and a card that holds 16,384 px.
         let mut picture = idle_with_textures(16_384);
@@ -1158,17 +1177,26 @@ mod tests {
             (30_000, 30_000),
             None,
         );
-        assert!(picture.too_big(&a, 1.0), "past a texture");
-        assert!(
-            !picture.too_big(&a, 0.5),
+        assert_eq!(
+            picture.unsharp(&a, 1.0),
+            Some(Unsharp::TooBig),
+            "past a texture"
+        );
+        assert_eq!(
+            picture.unsharp(&a, 0.5),
+            None,
             "the sharper one is still to come"
         );
         // It won't load, so the small one is all there is.
         want(&mut picture, &a, &pa, 15_000);
         let asked = take(&picture);
         finish(&mut picture, asked, None);
-        assert!(picture.too_big(&a, 0.5), "past decoding");
-        assert!(!picture.too_big(&a, 0.003), "sharp enough");
+        assert_eq!(
+            picture.unsharp(&a, 0.5),
+            Some(Unsharp::TooBig),
+            "past decoding"
+        );
+        assert_eq!(picture.unsharp(&a, 0.003), None, "sharp enough");
     }
 
     #[test]
@@ -1450,6 +1478,62 @@ mod tests {
         want(&mut picture, &a, &pa, 1500);
         assert!(!waiting(&picture));
         assert_eq!(size(&picture, &a), Some([1000, 750]));
+        // It counts as the raw that's held.
+    }
+
+    #[test]
+    fn a_raw_that_wont_develop_says_why_past_its_preview() {
+        let (a, pa) = fake("a");
+        let mut picture = idle_with_textures(16_384);
+        want(&mut picture, &a, &pa, 100);
+        let fit = take(&picture);
+        // 4000 × 3000 at 100%, with a preview of 400 × 300.
+        finish_raf(&mut picture, fit, Some([100, 75]), Some(400));
+        want(&mut picture, &a, &pa, 1000);
+        let (preview, raw) = (take(&picture), take(&picture));
+        assert_eq!(picture.unsharp(&a, 0.25), None, "the raw is still to come");
+        finish(&mut picture, raw, None);
+        let raw_failed = Some(Unsharp::RawFailed);
+        assert_eq!(picture.unsharp(&a, 0.25), raw_failed);
+        assert_eq!(picture.unsharp(&a, 0.1), None, "the preview is enough");
+        finish_raf(&mut picture, preview, Some([400, 300]), Some(400));
+        assert_eq!(picture.unsharp(&a, 0.25), raw_failed);
+        assert_eq!(picture.unsharp(&a, 0.1), None);
+        // Its file may be readable now, so it's developed again.
+        picture.retry(&a);
+        assert_eq!(picture.unsharp(&a, 0.25), None);
+        // A raw developed at a smaller size before is sharp up to that size.
+        let mut picture = developed(&a, &pa, 1000);
+        want(&mut picture, &a, &pa, 1500);
+        let bigger = take(&picture);
+        finish(&mut picture, bigger, None);
+        assert_eq!(picture.unsharp(&a, 0.25), None);
+        assert_eq!(picture.unsharp(&a, 0.375), raw_failed);
+    }
+
+    #[test]
+    fn a_pair_whose_jpeg_wont_load_says_so_once_the_preview_is_what_shows() {
+        let (a, pa) = fake("a");
+        let mut picture = idle_with_textures(16_384);
+        want(&mut picture, &a, &pa, 4000);
+        let asked = take(&picture);
+        // The JPEG is 4000 × 3000, and the RAF's preview of 400 × 300 comes in its place.
+        let image = Image {
+            pixels: egui::ColorImage::filled([400, 300], egui::Color32::RED),
+            full: (4000, 3000),
+            preview: None,
+            orientation: 1,
+            stood_in: false,
+            jpeg_failed: Some(400),
+        };
+        let image = Some(image);
+        picture.send.send(Done { asked, image }).unwrap();
+        picture.poll();
+        assert_eq!(picture.unsharp(&a, 1.0), Some(Unsharp::JpegFailed));
+        assert_eq!(picture.unsharp(&a, 0.25), Some(Unsharp::JpegFailed));
+        assert_eq!(picture.unsharp(&a, 0.05), None, "the preview is enough");
+        want(&mut picture, &a, &pa, 4000);
+        assert!(!waiting(&picture), "the preview is all there is");
     }
 
     #[test]
@@ -1638,6 +1722,7 @@ mod tests {
                 preview: None,
                 orientation: 1,
                 stood_in: true,
+                jpeg_failed: None,
             });
             picture.send.send(Done { asked, image }).unwrap();
             picture.poll();
@@ -2049,6 +2134,7 @@ mod tests {
                 preview,
                 orientation: 1,
                 stood_in: false,
+                jpeg_failed: None,
             });
             picture.send.send(Done { asked, image }).unwrap();
             picture.poll();
@@ -2232,6 +2318,7 @@ mod tests {
             preview: None,
             orientation: 1,
             stood_in: false,
+            jpeg_failed: None,
         });
         picture.send.send(Done { asked, image }).unwrap();
         picture.poll();
