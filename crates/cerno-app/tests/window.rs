@@ -4765,7 +4765,7 @@ fn focused(jpeg: &[u8], [width, height]: [u16; 2], [x, y]: [u16; 2], orientation
         (Tag::PixelXDimension, Value::Short(vec![width])),
         (Tag::PixelYDimension, Value::Short(vec![height])),
     ];
-    with_exif(jpeg, fields)
+    with_exif(&cerno_test_files::with_restart_interval(jpeg), fields)
 }
 
 /// Fujifilm maker notes with one entry, of this many shorts.

@@ -422,8 +422,9 @@ pub(crate) mod tests {
     use crate::maker_notes::tests::{maker_notes as notes, maker_notes_of};
     use crate::preview::tests::{
         jpeg_with, jpeg_with_maker_notes, jpeg_with_thumbnail, photo, raf_claiming, raf_with,
-        solid_jpeg, with_restarts,
+        solid_jpeg,
     };
+    use cerno_test_files::with_restart_interval;
     use exif::Rational;
 
     pub(crate) fn rational(num: u32, denom: u32) -> Value {
@@ -436,7 +437,7 @@ pub(crate) mod tests {
 
     /// A JPEG with every shot detail, taken at this shutter speed.
     pub(crate) fn detailed_jpeg(shutter: (u32, u32)) -> Vec<u8> {
-        with_restarts(&jpeg_with(
+        with_restart_interval(&jpeg_with(
             &solid_jpeg(64, 48, [200, 0, 0]),
             &[
                 (Tag::ExposureTime, rational(shutter.0, shutter.1)),
@@ -664,7 +665,7 @@ pub(crate) mod tests {
             (Tag::PixelYDimension, Value::Short(vec![300])),
             (Tag::MakerNote, Value::Undefined(notes, 0)),
         ];
-        let jpeg = with_restarts(&jpeg_with(&solid_jpeg(64, 48, [0; 3]), &fields));
+        let jpeg = with_restart_interval(&jpeg_with(&solid_jpeg(64, 48, [0; 3]), &fields));
         let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
         shot_details(&p).unwrap().focus
     }
@@ -679,7 +680,8 @@ pub(crate) mod tests {
         }
         let tmp = tempfile::tempdir().unwrap();
         let notes = maker_notes_of(&[(FOCUS_PIXEL, &[10, 10])]);
-        let jpeg = with_restarts(&jpeg_with_maker_notes(&solid_jpeg(64, 48, [0; 3]), notes));
+        let jpeg =
+            with_restart_interval(&jpeg_with_maker_notes(&solid_jpeg(64, 48, [0; 3]), notes));
         let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
         assert_eq!(shot_details(&p).unwrap().focus, None, "no size to go by");
     }
@@ -759,7 +761,7 @@ pub(crate) mod tests {
     fn a_pair_whose_jpeg_was_turned_upright_takes_its_focus_point_from_the_raf() {
         for (editor, jpg) in turned_upright() {
             // An editor that keeps the restart markers shows the turn by the picture's layout alone.
-            for jpg in [with_restarts(&jpg), jpg] {
+            for jpg in [with_restart_interval(&jpg), jpg] {
                 let tmp = tempfile::tempdir().unwrap();
                 let p = photo(tmp.path(), &[("a.raf", focused_raf()), ("a.jpg", jpg)]);
                 let details = shot_details(&p).unwrap();
@@ -784,7 +786,7 @@ pub(crate) mod tests {
     #[test]
     fn a_turned_jpeg_without_a_raf_has_no_focus_point() {
         for (editor, jpg) in turned_upright() {
-            for jpg in [with_restarts(&jpg), jpg] {
+            for jpg in [with_restart_interval(&jpg), jpg] {
                 let tmp = tempfile::tempdir().unwrap();
                 let p = photo(tmp.path(), &[("a.jpg", jpg)]);
                 assert_eq!(shot_details(&p).unwrap().focus, None, "{editor}");
@@ -810,13 +812,13 @@ pub(crate) mod tests {
             ),
         ] {
             let tmp = tempfile::tempdir().unwrap();
-            let p = photo(tmp.path(), &[("a.jpg", with_restarts(&jpg))]);
+            let p = photo(tmp.path(), &[("a.jpg", with_restart_interval(&jpg))]);
             assert_eq!(shot_details(&p).unwrap().focus, Some(FOCUSED), "{name}");
         }
         // The camera's own square format, with a thumbnail padded to 4:3.
         let square = focused_jpeg((60, 60), (300, 300), Some(1), Some((1, (80, 60))));
         let tmp = tempfile::tempdir().unwrap();
-        let p = photo(tmp.path(), &[("a.jpg", with_restarts(&square))]);
+        let p = photo(tmp.path(), &[("a.jpg", with_restart_interval(&square))]);
         let focus = shot_details(&p).unwrap().focus;
         assert_eq!(focus, Some([99.5 / 300.0, 149.5 / 300.0]));
     }
