@@ -108,12 +108,13 @@ fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     }
     let turned = shown_orientation(photo);
     let Some(raf) = photo.raf() else {
-        return whole(
-            photo,
-            photo.jpg().expect("a photo has a RAF or a JPEG"),
-            turned,
-            wanted,
-        );
+        let jpg = photo.jpg().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a photo has neither a RAF nor a JPEG",
+            )
+        })?;
+        return whole(photo, jpg, turned, wanted);
     };
     let read = raf_preview(raf).and_then(|p| Ok((size(&p).map_err(invalid)?, p)));
     let ((w, h), preview) = match (read, photo.jpg()) {

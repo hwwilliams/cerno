@@ -108,10 +108,15 @@ pub fn full_size(
     let (turned, saved) = saved_for(photo, crop, border.is_some())?;
     let (header, raf) = match start_raf(photo, from_raf) {
         Some(raf) => (raf_preview_header(raf)?, Some(raf)),
-        None => (
-            jpeg_header(photo.jpg().expect("a photo has a RAF or a JPEG"))?,
-            None,
-        ),
+        None => {
+            let jpg = photo.jpg().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "a photo has no JPEG to export",
+                )
+            })?;
+            (jpeg_header(jpg)?, None)
+        }
     };
     let size = (header.size)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the JPEG gives no size"))?;
@@ -597,7 +602,12 @@ fn is_own_file(photo: &Photo, to: &Path) -> io::Result<bool> {
     if to.file_stem() != Some(photo.base()) || file_type(to).is_none() {
         return Ok(false);
     }
-    let key = photo.key().expect("a photo has a RAF or a JPEG");
+    let key = photo.key().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a photo has no file to compare",
+        )
+    })?;
     Ok(fs::canonicalize(folder_of(to))? == fs::canonicalize(folder_of(key))?)
 }
 

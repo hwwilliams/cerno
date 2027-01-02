@@ -104,8 +104,14 @@ fn trash_with(photo: &Photo, mut put: impl FnMut(&Path) -> io::Result<Trashed>) 
         return Err(put_back(&gone, trashed_changed(trashed.from())));
     }
     // An app may have saved one again under its old name, and that one needs the others.
-    if let Some(path) = files().find(|path| exists(path).unwrap_or(false)) {
-        return Err(put_back(&gone, trashed_changed(path)));
+    for path in files() {
+        match exists(path) {
+            Ok(true) => return Err(put_back(&gone, trashed_changed(path))),
+            Ok(false) => {}
+            Err(e) => {
+                log::warn!("Can't check if {} exists: {e}", path.display());
+            }
+        }
     }
     Ok(())
 }
@@ -299,7 +305,13 @@ fn check(photo: &Photo, mark: &Mark) -> io::Result<(PathBuf, Sidecar)> {
     }
     // A file that a new scan would pair instead, or as well, would be left behind. One that sorts after
     // the photo's own is a photo by itself (D-72).
-    let folder = folder_of(photo.images().next().expect("a photo has a file"));
+    let first_image = photo.images().next().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a photo has no image files",
+        )
+    })?;
+    let folder = folder_of(first_image);
     for (own, extensions) in [(photo.raf(), &["raf"][..]), (photo.jpg(), &JPEGS)] {
         for ext in extensions {
             if let Some(found) = sidecar::file_named(folder, photo.base(), ext)?
@@ -486,9 +498,21 @@ impl Going<'_> {
         originals: &[(&Path, Held)],
         error: io::Error,
     ) -> io::Error {
-        let all_there = (copies.iter().map(|(file, _)| *file))
-            .chain(steps.copied())
-            .all(|file| exists(file).unwrap_or(false));
+        let mut all_there = true;
+        for file in copies.iter().map(|(file, _)| *file).chain(steps.copied()) {
+            match exists(file) {
+                Ok(true) => {}
+                Ok(false) => {
+                    all_there = false;
+                    break;
+                }
+                Err(e) => {
+                    log::warn!("Can't check if {} exists: {e}", file.display());
+                    all_there = false;
+                    break;
+                }
+            }
+        }
         if all_there && !one_went(originals) {
             return steps.undo(error);
         }
@@ -519,7 +543,15 @@ impl Going<'_> {
         let files: Vec<&Path> = (originals.iter().map(|(file, _)| *file))
             .chain([self.sidecar.0])
             .collect();
-        let all_there = || files.iter().all(|file| exists(file).unwrap_or(false));
+        let all_there = || {
+            files.iter().all(|file| match exists(file) {
+                Ok(exists) => exists,
+                Err(e) => {
+                    log::warn!("Can't check if {} exists: {e}", file.display());
+                    false
+                }
+            })
+        };
         // Once one is gone, another app may still save a file under its name.
         let mut gone = one_went(&originals);
         // A copy takes a while, so another app may have saved something since.
@@ -593,7 +625,10 @@ impl Going<'_> {
 
     /// Where `file` goes: it keeps its name.
     fn at(&self, file: &Path) -> PathBuf {
-        self.folder.join(file.file_name().expect("a file's name"))
+        let name = file
+            .file_name()
+            .unwrap_or_else(|| file.as_os_str());
+        self.folder.join(name)
     }
 
     /// The new sidecar, written to the disk but without its name yet.

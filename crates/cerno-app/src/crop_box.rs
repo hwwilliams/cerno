@@ -86,14 +86,31 @@ impl CropBox {
 
     /// The crop of the photo as it shows.
     pub fn crop(&self) -> Crop {
-        let part = |at: Point, i: usize| at[i] / self.photo[i];
+        let photo = [self.photo[0].max(1), self.photo[1].max(1)];
+        let part = |at: Point, i: usize| at[i] / photo[i];
         let edges = [
             part(self.low, 0),
             part(self.low, 1),
             part(self.high, 0),
             part(self.high, 1),
         ];
-        Crop::new(edges).expect("a box is a pixel wide and high at least")
+        // Clamp and order the edges, ensuring they're far enough apart for Crop::new.
+        let left = edges[0].clamp(0.0, 1.0);
+        let top = edges[1].clamp(0.0, 1.0);
+        let mut right = edges[2].clamp(left, 1.0);
+        let mut bottom = edges[3].clamp(top, 1.0);
+        // Ensure at least one step apart so rounding doesn't collapse them.
+        const MIN_STEP: f64 = 1.0 / 1_000_000.0;
+        if right - left < MIN_STEP {
+            right = (left + MIN_STEP).min(1.0);
+        }
+        if bottom - top < MIN_STEP {
+            bottom = (top + MIN_STEP).min(1.0);
+        }
+        Crop::new([left, top, right, bottom]).unwrap_or_else(|| {
+            // Fallback: the whole photo. [0, 0, 1, 1] always produces a valid crop.
+            Crop::new([0.0, 0.0, 1.0, 1.0]).unwrap()
+        })
     }
 
     /// The width and height, in pixels.

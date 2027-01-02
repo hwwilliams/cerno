@@ -36,7 +36,8 @@ pub fn sidecar_path(photo: &Photo) -> Option<PathBuf> {
     Some(
         photo
             .sidecar()
-            .map_or_else(|| new_path(photo), Path::to_owned),
+            .map(|p| p.to_owned())
+            .or_else(|| new_path(photo).ok()),
     )
 }
 
@@ -185,7 +186,9 @@ pub fn write_mark_keeping_unless(
         });
         Ok(new)
     })?;
-    Ok(before.expect("a write that succeeds has read the sidecar"))
+    before.ok_or_else(|| {
+        io::Error::other("a write that succeeds should have read the sidecar")
+    })
 }
 
 /// Puts the photo's sidecar back as it was `before` a mark was written. While it still holds what that
@@ -297,7 +300,9 @@ pub(crate) fn lock(photo: &Photo) -> MutexGuard<'static, ()> {
 fn lock_key(photo: &Photo) -> PathBuf {
     let path = photo
         .sidecar()
-        .map_or_else(|| new_path(photo), Path::to_owned);
+        .map(|p| p.to_owned())
+        .or_else(|| new_path(photo).ok())
+        .unwrap_or_else(|| photo.base().to_os_string().into());
     let to = fs::read_link(&path).map(|to| folder_of(&path).join(to));
     let to = to.unwrap_or(path);
     let real = mounts::real(&to).unwrap_or(to);
@@ -369,11 +374,16 @@ fn write_once(
 }
 
 /// The usual name for a photo's sidecar: its base name with `.xmp`, in its folder.
-fn new_path(photo: &Photo) -> PathBuf {
-    let file = photo.key().expect("a photo has a file");
+fn new_path(photo: &Photo) -> io::Result<PathBuf> {
+    let file = photo.key().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a photo has no file for its sidecar",
+        )
+    })?;
     let mut name = photo.base().to_owned();
     name.push(".xmp");
-    file.with_file_name(name)
+    Ok(file.with_file_name(name))
 }
 
 /// What `folder` has under the name `base` with the extension `ext`, in any letter case. The eight
@@ -422,7 +432,7 @@ fn sidecar_for_write(photo: &Photo) -> io::Result<PathBuf> {
     if let Some(path) = on_disk(photo)? {
         return Ok(path);
     }
-    let path = new_path(photo);
+    let path = new_path(photo)?;
     if exists(&path)? {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -436,7 +446,7 @@ fn sidecar_for_write(photo: &Photo) -> io::Result<PathBuf> {
 /// The photo's sidecar as its folder holds it now, by the rules a scan finds it by. A link that can't be
 /// followed is an error when there's no other sidecar, since the photo's marks and edits aren't known.
 pub(crate) fn on_disk(photo: &Photo) -> io::Result<Option<PathBuf>> {
-    let there = all_named(folder_of(&new_path(photo)), photo.base(), "xmp")?;
+    let there = all_named(folder_of(&new_path(photo)?), photo.base(), "xmp")?;
     if let Some(path) = first_file(&there) {
         return Ok(Some(path));
     }

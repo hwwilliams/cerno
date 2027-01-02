@@ -1127,8 +1127,17 @@ fn copy_across(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(Went, Op
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Went::Doubled, copied)),
         Err(e) => {
             // Unless the original is known to be there, the copy may be the last one.
-            if exists(from).unwrap_or(false) {
-                let _ = remove_unchanged(to, placed);
+            match exists(from) {
+                Ok(true) => {
+                    let _ = remove_unchanged(to, placed);
+                }
+                Ok(false) => {}
+                Err(check_error) => {
+                    log::warn!(
+                        "Can't check if {} exists before cleaning up: {check_error}",
+                        from.display()
+                    );
+                }
             }
             Err(e)
         }
@@ -1205,8 +1214,15 @@ fn claim_then_rename(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(We
     // Another app may have saved a file of its own over the empty one, or written into it. That
     // stays. One that does so between this look and the rename is replaced, as such a disk has no
     // rename that refuses (D-210).
-    if !still_empty(to).unwrap_or(false) {
-        return Err(new_name_taken());
+    match still_empty(to) {
+        Ok(true) => {}
+        Ok(false) => return Err(new_name_taken()),
+        Err(e) => {
+            return Err(io::Error::new(
+                e.kind(),
+                format!("Can't check if {} is still empty: {e}", to.display()),
+            ));
+        }
     }
     fs::rename(from, to).map_err(undo)?;
     // A disk may give a renamed file another number. The open file still tells which it is.
@@ -1286,7 +1302,23 @@ pub(crate) fn remove_if(
         .and_then(|room| Locked::new(room).ok());
     match fs::rename(path, &hidden) {
         // A share that dropped for a moment can say this of a rename it has done.
-        Err(e) if e.kind() == io::ErrorKind::NotFound && exists(&hidden).unwrap_or(false) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => match exists(&hidden) {
+            Ok(true) => {}
+            Ok(false) => {
+                drop(lock);
+                let _ = fs::remove_dir(&room);
+                return Err(e);
+            }
+            Err(check_error) => {
+                log::warn!(
+                    "Can't check if {} exists after rename failed: {check_error}",
+                    hidden.display()
+                );
+                drop(lock);
+                let _ = fs::remove_dir(&room);
+                return Err(e);
+            }
+        },
         Err(e) => {
             drop(lock);
             let _ = fs::remove_dir(&room);
