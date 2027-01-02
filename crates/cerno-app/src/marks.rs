@@ -2162,7 +2162,13 @@ pub(crate) mod tests {
         let (nas, _tmp, rows) = linked();
         nas.stop();
         marks.set(&rows[0], None);
-        crate::waits::until_true("the write of the linked sidecar", || nas.waiting() > 0);
+        // The read before the write waits for the drive first. The hand-over of the write asks for a
+        // frame of its own, so that has to be over before the frames are drawn.
+        crate::waits::until_true("the write to reach the drive's worker", || {
+            let handed_over = (marks.shared.lanes().values())
+                .any(|lane| lock(&lane.shared).unwritten().next().is_some());
+            handed_over && nas.waiting() > 0
+        });
         draw(&ctx);
         let mut output = ctx.run_ui(Default::default(), |_| {
             assert_eq!(marks.take_stalled(&ctx), None);
