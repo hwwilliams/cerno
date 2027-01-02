@@ -216,6 +216,7 @@ pub fn turned_camera_jpeg(width: usize, height: usize, pixels: &[u8], orientatio
     let fields = camera_fields(u32_of(width), u32_of(height), orientation);
     with_blocks(&picture_jpeg(width, height, pixels), |out| {
         segment(out, 0xE1, &exif_block(&fields));
+        restart_interval(out);
     })
 }
 
@@ -234,7 +235,15 @@ fn exif_jpeg(
         if let Some((w, h)) = preview {
             flashpix(out, &solid_jpeg(w, h, rgb));
         }
+        restart_interval(out);
     })
+}
+
+/// The block that says a JPEG's picture data has restart markers, as a Fujifilm camera's does. Cerno
+/// takes a JPEG without it for one that another app coded again. The interval is the longest there
+/// is, so the small pictures here need no markers.
+fn restart_interval(out: &mut Vec<u8>) {
+    segment(out, 0xDD, &[0xFF, 0xFF]);
 }
 
 /// `jpeg` with the blocks that `add` writes put in right after its start marker.
