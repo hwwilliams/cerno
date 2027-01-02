@@ -126,6 +126,26 @@ mod tests {
     }
 
     #[test]
+    fn scrolled_to_its_end_the_page_stops_clear_of_the_line_below() {
+        let (_tmp, _file, mut harness) = open_at(Section::Viewing, "");
+        harness.get_by_label("Crop").hover();
+        harness.run();
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -10_000.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        let last = harness.get_by_label(LAST).rect();
+        let save = harness.get_by_label("Save").rect();
+        // The line is between the two, a few points above Save.
+        let under = save.top() - last.bottom();
+        assert!(under > 24.0, "{under} under the last setting");
+    }
+
+    #[test]
     fn how_shutter_speeds_are_written_can_be_picked() {
         let names = ShutterUnit::ALL.map(unit_name);
         let expected = [
