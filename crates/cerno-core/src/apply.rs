@@ -9,6 +9,8 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
 
 #[cfg(test)]
 use crate::file::hooks;
@@ -16,6 +18,7 @@ use crate::file::{
     self, Before, Copied, Held, Id, Renamed, Seen, TempFile, Went, copy_beside, exists, folder_of,
     remove_when, rename_new, rename_only,
 };
+use crate::links::PATIENCE;
 use crate::mounts::missing_disk;
 use crate::pairing::{JPEGS, Photo, pairs_first};
 use crate::settings::folder_problem;
@@ -63,6 +66,7 @@ fn trash_with(photo: &Photo, mut put: impl FnMut(&Path) -> io::Result<Trashed>) 
         let before = images.get(n);
         // Another app may have changed the mark or a file while the last one was copied to the trash.
         let same = match before {
+            None if link.is_some() => refuse_other_linked_mark(path).map_err(|e| about(path, e)),
             None => refuse_other_mark(path, &Mark::Delete).map_err(|e| about(path, e)),
             Some(before) => match Seen::at(path) {
                 Ok(now) if now == *before => Ok(()),
@@ -140,13 +144,29 @@ fn refuse_other_sidecar(at: &Path, link: Option<&Link>) -> io::Result<()> {
     if is_link || link.is_some() {
         let same = |link: &&Link| is_link && fs::read_link(at).is_ok_and(|to| to == link.to);
         let link = link.filter(same).ok_or_else(mark_changed)?;
-        return refuse_other_mark(&link.file, &Mark::Delete);
+        return refuse_other_linked_mark(&link.file);
     }
     match refuse_other_mark(at, &Mark::Delete) {
         Err(e) if kept_out(&e) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound && !exists(at).unwrap_or(true) => Ok(()),
         other => other,
     }
+}
+
+/// Looks for the delete mark again in the sidecar that a link at `path` leads to, once files are on
+/// their way to the trash. Its drive may have stopped answering by then. The files have to come back
+/// before whoever waits for the trash gives up on them, so this doesn't wait for as long as the drive
+/// takes.
+fn refuse_other_linked_mark(path: &Path) -> io::Result<()> {
+    let (send, read) = mpsc::channel();
+    let path = path.to_owned();
+    thread::Builder::new()
+        .name("sidecar".into())
+        .spawn(move || send.send(refuse_other_mark(&path, &Mark::Delete)))?;
+    read.recv_timeout(PATIENCE).unwrap_or_else(|_| {
+        let why = "its drive doesn't answer";
+        Err(io::Error::new(io::ErrorKind::TimedOut, why))
+    })
 }
 
 /// An error when the sidecar at `path` no longer holds `mark`.
@@ -2220,6 +2240,31 @@ mod tests {
         assert!(error.starts_with("a.xmp: its mark has changed"), "{error}");
         assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp", "sidecars"]);
         assert!(all(bin.path()).is_empty());
+    }
+
+    #[test]
+    fn a_linked_sidecars_drive_that_stops_partway_brings_the_files_back() {
+        // Before the sidecar goes, and while it goes.
+        for stops_at in ["a.jpg", "a.xmp"] {
+            let (tmp, _, bin) = deleted();
+            let at = |name: &str| tmp.path().join(name);
+            fs::create_dir(at("sidecars")).unwrap();
+            fs::rename(at("a.xmp"), at("sidecars/a.xmp")).unwrap();
+            std::os::unix::fs::symlink("sidecars/a.xmp", at("a.xmp")).unwrap();
+            let a = photo(tmp.path(), "a");
+            let nas = crate::test_drives::Drive::at(&at("sidecars"));
+            let trash = Trash::in_folder(bin.path().to_owned());
+            let error = trash_with(&a, |path| {
+                if path == at(stops_at) {
+                    nas.stop();
+                }
+                trash.put(path)
+            });
+            let error = error.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
+            assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp", "sidecars"]);
+            assert!(all(bin.path()).is_empty());
+        }
     }
 
     #[test]

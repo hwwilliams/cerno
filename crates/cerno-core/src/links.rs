@@ -29,7 +29,7 @@ use crate::pairing::Photo;
 const LOOK: Duration = Duration::from_secs(5);
 
 /// A drive that has said nothing for this long isn't waited for any more, until it answers.
-const PATIENCE: Duration = Duration::from_secs(2);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(2);
 
 /// The file a link leads to, as far as it's known. None until the drive of the link has answered, and
 /// `Some(None)` when there's no file, or it can't be looked at.
