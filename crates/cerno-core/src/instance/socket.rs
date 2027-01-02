@@ -277,7 +277,7 @@ fn listen(listener: &UnixListener, mailbox: &Mailbox, stop: &AtomicBool, wake: i
 /// gets no reply, and the sender tries again with the next Cerno.
 fn answer(stream: &mut UnixStream, mailbox: &Mailbox, stop: &AtomicBool) -> bool {
     let request = from_this_user(stream)
-        .and_then(|()| read_request(stream))
+        .and_then(|()| read_request(stream, Instant::now() + READ_WAIT))
         .and_then(|bytes| Request::from_bytes(&bytes));
     if stop.load(Ordering::SeqCst) {
         return false;
@@ -305,13 +305,24 @@ fn from_this_user(stream: &UnixStream) -> Result<(), String> {
     }
 }
 
-/// Reads a request, keeping a byte past the longest so that `Request::from_bytes` can refuse it.
-fn read_request(stream: &mut UnixStream) -> Result<Vec<u8>, String> {
-    let deadline = Instant::now() + READ_WAIT;
+/// Reads a request, keeping a byte past the longest so that `Request::from_bytes` can refuse it. One
+/// that hasn't ended by `deadline` is given up on, and its sender can then send no more.
+fn read_request(stream: &mut UnixStream, deadline: Instant) -> Result<Vec<u8>, String> {
     read_all(stream, OPEN.len() + LONGEST_PATH + 1, deadline).map_err(|e| match e.kind() {
-        io::ErrorKind::TimedOut => "the request didn't arrive in time".into(),
+        io::ErrorKind::TimedOut => {
+            drop_unread(stream);
+            "the request didn't arrive in time".into()
+        }
         _ => format!("the request can't be read: {e}"),
     })
+}
+
+/// Stops taking bytes from the sender, and drops the ones still unread. A sender that trickles may have
+/// sent some since the last read, and closing with them unread would reset the connection.
+fn drop_unread(stream: &mut UnixStream) {
+    // No more can arrive after this, so the read below ends.
+    let _ = stream.shutdown(Shutdown::Read);
+    let _ = io::copy(stream, &mut io::sink());
 }
 
 /// Reads what `stream` sends until it ends or `deadline` passes, and gives the first `limit` bytes. The
@@ -625,6 +636,24 @@ mod tests {
         );
         assert_eq!(server.mailbox().take(), Some(Request::Front));
         trickle.join().unwrap();
+    }
+
+    /// A sender that trickles may send a byte just after the last read. Closing with it unread would
+    /// reset the connection, and Cerno's `send` would then lose the reply (#626).
+    #[test]
+    fn a_sender_that_is_too_late_can_send_no_more_and_gets_the_whole_reply() {
+        let (mut sender, mut taken) = UnixStream::pair().unwrap();
+        sender.write_all(b"cerno 1").unwrap();
+        // So that a drain that never ends fails the test.
+        taken.set_read_timeout(Some(WAIT)).unwrap();
+        // The wait is over while these bytes are still unread.
+        let read = read_request(&mut taken, Instant::now());
+        assert_eq!(read, Err("the request didn't arrive in time".into()));
+        let e = sender.write_all(b" ").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::BrokenPipe);
+        taken.write_all(b"no\n").unwrap();
+        drop(taken);
+        assert_eq!(reply(&mut sender), "no\n");
     }
 
     #[test]
