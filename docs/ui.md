@@ -521,7 +521,7 @@ Holding a step key steps again and again. In the strip and in full view each ste
 
 Settings opens on the section used last. A list on the left switches between seven sections (D-54). Save keeps the changes, and Cancel drops them. They are kept in a file that can also be edited by hand (D-114). When that file can't be read, the dialog says so and shows the settings Cerno is using now (D-125). A value that can't be used shows its problem beside it, and its section shows a warning sign in the list. Save stays off until it's corrected.
 
-A crash during a save leaves either the old file or the new one. When another app saves the file while Cerno saves it, that app's file stays, and Cerno makes its changes on top of it. Some disks can't swap two files in one step, such as many network drives. There the file's name is missing for a moment during a save. A Cerno that is killed in that moment leaves the file in a hidden folder beside it. The file gets its name back the next time Cerno reads the settings.
+A crash during a save leaves either the old file or the new one. When another app saves the file while Cerno saves it, that app's file stays, and Cerno makes its changes on top of it. Some disks can't swap two files in one step, such as many network drives. There the file's name is missing for a moment during a save. A Cerno that is killed in that moment leaves the file in a hidden folder beside it. The file gets its name back the next time Cerno reads the settings. When it can't, Cerno says where the file is, and runs with the default settings.
 
 | Section | What it holds |
 |---|---|
