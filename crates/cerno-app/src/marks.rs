@@ -2179,6 +2179,37 @@ pub(crate) mod tests {
         nas.start();
     }
 
+    /// The hand-over asks for frames too, and they can all be drawn before the drive's worker takes
+    /// the write. So the write goes straight to that worker here.
+    #[test]
+    fn a_linked_drives_worker_asks_for_a_frame_as_it_takes_a_write() {
+        let ctx = egui::Context::default();
+        let mut marks = Marks::new(&ctx);
+        let (nas, _tmp, rows) = linked();
+        // A read makes the drive's worker.
+        marks.want(&rows[..1]);
+        settle(&mut marks, &rows[..1], 1);
+        let lane = marks.shared.lanes().values().next().unwrap().shared.clone();
+        let give = |edit| {
+            lock(&lane).edits.push_back(edit);
+            lane.wake.notify_one();
+        };
+        // Once it answers this, it has asked for the frame that goes with the read.
+        let (done, idle) = mpsc::channel();
+        give(Edit::Tell(done));
+        idle.recv_timeout(crate::waits::PATIENCE).unwrap();
+        draw(&ctx);
+        assert!(!ctx.has_requested_repaint());
+        // A stopped drive keeps the write from ending, which would ask for a frame too.
+        nas.stop();
+        give(marks.write(&rows[0], None, What::Mark(None), None));
+        crate::waits::until_true("the drive's worker to take the write", || {
+            lock(&lane).at.as_ref().is_some_and(|b| b.edit.is_some())
+        });
+        assert!(ctx.has_requested_repaint());
+        nas.start();
+    }
+
     #[test]
     fn a_mark_that_goes_behind_a_stuck_read_wakes_the_window() {
         let ctx = egui::Context::default();
