@@ -291,10 +291,10 @@ impl Thumbs {
         queue.generations.change(key);
     }
 
-    /// Whether it's known which workers make the photo's thumbnail, for a test.
+    /// Where the photos' links lead, for a test.
     #[cfg(test)]
-    pub(crate) fn knows_route(&self, key: &Path) -> bool {
-        lock(&self.shared).routes.knows(key)
+    pub(crate) fn with_routes<T>(&self, see: impl FnOnce(&mut Routes) -> T) -> T {
+        see(&mut lock(&self.shared).routes)
     }
 
     /// Has a worker look again where the photo's links lead, since its sidecar may be another now.

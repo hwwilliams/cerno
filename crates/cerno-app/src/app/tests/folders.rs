@@ -284,17 +284,21 @@ fn a_changed_sidecar_has_its_photos_links_looked_at_again() {
     let app = App::new(&egui::Context::default(), Some(tmp.path().into()), None);
     let mut app = app.with_settings(None, Settings::default(), None);
     settle(&mut app);
+    // As if a worker had found that their links lead to a drive. Only looking again takes that away,
+    // so the test can't miss it, however soon a worker looks. One may look in the same frame: macOS
+    // can tell of the JPEG, just made, with the sidecar, and the app then loads it again (#638).
+    let nas = Path::new("/nas");
+    app.thumbs.with_routes(|routes| routes.plant(&jpg, nas));
+    app.picture.with_routes(|routes| routes.plant(&jpg, nas));
     let mut harness = crate::one_device::builder()
         .with_size([1000.0, 900.0])
         .build_eframe(|cc| styled(cc, app));
-    let known = |app: &App| [app.thumbs.knows_route(&jpg), app.picture.knows_route(&jpg)];
-    waits::until(&mut harness, "the thumbnail and the picture", |h| {
-        known(h.state()) == [true, true]
-    });
     // Another app adds a sidecar, which may be a link to another drive.
     let photo = cerno_core::pair([jpg.clone()]).remove(0);
     cerno_core::write_mark(&photo, Some(&Mark::Delete)).unwrap();
-    waits::until(&mut harness, "the routes to be forgotten", |h| {
-        known(h.state()) == [false, false]
+    waits::until(&mut harness, "the links to be looked at again", |h| {
+        let app = h.state();
+        let thumbnail = app.thumbs.with_routes(|routes| routes.of(&jpg) != [nas]);
+        thumbnail && app.picture.with_routes(|routes| routes.of(&jpg) != [nas])
     });
 }

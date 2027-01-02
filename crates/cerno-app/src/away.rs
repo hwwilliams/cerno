@@ -153,6 +153,14 @@ impl Routes {
         self.of.remove(key);
     }
 
+    /// Has the photo's links lead to `drive`, which gets no workers, so that only looking again takes
+    /// that away. For a test.
+    #[cfg(test)]
+    pub fn plant(&mut self, key: &Path, drive: &Path) {
+        let claim = self.claim(key.to_path_buf());
+        self.learn(key, claim, &[drive.to_path_buf()]);
+    }
+
     /// Has every photo's links looked at again. The workers stay.
     pub fn clear(&mut self) {
         self.of.clear();
