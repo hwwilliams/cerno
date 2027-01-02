@@ -431,6 +431,13 @@ impl Maker {
             };
             let (image, without_raf) =
                 catch_unwind(AssertUnwindSafe(make)).unwrap_or((None, false));
+            // A worker of a linked drive can end after the one that came after it. What it has
+            // just kept in the cache may be the photo as it was, so that goes.
+            let outdated =
+                !drives.is_empty() && lock(shared).generations.of(&job.key) != job.generation;
+            if outdated && let Some(cache) = &self.cache {
+                let _ = cache.forget(&job.photo);
+            }
             let done = Done {
                 key: job.key,
                 generation: job.generation,
@@ -1007,6 +1014,28 @@ pub(crate) mod tests {
         thumbs.renew(key(p));
         load(&mut thumbs, &[p]);
         assert!(matches!(thumbs.get(key(p)), Thumb::Ready(_)));
+    }
+
+    #[test]
+    fn a_worker_left_behind_keeps_nothing_in_the_cache() {
+        let (nas, tmp, linked, _) = linked();
+        let p = &linked[0];
+        let cache = Arc::new(Cache::new(tmp.path(), cerno_core::DEFAULT_LIMIT));
+        let ctx = egui::Context::default();
+        let mut thumbs = Thumbs::with_workers(&ctx, Some(cache.clone()), 72.0, 1);
+        nas.stop();
+        crate::waits::until_true("the read of the linked photo", || {
+            thumbs.poll();
+            thumbs.want([(key(p), p)].into_iter());
+            nas.waiting() > 0 && lock(&thumbs.shared).making.contains_key(key(p))
+        });
+        thumbs.renew(key(p));
+        nas.start();
+        crate::waits::until_true("the late thumbnail", || {
+            thumbs.poll();
+            lock(&thumbs.shared).making.is_empty()
+        });
+        assert!(cache.get(p).unwrap().is_none());
     }
 
     #[test]

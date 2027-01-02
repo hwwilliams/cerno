@@ -150,10 +150,17 @@ impl Cache {
     /// app can leave its size and time as they were. The one kept goes first, so it doesn't come back
     /// when the photo can't be read now.
     pub fn rgb_afresh(&self, photo: &Photo, long: u32) -> io::Result<Rgb> {
+        self.forget(photo)?;
+        self.make(photo, Stamp::of(photo)?)?.rgb(long)
+    }
+
+    /// Drops the thumbnail kept for the photo, so it's made again when it's next asked for. A cache
+    /// that can't be written keeps it.
+    pub fn forget(&self, photo: &Photo) -> io::Result<()> {
         // By its path, since the file may be gone for a moment.
         let path = key(thumbnail_file(photo)?)?;
         let _ = self.with_db(|inner, _| inner.forget(&path));
-        self.make(photo, Stamp::of(photo)?)?.rgb(long)
+        Ok(())
     }
 
     /// Makes the photo's thumbnail and keeps it. `stamp` is from before it was made: if the file
