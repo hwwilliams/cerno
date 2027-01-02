@@ -150,8 +150,7 @@ impl Settings {
     /// every value when there's no file. A file that isn't TOML, or that holds a value of the
     /// wrong kind, is an error, and so is a link to a file that isn't there.
     pub fn load(path: &Path) -> io::Result<Settings> {
-        let target = file::Target::of(path, FILE)?.path;
-        match file::read(&target, FILE)? {
+        match look(path)?.1 {
             Some((bytes, _)) => Ok(parse(&bytes)?.1),
             None => Ok(Settings::default()),
         }
@@ -296,9 +295,9 @@ impl Settings {
         otherwise: &Settings,
         change: impl Fn(&mut Settings),
     ) -> io::Result<Settings> {
-        let target = file::Target::of(path, FILE)?.path;
         for _ in 0..TRIES {
-            let old = file::read(&target, FILE)?;
+            // Each try, since another app may have put a link there since the last one.
+            let (target, old) = look(path)?;
             let mut settings = match &old {
                 None => Settings::default(),
                 Some((bytes, _)) => match parse(bytes) {
@@ -318,12 +317,7 @@ impl Settings {
 
     /// One try at a save over `old`, the file as Cerno read it. `false` means the file changed
     /// after that, so nothing was saved. `target` is the file itself, where `path` may be a link.
-    fn save_over(
-        &self,
-        path: &Path,
-        target: &Path,
-        old: Option<(Vec<u8>, fs::Permissions)>,
-    ) -> io::Result<bool> {
+    fn save_over(&self, path: &Path, target: &Path, old: Found) -> io::Result<bool> {
         let permissions = old.as_ref().map(|(_, permissions)| permissions);
         if permissions.is_some_and(|p| p.readonly()) {
             return Err(io::Error::new(
@@ -343,9 +337,16 @@ impl Settings {
             keep_copy(path, bytes, permissions)?;
         }
         fs::create_dir_all(folder_of(target))?;
-        file::replace(target, permissions, doc.to_string().as_bytes(), || {
-            Ok(file::read(target, FILE)? == old)
-        })
+        let contents = doc.to_string().into_bytes();
+        let still_wanted = || Ok(file::read(target, FILE)? == old);
+        let Some((_, permissions)) = &old else {
+            return file::replace_unless_saved(target, None, &contents, still_wanted);
+        };
+        // Another app can save the file between that look and the write, so the file that loses
+        // its name is looked at again (#615). A link that has the name by now is another app's.
+        let is_old = |at: &Path| Ok(!at.is_symlink() && file::read(at, FILE)? == old);
+        let kept = file::replace_keeping(target, permissions, &contents, still_wanted, is_old)?;
+        Ok(kept.is_some())
     }
 
     /// Sets the values in `doc`.
@@ -421,6 +422,27 @@ impl Settings {
         set(about, "check_for_updates", self.check_for_updates);
         Ok(())
     }
+}
+
+/// The bytes of a settings file and its permissions, or None when there's no file.
+type Found = Option<(Vec<u8>, fs::Permissions)>;
+
+/// The file that holds the settings at `path`, which may be a link to it, and what it holds.
+fn look(path: &Path) -> io::Result<(PathBuf, Found)> {
+    let look = || {
+        let target = file::Target::of(path, FILE)?.path;
+        let found = file::read(&target, FILE)?;
+        Ok((target, found))
+    };
+    // A save can have the file out of its name for a moment, on a disk that can't swap two files.
+    // On one that D-210 describes, an empty file then holds the name.
+    let missed = |found: &io::Result<(PathBuf, Found)>| !matches!(found, Ok((_, Some((bytes, _)))) if !bytes.is_empty());
+    let found = file::look_past_a_move(look, missed);
+    // A Cerno that was killed in that moment left the file in a hidden folder.
+    if missed(&found) && file::bring_back_beside(path) {
+        return look();
+    }
+    found
 }
 
 /// Sets `now` to `value` when that differs from `before`.
@@ -1378,8 +1400,10 @@ impl Metadata {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::file::tests::{save_with_the_old_time, set_mode};
     use crate::folders::tests::vars;
     use crate::sidecar::tests::{is_root, names};
+    use std::time::Duration;
 
     #[test]
     fn the_settings_live_in_the_systems_settings_folder() {
@@ -1883,6 +1907,126 @@ limit_mb = 2000
         assert!(!saved.go_to_next);
         assert_eq!(saved.cache_limit_mb, 250);
         assert_eq!(Settings::load(&path).unwrap(), saved);
+    }
+
+    /// Saves a new cache limit over the file at `path`, while another app does `act` to it just
+    /// before Cerno's new one gets its name. `swaps` says whether the disk can swap two files.
+    fn save_while_another_app(
+        path: &Path,
+        swaps: bool,
+        act: impl FnOnce(&Path) + 'static,
+    ) -> io::Result<Settings> {
+        file::hooks::ONLY_LINKS.set(!swaps);
+        let mut act = Some(act);
+        file::hooks::on_replace(move |path| {
+            // Only once, since Cerno tries again with what it then finds.
+            if let Some(act) = act.take() {
+                act(path);
+            }
+        });
+        Settings::update(path, &Settings::default(), |s| s.cache_limit_mb = 250)
+    }
+
+    #[test]
+    fn a_settings_edit_saved_as_cerno_is_about_to_write_is_kept() {
+        // The same size, and one app saves in place and keeps the time.
+        let (old, theirs) = ("crop_darkness = 20\n", "crop_darkness = 70\n");
+        let saves: [fn(&Path, &str); 2] = [save_with_the_old_time, |path, text| {
+            let new = path.with_extension("new");
+            fs::write(&new, text).unwrap();
+            fs::rename(&new, path).unwrap();
+        }];
+        for save in saves {
+            for swaps in [true, false] {
+                let (tmp, path) = file(&format!("[viewing]\n{old}"));
+                let text = format!("[viewing]\n{theirs}");
+                let saved =
+                    save_while_another_app(&path, swaps, move |path| save(path, &text)).unwrap();
+                assert_eq!((saved.crop_darkness, saved.cache_limit_mb), (70, 250));
+                assert_eq!(Settings::load(&path).unwrap(), saved);
+                assert_eq!(names(tmp.path()), ["settings.toml"]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_settings_file_made_as_cerno_is_about_to_make_one_is_kept() {
+        for swaps in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("settings.toml");
+            let saved = save_while_another_app(&path, swaps, |path| {
+                fs::write(path, "[viewing]\ncrop_darkness = 70\n").unwrap();
+            })
+            .unwrap();
+            assert_eq!((saved.crop_darkness, saved.cache_limit_mb), (70, 250));
+            assert_eq!(Settings::load(&path).unwrap(), saved);
+            assert_eq!(names(tmp.path()), ["settings.toml"]);
+        }
+    }
+
+    #[test]
+    fn a_settings_file_made_read_only_as_cerno_is_about_to_write_is_left_alone() {
+        for swaps in [true, false] {
+            let (tmp, path) = file("# mine\n");
+            let error =
+                save_while_another_app(&path, swaps, |path| set_mode(path, 0o444)).unwrap_err();
+            assert_eq!(error.to_string(), "the settings file is read-only");
+            assert_eq!(fs::read_to_string(&path).unwrap(), "# mine\n");
+            assert_eq!(names(tmp.path()), ["settings.toml"]);
+        }
+    }
+
+    #[test]
+    fn settings_read_while_a_save_has_the_file_aside_wait_for_it() {
+        file::hooks::ONLY_LINKS.set(true);
+        let (_tmp, path) = file("");
+        let (tell, told) = std::sync::mpsc::channel();
+        let reader = path.clone();
+        file::hooks::on_hide(move |_| {
+            let (reader, tell) = (reader.clone(), tell.clone());
+            let (done, read) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tell.send(Settings::load(&reader).unwrap());
+                let _ = done.send(());
+            });
+            // A read that doesn't wait ends at once, and finds no file.
+            let _ = read.recv_timeout(Duration::from_millis(200));
+        });
+        Settings::update(&path, &Settings::default(), |s| s.cache_limit_mb = 250).unwrap();
+        let read = told.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(read.cache_limit_mb, 250);
+    }
+
+    #[test]
+    fn a_settings_file_left_in_a_hidden_folder_comes_back() {
+        // A Cerno that is killed during a save can leave it there, on a disk that can't swap two
+        // files. A linked file is left in the folder of the file the link leads to.
+        for linked in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let folder = match linked {
+                true => tmp.path().join("dotfiles"),
+                false => tmp.path().to_owned(),
+            };
+            let room = folder.join(".cerno-1-0.tmp");
+            fs::create_dir_all(&room).unwrap();
+            let path = tmp.path().join("settings.toml");
+            if linked {
+                std::os::unix::fs::symlink("dotfiles/settings.toml", &path).unwrap();
+            }
+            let text = "[viewing]\ncrop_darkness = 70\n";
+            let leave = || fs::write(room.join("settings.toml"), text).unwrap();
+            leave();
+            assert_eq!(Settings::load(&path).unwrap().crop_darkness, 70);
+            assert!(!room.exists());
+            // A save finds it too, so it never starts over from the defaults.
+            fs::remove_file(folder.join("settings.toml")).unwrap();
+            fs::create_dir(&room).unwrap();
+            leave();
+            let saved =
+                Settings::update(&path, &Settings::default(), |s| s.cache_limit_mb = 250).unwrap();
+            assert_eq!((saved.crop_darkness, saved.cache_limit_mb), (70, 250));
+            assert!(!room.exists());
+        }
     }
 
     #[test]
