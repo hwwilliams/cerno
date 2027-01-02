@@ -1920,6 +1920,8 @@ pub(crate) mod tests {
         written.expect("it was never written").unwrap();
     }
 
+    // macOS disks usually ignore letter case, so the two names would be one file there.
+    #[cfg(target_os = "linux")]
     #[test]
     fn undo_leaves_a_link_by_another_spelling_alone() {
         let tmp = crate::watch::tests::shoot(&["shoot/a.jpg", "shoot/a.xmp", "away/a.xmp"]);
