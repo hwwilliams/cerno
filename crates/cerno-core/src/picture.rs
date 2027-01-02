@@ -403,6 +403,7 @@ fn picture_within(preview: &Preview, cut: &Cut, most: usize) -> Result<Rgb, Erro
             height: header.height,
             format: PixelFormat::RGB,
         },
+        false,
     )?;
     let decoded = Rgb {
         width: u32::try_from(header.width)?,

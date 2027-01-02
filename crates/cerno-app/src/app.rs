@@ -809,6 +809,8 @@ impl eframe::App for App {
     /// eframe calls this when the window closes, and on macOS when the system quits Cerno, as at a
     /// logout. A panic that isn't caught ends Cerno before it (D-157).
     fn on_exit(&mut self) {
+        // Closing waits for the threads that make thumbnails.
+        cerno_core::thumb::stop_big_thumbnails();
         if let Some(marker) = &self.marker {
             marker.finish();
         }
