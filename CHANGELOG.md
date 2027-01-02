@@ -8,6 +8,10 @@ This page lists what changed in each version of Cerno, with the newest version f
 
 - The pages in Settings now leave some space under the last setting, so it no longer sits against the line above Save and Cancel.
 
+### Fixed
+
+- When you put a file in place of a link to a drive that has stopped answering, the file now gets its thumbnail.
+
 ## 0.1.1 – 2027-01-02
 
 ### Added

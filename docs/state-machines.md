@@ -192,7 +192,7 @@ A photo with a link to another drive has a worker of that drive instead, because
 | Any | The folder is opened again, or the cache is emptied | None |
 
 - An outdated thumbnail shows until the new one comes.
-- A photo is never made twice at the same time.
+- A photo is never made twice at the same time, except on a linked drive. A worker there may never finish, so a photo that changes meanwhile is given to another worker, and the late result is dropped (`a_file_that_replaces_a_link_to_a_drive_that_stopped_gets_its_thumbnail`).
 - A failed thumbnail is tried again only after the photo or its permissions change, its place goes to another thumbnail, or everything starts over.
 - A change to the permissions of a folder above the photo counts too, because they can keep the photo from being read.
 - A thumbnail that's ready stays when only the permissions change. A backup can change them for a whole folder, and what the file holds is still the same.
