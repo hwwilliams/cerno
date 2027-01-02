@@ -250,6 +250,15 @@ pub fn scroll_with_keys(ui: &egui::Ui, arrows: bool) {
 /// scrolls that control into view, since egui doesn't. A screen reader that asks for the focus counts too.
 /// One that comes with a click doesn't, so the view stays under the mouse.
 pub fn follow_focus<T>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> T) -> T {
+    follow_focus_with_room(ui, 0.0, contents)
+}
+
+/// [`follow_focus`], which also brings into view `below` points under the control.
+pub fn follow_focus_with_room<T>(
+    ui: &mut egui::Ui,
+    below: f32,
+    contents: impl FnOnce(&mut egui::Ui) -> T,
+) -> T {
     let (ctx, layer) = (ui.ctx().clone(), ui.layer_id());
     let before = ctx.viewport(|view| view.this_pass.widgets.get_layer(layer).count());
     let drawn = contents(ui);
@@ -272,7 +281,9 @@ pub fn follow_focus<T>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -
         && let Some(control) = ctx.read_response(id)
         && (by_reader || control.gained_focus())
     {
-        control.scroll_to_me(None);
+        let mut target = control.rect;
+        target.max.y += below;
+        ui.scroll_to_rect(target, None);
     }
     drawn
 }

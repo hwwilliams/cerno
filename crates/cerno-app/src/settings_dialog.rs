@@ -594,7 +594,7 @@ impl Open {
                 .auto_shrink(false)
                 .min_scrolled_height(0.0)
                 .show(ui, |ui| {
-                    dialog::follow_focus(ui, |ui| {
+                    dialog::follow_focus_with_room(ui, END_SPACE, |ui| {
                         ui.add_enabled_ui(self.saving.is_none(), |ui| match section {
                             Section::Marking => clicked = self.marking_section(ui, can_save),
                             Section::Viewing => self.viewing_section(ui, can_save),

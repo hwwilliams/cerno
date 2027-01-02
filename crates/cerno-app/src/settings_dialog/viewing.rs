@@ -95,13 +95,14 @@ impl Open {
 #[cfg(test)]
 mod tests {
     use cerno_core::Settings;
+    use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
 
-    use super::super::Section;
     use super::super::tests::{
         checkboxes_are_kept, click, click_save, dialog, is_off, is_ticked, open_at, shown,
         switch_is_kept,
     };
+    use super::super::{Section, SettingsDialog};
     use super::*;
 
     #[test]
@@ -125,6 +126,15 @@ mod tests {
         assert!(outline > behind + 16, "{outline} on {behind}");
     }
 
+    /// Checks that the page's last setting is well above the line over Save.
+    fn is_clear_of_the_line_below(harness: &Harness<'_, SettingsDialog>) {
+        let last = harness.get_by_label(LAST).rect();
+        let save = harness.get_by_label("Save").rect();
+        // The line is between the two, a few points above Save.
+        let under = save.top() - last.bottom();
+        assert!(under > 24.0, "{under} under the last setting");
+    }
+
     #[test]
     fn scrolled_to_its_end_the_page_stops_clear_of_the_line_below() {
         let (_tmp, _file, mut harness) = open_at(Section::Viewing, "");
@@ -138,11 +148,21 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         });
         harness.run();
-        let last = harness.get_by_label(LAST).rect();
-        let save = harness.get_by_label("Save").rect();
-        // The line is between the two, a few points above Save.
-        let under = save.top() - last.bottom();
-        assert!(under > 24.0, "{under} under the last setting");
+        is_clear_of_the_line_below(&harness);
+    }
+
+    #[test]
+    fn tab_to_the_last_setting_stops_it_clear_of_the_line_below() {
+        let (_tmp, _file, mut harness) = open_at(Section::Viewing, "");
+        for _ in 0..50 {
+            if harness.get_by_label(LAST).is_focused() {
+                break;
+            }
+            harness.key_press(egui::Key::Tab);
+            harness.run();
+        }
+        assert!(harness.get_by_label(LAST).is_focused());
+        is_clear_of_the_line_below(&harness);
     }
 
     #[test]
