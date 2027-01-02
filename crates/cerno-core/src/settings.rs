@@ -14,6 +14,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use log::LevelFilter;
 use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
@@ -150,7 +151,14 @@ impl Settings {
     /// every value when there's no file. A file that isn't TOML, or that holds a value of the
     /// wrong kind, is an error, and so is a link to a file that isn't there.
     pub fn load(path: &Path) -> io::Result<Settings> {
-        match look(path)?.1 {
+        let mut found = look_once(path);
+        if missed(&found) {
+            // A save can have the file out of its name for a moment, on a disk that can't swap
+            // two files, so this waits for it.
+            let _saved = saving();
+            found = look(path);
+        }
+        match found?.1 {
             Some((bytes, _)) => Ok(parse(&bytes)?.1),
             None => Ok(Settings::default()),
         }
@@ -295,6 +303,7 @@ impl Settings {
         otherwise: &Settings,
         change: impl Fn(&mut Settings),
     ) -> io::Result<Settings> {
+        let _saving = saving();
         for _ in 0..TRIES {
             // Each try, since another app may have put a link there since the last one.
             let (target, old) = look(path)?;
@@ -345,8 +354,7 @@ impl Settings {
         // Another app can save the file between that look and the write, so the file that loses
         // its name is looked at again (#615). A link that has the name by now is another app's.
         let is_old = |at: &Path| Ok(!at.is_symlink() && file::read(at, FILE)? == old);
-        let kept = file::replace_keeping(target, permissions, &contents, still_wanted, is_old)?;
-        Ok(kept.is_some())
+        file::replace_if_old(target, permissions, &contents, still_wanted, is_old)
     }
 
     /// Sets the values in `doc`.
@@ -427,20 +435,33 @@ impl Settings {
 /// The bytes of a settings file and its permissions, or None when there's no file.
 type Found = Option<(Vec<u8>, fs::Permissions)>;
 
+/// Held while a save may have the settings file out of its name.
+static SAVING: Mutex<()> = Mutex::new(());
+
+fn saving() -> MutexGuard<'static, ()> {
+    // A save that panicked leaves the file whole.
+    SAVING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The file that holds the settings at `path`, which may be a link to it, and what it holds.
+fn look_once(path: &Path) -> io::Result<(PathBuf, Found)> {
+    let target = file::Target::of(path, FILE)?.path;
+    let found = file::read(&target, FILE)?;
+    Ok((target, found))
+}
+
+/// Whether the look found no file with anything in it. On a disk that D-210 describes, a save's
+/// empty file can hold the name.
+fn missed(found: &io::Result<(PathBuf, Found)>) -> bool {
+    !matches!(found, Ok((_, Some((bytes, _)))) if !bytes.is_empty())
+}
+
+/// Does what `look_once` does, and first gives the file its name back when a killed Cerno left it in
+/// a hidden folder. The caller holds `saving`, so that no save of this Cerno is at work on it.
 fn look(path: &Path) -> io::Result<(PathBuf, Found)> {
-    let look = || {
-        let target = file::Target::of(path, FILE)?.path;
-        let found = file::read(&target, FILE)?;
-        Ok((target, found))
-    };
-    // A save can have the file out of its name for a moment, on a disk that can't swap two files.
-    // On one that D-210 describes, an empty file then holds the name.
-    let missed = |found: &io::Result<(PathBuf, Found)>| !matches!(found, Ok((_, Some((bytes, _)))) if !bytes.is_empty());
-    let found = file::look_past_a_move(look, missed);
-    // A Cerno that was killed in that moment left the file in a hidden folder.
-    if missed(&found) && file::bring_back_beside(path) {
-        return look();
+    let found = look_once(path);
+    if missed(&found) && file::bring_back_beside(path)? {
+        return look_once(path);
     }
     found
 }
@@ -1981,9 +2002,12 @@ limit_mb = 2000
         file::hooks::ONLY_LINKS.set(true);
         let (_tmp, path) = file("");
         let (tell, told) = std::sync::mpsc::channel();
-        let reader = path.clone();
+        let mut reader = Some((path.clone(), tell));
         file::hooks::on_hide(move |_| {
-            let (reader, tell) = (reader.clone(), tell.clone());
+            // Only when the file goes aside. Later names are hidden files of the save's own.
+            let Some((reader, tell)) = reader.take() else {
+                return;
+            };
             let (done, read) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let _ = tell.send(Settings::load(&reader).unwrap());
@@ -2027,6 +2051,73 @@ limit_mb = 2000
             assert_eq!((saved.crop_darkness, saved.cache_limit_mb), (70, 250));
             assert!(!room.exists());
         }
+    }
+
+    #[test]
+    fn settings_read_while_a_sidecar_write_has_its_file_aside_dont_wait_for_it() {
+        // A sidecar write on a disk that stalls can hold its file aside for a long time.
+        file::hooks::ONLY_LINKS.set(true);
+        let tmp = tempfile::tempdir().unwrap();
+        let sidecar = tmp.path().join("_DSF0001.xmp");
+        fs::write(&sidecar, "old").unwrap();
+        let mut missing = Some(tmp.path().join("settings.toml"));
+        let (tell, told) = std::sync::mpsc::channel();
+        file::hooks::on_hide(move |_| {
+            let Some(missing) = missing.take() else {
+                return;
+            };
+            let (done, read) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = done.send(Settings::load(&missing).unwrap());
+            });
+            let _ = tell.send(read.recv_timeout(Duration::from_secs(20)));
+        });
+        let permissions = fs::metadata(&sidecar).unwrap().permissions();
+        let write =
+            file::replace_keeping(&sidecar, &permissions, b"new", || Ok(true), |_| Ok(true));
+        file::hooks::ONLY_LINKS.set(false);
+        assert!(write.unwrap().is_some());
+        let read = told.try_recv().expect("the write never had the file aside");
+        assert_eq!(read, Ok(Settings::default()));
+    }
+
+    #[test]
+    fn a_hidden_settings_file_takes_the_name_from_an_empty_one() {
+        // A Cerno that is killed during a save can leave both, on a disk that D-210 describes.
+        let (tmp, path) = file("");
+        let room = tmp.path().join(".cerno-1-0.tmp");
+        fs::create_dir(&room).unwrap();
+        fs::write(
+            room.join("settings.toml"),
+            "[viewing]\ncrop_darkness = 70\n",
+        )
+        .unwrap();
+        assert_eq!(Settings::load(&path).unwrap().crop_darkness, 70);
+        assert_eq!(names(tmp.path()), ["settings.toml"]);
+    }
+
+    #[test]
+    fn a_settings_file_that_cant_leave_its_hidden_folder_is_an_error() {
+        if is_root() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.toml");
+        let room = tmp.path().join(".cerno-1-0.tmp");
+        fs::create_dir(&room).unwrap();
+        fs::write(room.join("settings.toml"), "[viewing]\n").unwrap();
+        set_mode(tmp.path(), 0o555);
+        let load = Settings::load(&path);
+        let save = Settings::default().save(&path);
+        set_mode(tmp.path(), 0o755);
+        let hidden = room.join("settings.toml");
+        for error in [load.unwrap_err(), save.unwrap_err()] {
+            assert!(
+                error.to_string().contains(hidden.to_str().unwrap()),
+                "{error}"
+            );
+        }
+        assert!(hidden.is_file());
     }
 
     #[test]

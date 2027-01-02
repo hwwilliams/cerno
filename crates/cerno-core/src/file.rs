@@ -264,7 +264,7 @@ pub(crate) fn replace_unless_saved(
     }
 }
 
-/// Held while a write of a sidecar or the settings may have the file out of its name.
+/// Held while a sidecar write may have the file out of its name.
 static ASIDE: Mutex<()> = Mutex::new(());
 
 /// Goes up as a write takes `ASIDE` and again as it's done, so it's odd in between.
@@ -511,13 +511,10 @@ pub(crate) fn replace_keeping(
     still_wanted: impl FnOnce() -> io::Result<bool>,
     is_old: impl Fn(&Path) -> io::Result<bool>,
 ) -> io::Result<Option<Kept>> {
-    let temp = TempFile::holding(folder_of(path), Some(permissions), contents)?;
-    if !still_wanted()? {
+    let Some(temp) = ready(path, permissions, contents, still_wanted)? else {
         return Ok(None);
-    }
-    #[cfg(test)]
-    hooks::run(&hooks::BEFORE_REPLACE, path);
-    // These are writes of sidecars and the settings, so `look_past_a_move` waits for them.
+    };
+    // These are the sidecar's writes, so `look_past_a_move` waits for them.
     let moving = ASIDE.lock().unwrap_or_else(PoisonError::into_inner);
     ASIDES.fetch_add(1, Ordering::SeqCst);
     let traded = trade(temp, path, is_old);
@@ -527,6 +524,39 @@ pub(crate) fn replace_keeping(
         Trade::Done(kept) => Some(kept),
         Trade::Refused | Trade::Gone(_) => None,
     })
+}
+
+/// Does what `replace_keeping` does for a file that isn't a sidecar, and deletes the old one at once.
+/// So `look_past_a_move` doesn't wait for it, and its readers wait in their own way. Gives whether
+/// anything was written.
+pub(crate) fn replace_if_old(
+    path: &Path,
+    permissions: &fs::Permissions,
+    contents: &[u8],
+    still_wanted: impl FnOnce() -> io::Result<bool>,
+    is_old: impl Fn(&Path) -> io::Result<bool>,
+) -> io::Result<bool> {
+    let Some(temp) = ready(path, permissions, contents, still_wanted)? else {
+        return Ok(false);
+    };
+    Ok(matches!(trade(temp, path, is_old)?, Trade::Done(_)))
+}
+
+/// A hidden file that holds `contents`, ready to trade names with the file at `path`. None when
+/// `still_wanted` says no.
+fn ready(
+    path: &Path,
+    permissions: &fs::Permissions,
+    contents: &[u8],
+    still_wanted: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<Option<TempFile>> {
+    let temp = TempFile::holding(folder_of(path), Some(permissions), contents)?;
+    if !still_wanted()? {
+        return Ok(None);
+    }
+    #[cfg(test)]
+    hooks::run(&hooks::BEFORE_REPLACE, path);
+    Ok(Some(temp))
 }
 
 /// Has two files trade names in one step, so neither name is ever missing.
@@ -1335,9 +1365,11 @@ pub(crate) fn bring_back(rooms: &[PathBuf], stays: &mut Vec<PathBuf>) -> bool {
     back
 }
 
-/// Does what `bring_back` does for the hidden folders beside the file at `path`, or beside the one it
-/// links to. The settings folder is never scanned as a shoot, so its file needs this (#615).
-pub(crate) fn bring_back_beside(path: &Path) -> bool {
+/// Does what `bring_back` does for the hidden folders that hold the file at `path`, or the one it links
+/// to. The settings folder is never scanned as a shoot, so its file needs this (#615). An empty file
+/// under the name gives way, since a killed Cerno can leave one on a disk that D-210 describes. Gives
+/// whether the file came back, and an error that says where it is when it stays hidden.
+pub(crate) fn bring_back_beside(path: &Path) -> io::Result<bool> {
     // Followed by hand, since the file that a link leads to isn't there. A system follows no more
     // than 40 links.
     let mut path = path.to_owned();
@@ -1347,15 +1379,30 @@ pub(crate) fn bring_back_beside(path: &Path) -> bool {
         };
         path = folder_of(&path).join(to);
     }
-    let Ok(entries) = fs::read_dir(folder_of(&path)) else {
-        return false;
+    let (Some(name), Ok(entries)) = (path.file_name(), fs::read_dir(folder_of(&path))) else {
+        return Ok(false);
     };
     let rooms: Vec<PathBuf> = (entries.flatten())
         .filter(|entry| is_temp_name(&entry.file_name()))
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .map(|entry| entry.path())
+        .filter(|room| room.join(name).is_file())
         .collect();
-    bring_back(&rooms, &mut Vec::new())
+    if rooms.is_empty() {
+        return Ok(false);
+    }
+    // It holds nothing to lose.
+    if fs::symlink_metadata(&path).is_ok_and(|there| there.is_file() && there.len() == 0) {
+        fs::remove_file(&path)?;
+    }
+    let mut stays = Vec::new();
+    let back = bring_back(&rooms, &mut stays);
+    match stays.first() {
+        Some(hidden) if !exists(&path)? => {
+            let why = format!("it's left hidden at {}", hidden.display());
+            Err(io::Error::other(why))
+        }
+        _ => Ok(back),
+    }
 }
 
 /// The files and links in the folder `room`.
