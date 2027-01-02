@@ -485,26 +485,25 @@ impl Inner {
                  recipe TEXT,
                  camera TEXT,
                  focus_from_raf INTEGER NOT NULL,
-                 coded_width INTEGER,
-                 coded_height INTEGER
+                 changed_width INTEGER,
+                 changed_height INTEGER
              ) WITHOUT ROWID;",
         )?;
-        // Thumbnails from before Cerno read the turn have none, which is right for most of them. The
-        // others are made again. Those without a RAF's time do for any RAF.
+        // Adds the columns that an earlier cache may lack. A thumbnail without a RAF's time does for
+        // any RAF.
         for column in ["turned", "raf"] {
             if tx.prepare(&format!("SELECT {column} FROM thumbs")).is_err() {
                 let add = format!("ALTER TABLE thumbs ADD COLUMN {column} INTEGER");
                 tx.execute(&add, [])?;
             }
         }
-        // A thumbnail from before Cerno knew a JPEG that an editor turned upright may be on its
-        // side. Only a tall or square one, or one with a sidecar's turn or a RAF's time, can be, so
-        // those are made again. The column marks a cache that has had this done, and holds nothing.
-        if tx.prepare("SELECT upright_2 FROM thumbs").is_err() {
+        // An earlier Cerno could keep a thumbnail that's wrong, such as one of the whole photo for a
+        // cropped JPEG, or one on its side. Nothing in its row tells, so all are made again once. The
+        // column marks a cache that has had this done, and holds nothing.
+        if tx.prepare("SELECT upright_3 FROM thumbs").is_err() {
             tx.execute_batch(
-                "DELETE FROM thumbs
-                     WHERE turned IS NOT NULL OR raf IS NOT NULL OR height >= width;
-                 ALTER TABLE thumbs ADD COLUMN upright_2 INTEGER;",
+                "DELETE FROM thumbs;
+                 ALTER TABLE thumbs ADD COLUMN upright_3 INTEGER;",
             )?;
         }
         tx.commit()?;
@@ -626,7 +625,7 @@ impl Inner {
             .prepare_cached(
                 "SELECT shutter, aperture, iso, focal_length, lens, film_simulation, taken,
                      focus_x, focus_y, frame, image_count, recipe, camera, focus_from_raf,
-                     coded_width, coded_height
+                     changed_width, changed_height
                  FROM details_9 WHERE path = ?1 AND size = ?2 AND modified = ?3",
             )?
             .query_row(params![stamp.path, stamp.size, stamp.modified], |r| {
@@ -647,7 +646,7 @@ impl Inner {
                     }),
                     focus: x.zip(y).map(<[f64; 2]>::from),
                     focus_from_raf: r.get(13)?,
-                    coded_again: r.get::<_, Option<u32>>(14)?.zip(r.get(15)?),
+                    changed_size: r.get::<_, Option<u32>>(14)?.zip(r.get(15)?),
                     frame: number.map(|number| Frame {
                         number,
                         image_count,
@@ -693,7 +692,7 @@ impl Inner {
             .prepare_cached(
                 "INSERT OR REPLACE INTO details_9 (path, photo, size, modified, shutter, aperture,
                      iso, focal_length, lens, film_simulation, taken, focus_x, focus_y,
-                     frame, image_count, recipe, camera, focus_from_raf, coded_width, coded_height)
+                     frame, image_count, recipe, camera, focus_from_raf, changed_width, changed_height)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
                      ?17, ?18, ?19, ?20)",
             )?
@@ -718,8 +717,8 @@ impl Inner {
                 details.recipe.as_ref().map(RecipeSettings::to_text),
                 details.camera,
                 details.focus_from_raf,
-                details.coded_again.map(|(width, _)| width),
-                details.coded_again.map(|(_, height)| height),
+                details.changed_size.map(|(width, _)| width),
+                details.changed_size.map(|(_, height)| height),
             ])?;
         Ok(())
     }
@@ -1133,74 +1132,26 @@ mod tests {
     }
 
     #[test]
-    fn a_thumbnail_that_may_be_on_its_side_is_made_again() {
+    fn an_earlier_cernos_thumbnails_are_all_made_again() {
         let tmp = tempfile::tempdir().unwrap();
-        // A JPEG with an orientation of its own, one without, one with a turn in its sidecar, one
-        // stored tall and one stored square.
-        let [own, none, turned, tall, square] = [
-            ("own", Some(1), (64, 48)),
-            ("none", None, (64, 48)),
-            ("turned", Some(1), (64, 48)),
-            ("tall", Some(1), (48, 64)),
-            ("square", Some(1), (64, 64)),
-        ]
-        .map(|(name, orientation, (width, height))| {
-            let dir = tmp.path().join(name);
-            fs::create_dir(&dir).unwrap();
-            let jpg = solid_jpeg(width, height, [200, 0, 0]);
-            photo(&dir, &[("a.jpg", camera_jpeg(&jpg, orientation, None, 0))])
-        });
-        crate::turn_photo(&turned, Turn::Right).unwrap();
-        {
-            // A cache as an earlier Cerno left it.
-            let cache = open(tmp.path());
-            for p in [&own, &none, &turned, &tall, &square] {
-                cache.thumbnail(p).unwrap();
+        // A wide JPEG may be a crop of a wide photo, so even it doesn't tell.
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
+        for old in [&["upright_3"][..], &["upright_3", "turned", "raf"]] {
+            {
+                let cache = open(tmp.path());
+                cache.thumbnail(&p).unwrap();
+                for column in old {
+                    let drop = format!("ALTER TABLE thumbs DROP COLUMN {column}");
+                    with(&cache, |i| i.db.execute(&drop, [])).unwrap();
+                }
             }
-            // An earlier Cerno kept no RAF's time for a JPEG whose orientation says 1.
-            for old in [
-                "UPDATE thumbs SET raf = NULL WHERE height = width",
-                "ALTER TABLE thumbs DROP COLUMN upright_2",
-            ] {
-                with(&cache, |i| i.db.execute(old, [])).unwrap();
-            }
-        }
-        let cache = open(tmp.path());
-        assert!(cache.get(&own).unwrap().is_some());
-        assert_eq!(cache.get(&none).unwrap(), None);
-        assert_eq!(cache.get(&turned).unwrap(), None);
-        assert_eq!(cache.get(&tall).unwrap(), None);
-        assert_eq!(cache.get(&square).unwrap(), None);
-        // Only once.
-        cache.thumbnail(&none).unwrap();
-        drop(cache);
-        assert!(open(tmp.path()).get(&none).unwrap().is_some());
-    }
-
-    #[test]
-    fn a_cache_from_before_the_turns_keeps_its_thumbnails() {
-        let tmp = tempfile::tempdir().unwrap();
-        let [p, turned] = ["a", "b"].map(|name| {
-            let dir = tmp.path().join(name);
-            fs::create_dir(&dir).unwrap();
-            photo(&dir, &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))])
-        });
-        let made = {
             let cache = open(tmp.path());
+            assert_eq!(cache.get(&p).unwrap(), None, "{old:?}");
+            // Only once.
             let made = cache.thumbnail(&p).unwrap();
-            cache.thumbnail(&turned).unwrap();
-            for column in ["turned", "raf"] {
-                let old = format!("ALTER TABLE thumbs DROP COLUMN {column}");
-                with(&cache, |i| i.db.execute(&old, [])).unwrap();
-            }
-            made
-        };
-        crate::turn_photo(&turned, Turn::Left).unwrap();
-        let cache = open(tmp.path());
-        assert_eq!(cache.get(&p).unwrap(), Some(made));
-        assert_eq!(cache.get(&turned).unwrap(), None);
-        assert_eq!(cache.thumbnail(&turned).unwrap().width, 48);
-        assert_eq!(rows(&cache), 2);
+            drop(cache);
+            assert_eq!(open(tmp.path()).get(&p).unwrap(), Some(made), "{old:?}");
+        }
     }
 
     /// The paths and shutter speeds of the details kept.
@@ -1361,7 +1312,12 @@ mod tests {
         // Asked of the database alone, since a miss would read the file and look the same.
         let stamp = Stamp::of(&p).unwrap();
         let kept = with(&cache, |i| i.details(&stamp)).unwrap();
-        assert_eq!(kept, Some(ShotDetails::default()));
+        // The size is kept too, since a JPEG with no EXIF may be a crop of its RAF's photo.
+        let sized = ShotDetails {
+            changed_size: Some((64, 48)),
+            ..ShotDetails::default()
+        };
+        assert_eq!(kept, Some(sized));
     }
 
     /// A turned JPEG's kept details say that its focus point is the RAF's (#593).
