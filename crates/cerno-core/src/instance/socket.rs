@@ -642,9 +642,11 @@ mod tests {
     fn a_reply_arrives_whole_when_the_sender_sent_more_than_was_read() {
         let (mut sender, mut taken) = UnixStream::pair().unwrap();
         sender.write_all(b"unread").unwrap();
-        // So that a drain that never ends fails the test.
+        // A drain that waits for the sender gives up after `WAIT`, which the time below catches.
         taken.set_read_timeout(Some(WAIT)).unwrap();
+        let started = Instant::now();
         send_reply(&mut taken, "no\n");
+        assert!(started.elapsed() < WAIT / 2);
         let e = sender.write_all(b" ").unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::BrokenPipe);
         drop(taken);
