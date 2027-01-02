@@ -275,3 +275,26 @@ fn the_burst_lines_stay_as_they_were_until_every_photo_is_read() {
     assert!(!app.has_all_details());
     assert_eq!(places(&mut app), [""; 4]);
 }
+
+#[test]
+fn a_changed_sidecar_has_its_photos_links_looked_at_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let jpg = tmp.path().join("a.jpg");
+    fs::write(&jpg, cerno_test_files::solid_jpeg(60, 40, [200, 0, 0])).unwrap();
+    let app = App::new(&egui::Context::default(), Some(tmp.path().into()), None);
+    let mut app = app.with_settings(None, Settings::default(), None);
+    settle(&mut app);
+    let mut harness = crate::one_device::builder()
+        .with_size([1000.0, 900.0])
+        .build_eframe(|cc| styled(cc, app));
+    let known = |app: &App| [app.thumbs.knows_route(&jpg), app.picture.knows_route(&jpg)];
+    waits::until(&mut harness, "the thumbnail and the picture", |h| {
+        known(h.state()) == [true, true]
+    });
+    // Another app adds a sidecar, which may be a link to another drive.
+    let photo = cerno_core::pair([jpg.clone()]).remove(0);
+    cerno_core::write_mark(&photo, Some(&Mark::Delete)).unwrap();
+    waits::until(&mut harness, "the routes to be forgotten", |h| {
+        known(h.state()) == [false, false]
+    });
+}

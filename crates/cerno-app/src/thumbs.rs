@@ -278,8 +278,21 @@ impl Thumbs {
     /// one from before shows until the new one comes.
     pub fn renew(&mut self, key: &Path) {
         let mut queue = lock(&self.shared);
+        // One that waits is of the photo as it was. The list asks again next.
+        queue.wanted.retain(|job| job.key != key);
         queue.routes.forget(key);
         queue.generations.change(key);
+    }
+
+    /// Whether it's known which workers make the photo's thumbnail, for a test.
+    #[cfg(test)]
+    pub(crate) fn knows_route(&self, key: &Path) -> bool {
+        lock(&self.shared).routes.knows(key)
+    }
+
+    /// Has a worker look again where the photo's links lead, since its sidecar may be another now.
+    pub fn reroute(&mut self, key: &Path) {
+        lock(&self.shared).routes.forget(key);
     }
 
     /// Has a thumbnail that failed made again when it's next asked for, since the photo's file may be
@@ -348,12 +361,12 @@ impl Maker {
                     let job = &queue.wanted[next];
                     if drives.is_empty() && !queue.routes.knows(&job.key) {
                         let (key, photo) = (job.key.clone(), job.photo.clone());
-                        queue.routes.claim(key.clone());
+                        let claim = queue.routes.claim(key.clone());
                         // Off the lock, since the photo's own folder may be slow.
                         drop(queue);
                         let linked = linked_drives(&photo);
                         queue = lock(shared);
-                        if queue.routes.learn(&key, &linked) {
+                        if queue.routes.learn(&key, claim, &linked) {
                             self.start(&linked);
                         }
                         if !linked.is_empty() {
@@ -362,10 +375,6 @@ impl Maker {
                         continue;
                     }
                     let job = queue.wanted.remove(next);
-                    // Its photo may be another one by now. The list asks for that one next.
-                    if job.generation != queue.generations.of(&job.key) {
-                        continue;
-                    }
                     queue.making.insert(job.key.clone());
                     let changed = queue.generations.is_unmade(&job.key);
                     break (job, changed);

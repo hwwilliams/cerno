@@ -510,9 +510,10 @@ pub fn linked_drives(photo: &Photo) -> Vec<PathBuf> {
     let sidecar = photo
         .sidecar()
         .filter(|path| path.symlink_metadata().is_ok());
-    // With none there, one may have come since the scan, with the extension in any letter case.
-    let others =
-        (sidecar.is_none()).then(|| crate::sidecar::spellings(folder, photo.base(), "xmp"));
+    // With none there, one may have come since the scan, with the extension in any letter case. A
+    // photo that can't be marked has none, and one of its name is another photo's.
+    let others = (sidecar.is_none() && photo.can_be_marked())
+        .then(|| crate::sidecar::spellings(folder, photo.base(), "xmp"));
     let paths = photo.images().chain(sidecar).map(Path::to_owned);
     let paths = paths.chain(others.into_iter().flatten());
     let links: Vec<PathBuf> = paths.filter(|path| path.is_symlink()).collect();
@@ -940,6 +941,10 @@ mod tests {
         symlink(away.join("a.xmp"), root.join("a.XMP")).unwrap();
         let away = fs::canonicalize(away).unwrap();
         assert_eq!(linked_drives(&photo), std::slice::from_ref(&away));
+        // A view-only file of the same name has no sidecar, so that one isn't its own.
+        fs::write(root.join("a.png"), b"").unwrap();
+        let view_only = crate::pair([root.join("a.png")]).remove(0);
+        assert_eq!(linked_drives(&view_only), Vec::<PathBuf>::new());
         // A link that stays on the folder's own drive says nothing.
         fs::remove_file(root.join("a.XMP")).unwrap();
         fs::write(tmp.path().join("near.jpg"), b"").unwrap();

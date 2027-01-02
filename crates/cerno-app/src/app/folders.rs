@@ -86,6 +86,11 @@ impl App {
             let files = changes.iter().filter(|(_, change)| change.files);
             self.changed
                 .extend(files.map(|(key, _)| PathBuf::from(key)));
+            // A sidecar may be a link to another drive now.
+            for key in changes.keys() {
+                self.thumbs.reroute(Path::new(key));
+                self.picture.reroute(Path::new(key));
+            }
             // The rows aren't built again for a sidecar, and one may have another now.
             for row in self.show.photos_mut().iter_mut().chain(&mut self.rows) {
                 if let Some(change) = changes.get(row.key.as_os_str())

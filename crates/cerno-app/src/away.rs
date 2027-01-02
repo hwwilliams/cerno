@@ -28,15 +28,40 @@ impl Away {
         wait: Duration,
         job: impl FnOnce() -> T + Send + 'static,
     ) -> Option<T> {
-        let drive = self.0.entry(drives).or_insert_with(Drive::start);
-        let since = *drive.since.lock().unwrap_or_else(PoisonError::into_inner);
-        if since.is_some_and(|since| since.elapsed() >= wait) {
+        let (drive, slow) = self.drive(drives, wait);
+        if slow {
             return None;
         }
         let (send, done) = mpsc::channel();
         let job = move || _ = send.send(job());
         drive.jobs.send(Box::new(job)).ok()?;
         done.recv_timeout(wait).ok()
+    }
+
+    /// As `ask`, for a job that passes on what it finds itself. When the drive has been on one job
+    /// for `wait`, the job is done later and not waited for at all.
+    pub fn hand(
+        &mut self,
+        drives: Vec<PathBuf>,
+        wait: Duration,
+        job: impl FnOnce() + Send + 'static,
+    ) {
+        let (drive, slow) = self.drive(drives, wait);
+        let (send, done) = mpsc::channel();
+        let job = move || {
+            job();
+            _ = send.send(());
+        };
+        if drive.jobs.send(Box::new(job)).is_ok() && !slow {
+            _ = done.recv_timeout(wait);
+        }
+    }
+
+    /// The thread of `drives`, and whether it has been on the job in hand for `wait`.
+    fn drive(&mut self, drives: Vec<PathBuf>, wait: Duration) -> (&Drive, bool) {
+        let drive = self.0.entry(drives).or_insert_with(Drive::start);
+        let since = *drive.since.lock().unwrap_or_else(PoisonError::into_inner);
+        (drive, since.is_some_and(|since| since.elapsed() >= wait))
     }
 }
 
@@ -66,19 +91,35 @@ impl Drive {
 /// photo lead when they first come to it.
 #[derive(Default)]
 pub struct Routes {
-    /// The drives that each photo's links lead to, by its key. Most have none. It's None while one of
-    /// the first workers looks.
-    of: HashMap<PathBuf, Option<Vec<PathBuf>>>,
+    /// Where each photo's links lead, by its key.
+    of: HashMap<PathBuf, Route>,
     /// The sets of drives that have workers of their own.
     lanes: HashSet<Vec<PathBuf>>,
+    /// How many photos have been claimed, so each claim has a number of its own.
+    claims: u64,
+}
+
+enum Route {
+    /// One of the first workers is looking, under this claim.
+    Looking(u64),
+    /// The drives that the photo's links lead to. Most have none.
+    Drives(Vec<PathBuf>),
 }
 
 impl Routes {
     /// Whether a worker of `drives` may take the photo's job. Those of no drive are the first ones.
     pub fn takes(&self, drives: &[PathBuf], key: &Path) -> bool {
         match self.of.get(key) {
-            Some(of) => of.as_deref() == Some(drives),
-            None => drives.is_empty(),
+            Some(Route::Looking(_)) => false,
+            _ => self.of(key) == drives,
+        }
+    }
+
+    /// The drives that the photo's links lead to. None while that isn't known.
+    pub fn of(&self, key: &Path) -> &[PathBuf] {
+        match self.of.get(key) {
+            Some(Route::Drives(drives)) => drives,
+            _ => &[],
         }
     }
 
@@ -87,18 +128,23 @@ impl Routes {
         self.of.contains_key(key)
     }
 
-    /// Keeps every worker from the photo's job while one looks where its links lead.
-    pub fn claim(&mut self, key: PathBuf) {
-        self.of.insert(key, None);
+    /// Keeps every worker from the photo's job while one looks where its links lead. Gives the
+    /// number of this claim.
+    pub fn claim(&mut self, key: PathBuf) -> u64 {
+        self.claims += 1;
+        self.of.insert(key, Route::Looking(self.claims));
+        self.claims
     }
 
-    /// Keeps where the photo's links lead, unless it was forgotten since it was claimed. True when
-    /// those drives have no workers yet, and the caller then starts them.
-    pub fn learn(&mut self, key: &Path, drives: &[PathBuf]) -> bool {
-        let Some(of) = self.of.get_mut(key) else {
-            return false;
-        };
-        *of = Some(drives.to_vec());
+    /// Keeps what was found under `claim`, unless the photo was forgotten since. True when those
+    /// drives have no workers yet, and the caller then starts them.
+    pub fn learn(&mut self, key: &Path, claim: u64, drives: &[PathBuf]) -> bool {
+        match self.of.get_mut(key) {
+            Some(route) if matches!(*route, Route::Looking(looking) if looking == claim) => {
+                *route = Route::Drives(drives.to_vec());
+            }
+            _ => return false,
+        }
         !drives.is_empty() && self.lanes.insert(drives.to_vec())
     }
 
@@ -130,9 +176,12 @@ pub mod tests {
         let mut routes = Routes::default();
         let (key, nas) = (Path::new("/shoot/a.jpg"), [PathBuf::from("/nas")]);
         assert!(routes.takes(&[], key) && !routes.takes(&nas, key));
-        routes.claim(key.to_path_buf());
+        let claim = routes.claim(key.to_path_buf());
         assert!(!routes.takes(&[], key) && !routes.takes(&nas, key));
-        assert!(routes.learn(key, &nas), "its drive has no workers yet");
+        assert!(
+            routes.learn(key, claim, &nas),
+            "its drive has no workers yet"
+        );
         assert!(!routes.takes(&[], key) && routes.takes(&nas, key));
     }
 
@@ -140,10 +189,22 @@ pub mod tests {
     fn a_photo_forgotten_since_it_was_claimed_is_looked_at_again() {
         let mut routes = Routes::default();
         let (key, nas) = (Path::new("/shoot/a.jpg"), [PathBuf::from("/nas")]);
-        routes.claim(key.to_path_buf());
+        let claim = routes.claim(key.to_path_buf());
         routes.forget(key);
-        assert!(!routes.learn(key, &nas));
+        assert!(!routes.learn(key, claim, &nas));
         assert!(!routes.knows(key) && routes.takes(&[], key));
+    }
+
+    #[test]
+    fn what_an_earlier_claim_found_is_left_out() {
+        let mut routes = Routes::default();
+        let (key, nas) = (Path::new("/shoot/a.jpg"), [PathBuf::from("/nas")]);
+        let earlier = routes.claim(key.to_path_buf());
+        routes.forget(key);
+        let later = routes.claim(key.to_path_buf());
+        assert!(!routes.learn(key, earlier, &nas));
+        assert!(!routes.takes(&[], key) && !routes.takes(&nas, key));
+        assert!(routes.learn(key, later, &nas));
     }
 
     #[test]
@@ -151,14 +212,14 @@ pub mod tests {
         let mut routes = Routes::default();
         let nas = [PathBuf::from("/nas")];
         let [a, b, c] = ["/shoot/a.jpg", "/shoot/b.jpg", "/shoot/c.jpg"].map(Path::new);
-        routes.claim(a.to_path_buf());
-        assert!(routes.learn(a, &nas));
-        routes.claim(b.to_path_buf());
-        assert!(!routes.learn(b, &nas));
+        let claim = routes.claim(a.to_path_buf());
+        assert!(routes.learn(a, claim, &nas));
+        let claim = routes.claim(b.to_path_buf());
+        assert!(!routes.learn(b, claim, &nas));
         // The workers stay when everything starts over.
         routes.clear();
         assert!(!routes.knows(a));
-        routes.claim(c.to_path_buf());
-        assert!(!routes.learn(c, &nas));
+        let claim = routes.claim(c.to_path_buf());
+        assert!(!routes.learn(c, claim, &nas));
     }
 }

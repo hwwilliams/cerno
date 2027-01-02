@@ -67,17 +67,19 @@ pub(crate) fn develop_raw(
     cut: &Cut,
     sharpened: bool,
 ) -> io::Result<Rgb> {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let invalid = |e| io::Error::new(io::ErrorKind::InvalidData, e);
     // Read whole rather than mapped into memory, where a card pulled out while it's read would
     // end the app.
     let mut bytes = Vec::new();
+    crate::links::wait_for_drive(raf);
     File::open(raf)?
         .take(MOST_RAF_BYTES + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MOST_RAF_BYTES {
         return Err(invalid("the RAF is too big".into()));
     }
+    // Taken once the file is read, since its drive may stop answering in the middle.
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     // A RAF whose settings can't be read develops without the extra brightness.
     let stops = exif_block(&preview.jpeg)
         .and_then(|exif| dynamic_range_stops(&exif))
@@ -583,6 +585,42 @@ pub(crate) mod tests {
         std::fs::write(&path, raf_with(&preview)).unwrap();
         let preview = raf_preview(&path).unwrap();
         assert!(develop_raw(&path, &preview, (60, 40), &Cut::whole(100), true).is_err());
+    }
+
+    #[test]
+    fn a_raf_on_a_drive_that_stopped_holds_up_no_other_develop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let away = tmp.path().join("away");
+        std::fs::create_dir(&away).unwrap();
+        let [far, near] = [away.join("a.raf"), tmp.path().join("b.raf")];
+        for path in [&far, &near] {
+            std::fs::write(path, raf_with(&solid_jpeg(60, 40, [0; 3]))).unwrap();
+        }
+        let preview = std::sync::Arc::new(raf_preview(&near).unwrap());
+        let nas = crate::test_drives::Drive::at(&away);
+        nas.stop();
+        let develop = |path: std::path::PathBuf| {
+            let preview = preview.clone();
+            let (done, ended) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = develop_raw(&path, &preview, (60, 40), &Cut::whole(100), true);
+                done.send(())
+            });
+            ended
+        };
+        let stuck = develop(far);
+        let deadline = std::time::Duration::from_secs(120);
+        let began = std::time::Instant::now();
+        while nas.waiting() == 0 {
+            assert!(began.elapsed() < deadline, "nothing waits for the drive");
+            std::thread::yield_now();
+        }
+        let other = develop(near);
+        other
+            .recv_timeout(deadline)
+            .expect("it waits for the drive");
+        nas.start();
+        stuck.recv_timeout(deadline).unwrap();
     }
 
     #[test]
