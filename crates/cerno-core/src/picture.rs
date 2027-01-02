@@ -1195,6 +1195,7 @@ mod tests {
         assert!(all(&more.rgb, [200, 0, 0]));
         assert_eq!((more.rgb.width, more.rgb.height), (200, 300));
         assert_eq!(more.full, (600, 900), "100% stays the same size");
+        assert_eq!(more.jpeg_failed, None, "it has no JPEG");
         // It has no raw data.
         assert!(develop_picture(&p, px(900), true).is_err());
     }
