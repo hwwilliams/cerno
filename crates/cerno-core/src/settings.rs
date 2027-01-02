@@ -1998,6 +1998,48 @@ limit_mb = 2000
     }
 
     #[test]
+    fn a_link_put_at_the_name_as_cerno_is_about_to_write_stays_a_link() {
+        // A dotfiles tool can move the file away and link to it, so the link leads to the same
+        // bytes.
+        for swaps in [true, false] {
+            let (tmp, path) = file("[viewing]\ncrop_darkness = 70\n");
+            let moved = tmp.path().join("moved.toml");
+            let to = moved.clone();
+            let saved = save_while_another_app(&path, swaps, move |path| {
+                fs::rename(path, &to).unwrap();
+                std::os::unix::fs::symlink(&to, path).unwrap();
+            })
+            .unwrap();
+            assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
+            assert_eq!(Settings::load(&moved).unwrap(), saved);
+        }
+    }
+
+    #[test]
+    fn a_hidden_settings_file_leaves_the_one_that_has_the_name() {
+        // Another app can save the file between Cerno's look and its search of the hidden folders.
+        let (tmp, path) = file("theirs");
+        let room = tmp.path().join(".cerno-1-0.tmp");
+        fs::create_dir(&room).unwrap();
+        fs::write(room.join("settings.toml"), "old").unwrap();
+        assert!(!file::bring_back_beside(&path).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "theirs");
+        assert!(room.join("settings.toml").is_file());
+    }
+
+    #[test]
+    fn settings_that_are_there_are_read_without_waiting_for_a_save() {
+        // A save on a disk that stalls can take a long time.
+        let (_tmp, path) = file("[viewing]\ncrop_darkness = 70\n");
+        let (done, read) = std::sync::mpsc::channel();
+        let _held = saving();
+        std::thread::spawn(move || {
+            let _ = done.send(Settings::load(&path).unwrap().crop_darkness);
+        });
+        assert_eq!(read.recv_timeout(Duration::from_secs(20)), Ok(70));
+    }
+
+    #[test]
     fn settings_read_while_a_save_has_the_file_aside_wait_for_it() {
         file::hooks::ONLY_LINKS.set(true);
         let (_tmp, path) = file("");
