@@ -477,9 +477,10 @@ impl Headers {
                     let width = u16::from_be_bytes([segment[3], segment[4]]);
                     headers.size = Some((width.into(), height.into()));
                 }
+                // The restart interval. 0 turns restart markers off.
+                0xDD if len >= 2 => headers.restarts = read_n(r, len.into())?[..2] != [0, 0],
                 _ => {
-                    // The restart interval, and the Huffman tables.
-                    headers.restarts |= marker == 0xDD;
+                    // A block of Huffman tables.
                     headers.huffman_blocks += u32::from(marker == 0xC4);
                     skip(r, len.into())?;
                 }
@@ -687,8 +688,6 @@ pub(crate) mod tests {
             exif_segment(&mut out, &[(Tag::Orientation, Value::Short(vec![o]))]);
         }
         if let Some(preview) = preview {
-            // A restart interval longer than these small pictures, so their data needs no marker.
-            segment(&mut out, 0xDD, &[0xFF, 0xFF]);
             // A header before the JPEG, as the camera writes one.
             let stream = [vec![0u8; 47], preview.to_vec()].concat();
             let mut list = vec![0, 1, 0, 2];
@@ -708,6 +707,18 @@ pub(crate) mod tests {
                 segment(&mut out, 0xE2, &block);
             }
         }
+        out.extend(&jpeg[2..]);
+        if preview.is_some() {
+            out = with_restarts(&out);
+        }
+        out
+    }
+
+    /// `jpeg` with restart markers, as a camera's picture has. The interval is longer than these
+    /// small pictures, so their data needs no marker.
+    pub(crate) fn with_restarts(jpeg: &[u8]) -> Vec<u8> {
+        let mut out = jpeg[..2].to_vec();
+        segment(&mut out, 0xDD, &[0xFF, 0xFF]);
         out.extend(&jpeg[2..]);
         out
     }
@@ -770,14 +781,22 @@ pub(crate) mod tests {
     #[test]
     fn a_camera_jpeg_without_restart_markers_still_gives_its_preview() {
         let tmp = tempfile::tempdir().unwrap();
-        for (name, jpg) in [
-            ("usual", halved_camera_jpeg()),
-            ("hs10", with_one_huffman_block(&halved_camera_jpeg())),
+        // A restart interval of 0 turns restart markers off.
+        let mut off = halved_camera_jpeg();
+        let marker = off
+            .windows(2)
+            .position(|pair| pair == [0xFF, 0xDD])
+            .unwrap();
+        off[marker + 4..marker + 6].fill(0);
+        for (name, jpg, cameras) in [
+            ("usual", halved_camera_jpeg(), true),
+            ("hs10", with_one_huffman_block(&halved_camera_jpeg()), true),
+            ("restarts off", off, false),
         ] {
             let dir = tmp.path().join(name);
             fs::create_dir(&dir).unwrap();
             let photo = photo(&dir, &[("a.jpg", jpg)]);
-            assert!(preview(&photo).unwrap().shape.is_some(), "{name}");
+            assert_eq!(preview(&photo).unwrap().shape.is_some(), cameras, "{name}");
         }
     }
 

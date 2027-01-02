@@ -10,7 +10,7 @@ use jiff::civil::DateTime;
 use crate::capture::{camera_time, jpeg_exif, raf_exif, text};
 use crate::maker_notes::{maker_notes, number, pair};
 use crate::pairing::Photo;
-use crate::preview::{header_of, jpeg_header, orientation_in};
+use crate::preview::{header_of, jpeg_header, orientation_in, raf_raw_size};
 use crate::recipe::RecipeSettings;
 use crate::settings::ShutterUnit;
 
@@ -52,9 +52,14 @@ pub struct ShotDetails {
     /// from (0, 0) at its top left to (1, 1) at its bottom right. `orient_point` turns it as the
     /// photo's picture is turned.
     pub focus: Option<[f64; 2]>,
-    /// The JPEG has a focus point, and an editor may have turned its pixels since the camera counted
-    /// it. Only the photo's RAF still has the layout it counts on, so the point is the RAF's or none.
-    pub focus_turned: bool,
+    /// The JPEG has a focus point, and another app may have changed its pixels since the camera
+    /// counted it. Only the photo's RAF still has the layout it counts on, so the point is the RAF's
+    /// or none.
+    pub focus_from_raf: bool,
+    /// The width and height of a JPEG with a focus point whose data was coded again since the camera
+    /// stored it. It may have been cropped, so the RAF's point counts only when the JPEG is still the
+    /// size of the whole photo.
+    pub coded_again: Option<(u32, u32)>,
     /// The frame's place in its burst or bracket, as the camera took it. None for a single shot.
     pub frame: Option<Frame>,
 }
@@ -82,7 +87,7 @@ impl Frame {
 
 /// The photo's shot details, from the EXIF of its JPEG. A photo with only a RAF, or whose JPEG gives
 /// none but the camera, uses the EXIF in the RAF's built-in preview. So does the focus point of a
-/// JPEG that an editor may have turned. A photo with no EXIF gives no details. When a file can't be
+/// JPEG that another app may have turned or cropped. A photo with no EXIF gives no details. When a file can't be
 /// read and no other gives any, it's an error.
 pub fn shot_details(photo: &Photo) -> io::Result<ShotDetails> {
     photo.images().for_each(crate::links::wait_for_drive);
@@ -115,8 +120,9 @@ pub(crate) fn details_with(
         // An app that saves a JPEG again can keep the camera's name and drop the rest.
         let named = details.camera.take();
         if details != ShotDetails::default() {
-            if details.focus_turned
+            if details.focus_from_raf
                 && let Some(raf) = photo.raf()
+                && details.coded_again.is_none_or(|size| is_whole(raf, size))
             {
                 // Without it the photo has no focus point, and the rest of the details still show.
                 let from_raf = get(raf, &|| raf_details(raf));
@@ -136,47 +142,56 @@ pub(crate) fn details_with(
     none
 }
 
+/// Whether a JPEG of this size can show the whole photo: it's the size that the RAF's raw develops
+/// to, either way round. A RAF that doesn't give its size can't tell.
+fn is_whole(raf: &Path, (width, height): (u32, u32)) -> bool {
+    let raw = raf_raw_size(raf).ok().flatten();
+    raw.is_some_and(|raw| raw == (width, height) || raw == (height, width))
+}
+
 /// The shot details in the EXIF of a RAF's built-in preview.
 fn raf_details(raf: &Path) -> io::Result<ShotDetails> {
     let exif = raf_exif(raf)?;
     Ok((exif.as_ref().map(ShotDetails::from_exif)).unwrap_or_default())
 }
 
-/// The shot details in a JPEG's EXIF, with no focus point when its pixels may have been turned.
+/// The shot details in a JPEG's EXIF, with no focus point when its pixels may have been changed.
 fn jpeg_details(jpg: &Path) -> io::Result<ShotDetails> {
     let Some(exif) = jpeg_exif(jpg)? else {
         return Ok(ShotDetails::default());
     };
     let mut details = ShotDetails::from_exif(&exif);
     // A turn can swap the EXIF's sizes and leave the point outside them, so any point counts here.
-    if focus_pixel(&exif).is_some() && !as_the_camera_stored(jpg, &exif)? {
-        details.focus = None;
-        details.focus_turned = true;
+    if focus_pixel(&exif).is_some() {
+        let header = jpeg_header(jpg)?;
+        details.coded_again = header.coded_again.then(|| header.size.unwrap_or_default());
+        if header.coded_again || !as_the_camera_stored(&exif, header.size) {
+            details.focus = None;
+            details.focus_from_raf = true;
+        }
     }
     Ok(details)
 }
 
-/// Whether a JPEG's pixels are still laid out as the camera stored them, which its focus point counts
-/// on. An editor that turns them upright leaves no orientation or writes 1. The JPEG is then stored
+/// Whether a JPEG's pixels are still laid out as the camera stored them, by its orientations and its
+/// `size`. An editor that turns them upright leaves no orientation or writes 1. The JPEG is then stored
 /// tall or square, or its thumbnail still asks for a turn. A camera that stores such a JPEG gives it a
 /// thumbnail that's wider than tall and asks for no turn.
-fn as_the_camera_stored(jpg: &Path, exif: &Exif) -> io::Result<bool> {
+fn as_the_camera_stored(exif: &Exif, size: Option<(u32, u32)>) -> bool {
     let turn = |directory| orientation_in(exif, directory);
     if !matches!(turn(In::PRIMARY), None | Some(1)) {
-        return Ok(true);
+        return true;
     }
     // A thumbnail padded to the camera's shape is wide too, so one that the EXIF calls tall needs
     // the JPEG's own size.
     let side = |tag| exif.get_field(tag, In::PRIMARY)?.value.get_uint(0);
     let called_tall = side(Tag::PixelYDimension) > side(Tag::PixelXDimension);
     match turn(In::THUMBNAIL) {
-        Some(1) if !called_tall && has_wide_thumbnail(exif) => return Ok(true),
+        Some(1) if !called_tall && has_wide_thumbnail(exif) => return true,
         Some(1) | None => {}
-        Some(_) => return Ok(false),
+        Some(_) => return false,
     }
-    // Only now is the JPEG's size needed, so a camera's JPEG isn't read a second time.
-    let size = jpeg_header(jpg)?.size;
-    Ok(!size.is_some_and(|(width, height)| height >= width))
+    !size.is_some_and(|(width, height)| height >= width)
 }
 
 /// Whether the small JPEG inside an EXIF block is wider than tall.
@@ -206,7 +221,8 @@ impl ShotDetails {
             recipe: maker_notes(exif).and_then(RecipeSettings::from_notes),
             taken: camera_time(exif),
             focus: focus(exif),
-            focus_turned: false,
+            focus_from_raf: false,
+            coded_again: None,
             frame: maker_notes(exif).and_then(frame),
         }
     }
@@ -405,7 +421,8 @@ pub(crate) mod tests {
     use super::*;
     use crate::maker_notes::tests::{maker_notes as notes, maker_notes_of};
     use crate::preview::tests::{
-        jpeg_with, jpeg_with_maker_notes, jpeg_with_thumbnail, photo, raf_with, solid_jpeg,
+        jpeg_with, jpeg_with_maker_notes, jpeg_with_thumbnail, photo, raf_claiming, raf_with,
+        solid_jpeg, with_restarts,
     };
     use exif::Rational;
 
@@ -419,7 +436,7 @@ pub(crate) mod tests {
 
     /// A JPEG with every shot detail, taken at this shutter speed.
     pub(crate) fn detailed_jpeg(shutter: (u32, u32)) -> Vec<u8> {
-        jpeg_with(
+        with_restarts(&jpeg_with(
             &solid_jpeg(64, 48, [200, 0, 0]),
             &[
                 (Tag::ExposureTime, rational(shutter.0, shutter.1)),
@@ -445,7 +462,7 @@ pub(crate) mod tests {
                 (Tag::Make, ascii("FUJIFILM")),
                 (Tag::Model, ascii("X-T5")),
             ],
-        )
+        ))
     }
 
     fn texts(details: &ShotDetails) -> [Option<String>; 8] {
@@ -647,7 +664,7 @@ pub(crate) mod tests {
             (Tag::PixelYDimension, Value::Short(vec![300])),
             (Tag::MakerNote, Value::Undefined(notes, 0)),
         ];
-        let jpeg = jpeg_with(&solid_jpeg(64, 48, [0; 3]), &fields);
+        let jpeg = with_restarts(&jpeg_with(&solid_jpeg(64, 48, [0; 3]), &fields));
         let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
         shot_details(&p).unwrap().focus
     }
@@ -662,7 +679,7 @@ pub(crate) mod tests {
         }
         let tmp = tempfile::tempdir().unwrap();
         let notes = maker_notes_of(&[(FOCUS_PIXEL, &[10, 10])]);
-        let jpeg = jpeg_with_maker_notes(&solid_jpeg(64, 48, [0; 3]), notes);
+        let jpeg = with_restarts(&jpeg_with_maker_notes(&solid_jpeg(64, 48, [0; 3]), notes));
         let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
         assert_eq!(shot_details(&p).unwrap().focus, None, "no size to go by");
     }
@@ -679,7 +696,7 @@ pub(crate) mod tests {
     }
 
     /// `focused_jpeg` with its point at `pixel`.
-    fn jpeg_focused_at(
+    pub(crate) fn jpeg_focused_at(
         pixel: [u16; 2],
         stored: (usize, usize),
         said: (u16, u16),
@@ -731,19 +748,23 @@ pub(crate) mod tests {
         ]
     }
 
-    /// The RAF of that portrait, focused on the same point.
+    /// The RAF of that portrait, focused on the same point. Its raw develops to the size of the
+    /// picture the camera stored, 80 × 60.
     pub(crate) fn focused_raf() -> Vec<u8> {
-        raf_with(&focused_jpeg((80, 60), (400, 300), Some(8), None))
+        raf_claiming(&focused_jpeg((80, 60), (400, 300), Some(8), None), 80, 60)
     }
 
     /// The camera's focus point counts on the picture as it stored it, which the RAF keeps (#593).
     #[test]
     fn a_pair_whose_jpeg_was_turned_upright_takes_its_focus_point_from_the_raf() {
         for (editor, jpg) in turned_upright() {
-            let tmp = tempfile::tempdir().unwrap();
-            let p = photo(tmp.path(), &[("a.raf", focused_raf()), ("a.jpg", jpg)]);
-            let details = shot_details(&p).unwrap();
-            assert_eq!(details.focus, Some(FOCUSED), "{editor}");
+            // An editor that keeps the restart markers shows the turn by the picture's layout alone.
+            for jpg in [with_restarts(&jpg), jpg] {
+                let tmp = tempfile::tempdir().unwrap();
+                let p = photo(tmp.path(), &[("a.raf", focused_raf()), ("a.jpg", jpg)]);
+                let details = shot_details(&p).unwrap();
+                assert_eq!(details.focus, Some(FOCUSED), "{editor}");
+            }
         }
     }
 
@@ -752,7 +773,8 @@ pub(crate) mod tests {
     fn a_point_outside_a_turned_jpegs_sizes_still_comes_from_the_raf() {
         let point = [349, 149];
         let jpg = jpeg_focused_at(point, (60, 80), (300, 400), Some(1), Some((8, (80, 60))));
-        let raf = raf_with(&jpeg_focused_at(point, (80, 60), (400, 300), Some(8), None));
+        let raf = jpeg_focused_at(point, (80, 60), (400, 300), Some(8), None);
+        let raf = raf_claiming(&raf, 80, 60);
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), &[("a.raf", raf), ("a.jpg", jpg)]);
         let focus = shot_details(&p).unwrap().focus;
@@ -762,11 +784,13 @@ pub(crate) mod tests {
     #[test]
     fn a_turned_jpeg_without_a_raf_has_no_focus_point() {
         for (editor, jpg) in turned_upright() {
-            let tmp = tempfile::tempdir().unwrap();
-            let p = photo(tmp.path(), &[("a.jpg", jpg)]);
-            assert_eq!(shot_details(&p).unwrap().focus, None, "{editor}");
+            for jpg in [with_restarts(&jpg), jpg] {
+                let tmp = tempfile::tempdir().unwrap();
+                let p = photo(tmp.path(), &[("a.jpg", jpg)]);
+                assert_eq!(shot_details(&p).unwrap().focus, None, "{editor}");
+            }
         }
-        // As the camera stores it, wide or tall, and saved again with no orientation and wide.
+        // As the camera stores it, wide or tall, and with no orientation and wide.
         for (name, jpg) in [
             (
                 "wide",
@@ -780,18 +804,56 @@ pub(crate) mod tests {
                 "tall",
                 focused_jpeg((60, 80), (400, 300), Some(1), Some((1, (80, 60)))),
             ),
-            ("saved", focused_jpeg((80, 60), (400, 300), None, None)),
+            (
+                "no orientation",
+                focused_jpeg((80, 60), (400, 300), None, None),
+            ),
         ] {
             let tmp = tempfile::tempdir().unwrap();
-            let p = photo(tmp.path(), &[("a.jpg", jpg)]);
+            let p = photo(tmp.path(), &[("a.jpg", with_restarts(&jpg))]);
             assert_eq!(shot_details(&p).unwrap().focus, Some(FOCUSED), "{name}");
         }
         // The camera's own square format, with a thumbnail padded to 4:3.
         let square = focused_jpeg((60, 60), (300, 300), Some(1), Some((1, (80, 60))));
         let tmp = tempfile::tempdir().unwrap();
-        let p = photo(tmp.path(), &[("a.jpg", square)]);
+        let p = photo(tmp.path(), &[("a.jpg", with_restarts(&square))]);
         let focus = shot_details(&p).unwrap().focus;
         assert_eq!(focus, Some([99.5 / 300.0, 149.5 / 300.0]));
+    }
+
+    /// An app that crops a JPEG leaves the camera's point where it counted it, on the whole photo
+    /// (#599). The crop may keep the camera's shape, and an app may rewrite the EXIF's sizes.
+    #[test]
+    fn a_cropped_jpeg_has_no_focus_point() {
+        let cropped = focused_jpeg((320, 240), (320, 240), Some(1), None);
+        let raf = focused_jpeg((400, 300), (400, 300), Some(1), None);
+        for (name, raf) in [
+            ("alone", None),
+            ("a whole RAF", Some(raf_claiming(&raf, 400, 300))),
+            // Without the raw's size, nothing says that the JPEG is the whole photo.
+            ("a RAF that gives no size", Some(raf_with(&raf))),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut files = vec![("a.jpg", cropped.clone())];
+            files.extend(raf.map(|raf| ("a.raf", raf)));
+            let details = shot_details(&photo(tmp.path(), &files)).unwrap();
+            assert_eq!(details.focus, None, "{name}");
+            assert_eq!(details.shutter, Some(0.004), "{name}");
+        }
+    }
+
+    /// A pair's JPEG that another app saved again at the camera's size still fits the RAF's point,
+    /// whichever way round it's stored.
+    #[test]
+    fn a_whole_jpeg_that_was_coded_again_takes_its_focus_point_from_the_raf() {
+        let raf = focused_jpeg((400, 300), (400, 300), Some(1), None);
+        for size in [(400, 300), (300, 400)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let jpg = jpeg_focused_at([9, 9], size, (400, 300), Some(6), None);
+            let files = [("a.jpg", jpg), ("a.raf", raf_claiming(&raf, 400, 300))];
+            let details = shot_details(&photo(tmp.path(), &files)).unwrap();
+            assert_eq!(details.focus, Some(FOCUSED), "{size:?}");
+        }
     }
 
     #[test]

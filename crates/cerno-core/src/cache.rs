@@ -428,14 +428,14 @@ impl Inner {
             tx.execute_batch(
                 "DROP TABLE IF EXISTS thumbs;
                  DROP TABLE IF EXISTS last_photos;
-                 DROP TABLE IF EXISTS details_8;",
+                 DROP TABLE IF EXISTS details_9;",
             )?;
             tx.pragma_update(None, "user_version", SCHEMA)?;
         }
         // Run for a cache that's laid out too, since one from an earlier Cerno may lack the last
         // photos, the shot details or the turns. Adding a table or a column leaves SCHEMA as it is, so
         // that Cerno can still use the cache. To keep other details, or read them another way, name the
-        // table details_9 and so on, and drop all those before it.
+        // table details_10 and so on, and drop all those before it.
         //
         // The JPEG comes after the columns that are read without it. A row of the last photos or the
         // details is tiny, so it doesn't count towards the size limit. Details have a row for each file,
@@ -450,6 +450,7 @@ impl Inner {
              DROP TABLE IF EXISTS details_5;
              DROP TABLE IF EXISTS details_6;
              DROP TABLE IF EXISTS details_7;
+             DROP TABLE IF EXISTS details_8;
              CREATE TABLE IF NOT EXISTS thumbs (
                  path BLOB PRIMARY KEY,
                  size INTEGER NOT NULL,
@@ -465,7 +466,7 @@ impl Inner {
                  folder BLOB PRIMARY KEY,
                  photo BLOB NOT NULL
              ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS details_8 (
+             CREATE TABLE IF NOT EXISTS details_9 (
                  path BLOB PRIMARY KEY,
                  photo BLOB NOT NULL,
                  size INTEGER NOT NULL,
@@ -483,7 +484,9 @@ impl Inner {
                  image_count INTEGER,
                  recipe TEXT,
                  camera TEXT,
-                 focus_turned INTEGER NOT NULL
+                 focus_from_raf INTEGER NOT NULL,
+                 coded_width INTEGER,
+                 coded_height INTEGER
              ) WITHOUT ROWID;",
         )?;
         // Thumbnails from before Cerno read the turn have none, which is right for most of them. The
@@ -613,7 +616,7 @@ impl Inner {
 
     /// Drops the details kept for the file at `path`.
     fn forget_details(&mut self, path: &[u8]) -> rusqlite::Result<()> {
-        let mut delete = (self.db).prepare_cached("DELETE FROM details_8 WHERE path = ?1")?;
+        let mut delete = (self.db).prepare_cached("DELETE FROM details_9 WHERE path = ?1")?;
         delete.execute([path])?;
         Ok(())
     }
@@ -622,8 +625,9 @@ impl Inner {
         let found = (self.db)
             .prepare_cached(
                 "SELECT shutter, aperture, iso, focal_length, lens, film_simulation, taken,
-                     focus_x, focus_y, frame, image_count, recipe, camera, focus_turned
-                 FROM details_8 WHERE path = ?1 AND size = ?2 AND modified = ?3",
+                     focus_x, focus_y, frame, image_count, recipe, camera, focus_from_raf,
+                     coded_width, coded_height
+                 FROM details_9 WHERE path = ?1 AND size = ?2 AND modified = ?3",
             )?
             .query_row(params![stamp.path, stamp.size, stamp.modified], |r| {
                 let taken: Option<i64> = r.get(6)?;
@@ -642,7 +646,8 @@ impl Inner {
                             .ok()
                     }),
                     focus: x.zip(y).map(<[f64; 2]>::from),
-                    focus_turned: r.get(13)?,
+                    focus_from_raf: r.get(13)?,
+                    coded_again: r.get::<_, Option<u32>>(14)?.zip(r.get(15)?),
                     frame: number.map(|number| Frame {
                         number,
                         image_count,
@@ -659,7 +664,7 @@ impl Inner {
         if let Some(text) = recipe {
             details.recipe = self.recipe(text);
             // Text that won't read is damaged, so the file is read again. A Cerno that knows more values
-            // has a table of its own, as `details_9` would be.
+            // has a table of its own, as `details_10` would be.
             if details.recipe.is_none() {
                 return Ok(None);
             }
@@ -686,11 +691,11 @@ impl Inner {
     ) -> rusqlite::Result<()> {
         self.db
             .prepare_cached(
-                "INSERT OR REPLACE INTO details_8 (path, photo, size, modified, shutter, aperture,
+                "INSERT OR REPLACE INTO details_9 (path, photo, size, modified, shutter, aperture,
                      iso, focal_length, lens, film_simulation, taken, focus_x, focus_y,
-                     frame, image_count, recipe, camera, focus_turned)
+                     frame, image_count, recipe, camera, focus_from_raf, coded_width, coded_height)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18)",
+                     ?17, ?18, ?19, ?20)",
             )?
             .execute(params![
                 stamp.path,
@@ -712,7 +717,9 @@ impl Inner {
                 details.frame.and_then(|frame| frame.image_count),
                 details.recipe.as_ref().map(RecipeSettings::to_text),
                 details.camera,
-                details.focus_turned,
+                details.focus_from_raf,
+                details.coded_again.map(|(width, _)| width),
+                details.coded_again.map(|(_, height)| height),
             ])?;
         Ok(())
     }
@@ -747,7 +754,7 @@ impl Inner {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch("DELETE FROM thumbs; DELETE FROM details_8; DELETE FROM last_photos;")?;
+        tx.execute_batch("DELETE FROM thumbs; DELETE FROM details_9; DELETE FROM last_photos;")?;
         tx.commit()?;
         log::debug!("The cache dropped everything it held");
         self.shrink()
@@ -771,7 +778,7 @@ impl Inner {
             [target],
         )?;
         tx.execute(
-            "DELETE FROM details_8 WHERE photo NOT IN (SELECT path FROM thumbs)",
+            "DELETE FROM details_9 WHERE photo NOT IN (SELECT path FROM thumbs)",
             [],
         )?;
         tx.commit()?;
@@ -940,7 +947,9 @@ fn io_error(e: rusqlite::Error) -> io::Error {
 mod tests {
     use super::*;
     use crate::details::shot_details;
-    use crate::details::tests::{FOCUSED, detailed_jpeg, focused_raf, turned_upright};
+    use crate::details::tests::{
+        FOCUSED, detailed_jpeg, focused_raf, jpeg_focused_at, turned_upright,
+    };
     use crate::file::tests::set_mode;
     use crate::folders::tests::vars;
     use crate::preview::tests::{camera_jpeg, jpeg_with_maker_notes, photo, raf_with, solid_jpeg};
@@ -1191,7 +1200,7 @@ mod tests {
     /// The paths and shutter speeds of the details kept.
     fn kept_details(cache: &Cache) -> Vec<(Vec<u8>, Option<f64>)> {
         with(cache, |i| {
-            let mut select = i.db.prepare("SELECT path, shutter FROM details_8").unwrap();
+            let mut select = i.db.prepare("SELECT path, shutter FROM details_9").unwrap();
             let rows = select.query_map([], |r| Ok((r.get(0)?, r.get(1)?)));
             rows.unwrap().map(Result::unwrap).collect()
         })
@@ -1205,7 +1214,7 @@ mod tests {
         let cache = open(tmp.path());
         let read = cache.details(&p).unwrap();
         let taken = |i: &mut Inner| {
-            i.db.query_row("SELECT taken FROM details_8", [], |r| r.get(0))
+            i.db.query_row("SELECT taken FROM details_9", [], |r| r.get(0))
         };
         let kept: i64 = with(&cache, taken).unwrap();
         // 2026:12:20 13:25:48 in the EXIF.
@@ -1227,7 +1236,7 @@ mod tests {
 
         // Changed in the cache alone, to tell where they come from after reopening.
         let cache = open(tmp.path());
-        with(&cache, |i| i.db.execute("UPDATE details_8 SET iso = 1", [])).unwrap();
+        with(&cache, |i| i.db.execute("UPDATE details_9 SET iso = 1", [])).unwrap();
         assert_eq!(cache.details(&p).unwrap().iso, Some(1));
 
         // A file that changed is read again, in the place of the old one.
@@ -1331,7 +1340,7 @@ mod tests {
         let kept = with(&cache, |i| i.details(&stamp)).unwrap();
         assert_eq!(kept.as_ref(), Some(&read));
         // Text that won't read is read again from the file.
-        let other = "UPDATE details_8 SET recipe = 'grain = \"huge\"'";
+        let other = "UPDATE details_9 SET recipe = 'grain = \"huge\"'";
         with(&cache, |i| i.db.execute(other, [])).unwrap();
         assert_eq!(with(&cache, |i| i.details(&stamp)).unwrap(), None);
         assert_eq!(cache.details(&p).unwrap(), read);
@@ -1361,6 +1370,22 @@ mod tests {
         }
         let alone = crate::pairing::pair([p.jpg().unwrap().to_path_buf()]).remove(0);
         assert_eq!(cache.details(&alone).unwrap().focus, None);
+
+        // A JPEG another app coded again takes the RAF's point only at the raw's 80 × 60 px, which is
+        // judged from the size kept in the database (#599).
+        let coded =
+            |width, height| jpeg_focused_at([9, 9], (width, height), (400, 300), Some(1), None);
+        for (dir, jpg, focus) in [
+            ("whole", coded(80, 60), Some(FOCUSED)),
+            ("cropped", coded(40, 30), None),
+        ] {
+            let dir = tmp.path().join(dir);
+            fs::create_dir(&dir).unwrap();
+            let p = photo(&dir, &[("a.raf", focused_raf()), ("a.jpg", jpg)]);
+            for _ in 0..2 {
+                assert_eq!(cache.details(&p).unwrap().focus, focus, "{dir:?}");
+            }
+        }
     }
 
     #[test]
@@ -1427,7 +1452,7 @@ mod tests {
             let cache = open(tmp.path());
             let made = cache.thumbnail(&p).unwrap();
             // As the Cernos before kept them, without all that's kept now.
-            let old = "DROP TABLE details_8;
+            let old = "DROP TABLE details_9;
                  CREATE TABLE views (path BLOB PRIMARY KEY, viewed INTEGER NOT NULL);
                  CREATE TABLE details (path BLOB PRIMARY KEY);
                  CREATE TABLE details_2 (path BLOB PRIMARY KEY);
@@ -1577,7 +1602,7 @@ mod tests {
             db.execute_batch(
                 "CREATE TABLE thumbs (path TEXT PRIMARY KEY, picture BLOB);
                  INSERT INTO thumbs VALUES ('a', x'00');
-                 CREATE TABLE details_8 (path TEXT PRIMARY KEY);
+                 CREATE TABLE details_9 (path TEXT PRIMARY KEY);
                  CREATE TABLE last_photos (name TEXT);
                  INSERT INTO last_photos VALUES ('a');
                  PRAGMA user_version = 99;",
