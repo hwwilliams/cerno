@@ -1707,11 +1707,7 @@ mod tests {
         let [(a, pa), (b, pb)] = ["a", "b"].map(fake);
         let mut picture = idle();
         // The first's files are links to another drive.
-        {
-            let mut slot = lock(&picture.shared);
-            let claim = slot.routes.claim(a.clone());
-            slot.routes.learn(&a, claim, &[PathBuf::from("/nas")]);
-        }
+        picture.with_routes(|routes| routes.plant(&a, Path::new("/nas")));
         let photos = [(a.clone(), pa), (b.clone(), pb)];
         let asked = |picture: &mut Picture| want_with(picture, &photos, 3000, 2);
         let raws = |picture: &Picture| {
