@@ -79,13 +79,24 @@ impl Run {
         places: Places,
         written: mpsc::Receiver<()>,
     ) -> Run {
+        let wait = move |stop: &AtomicBool| wait_unless_stopped(&written, stop);
+        Run::start_after(ctx, plan, places, wait)
+    }
+
+    /// Starts on the photos as `start` does, once `wait` returns. It gets the flag that says to stop.
+    pub fn start_after(
+        ctx: &egui::Context,
+        plan: &Plan,
+        places: Places,
+        wait: impl FnOnce(&AtomicBool) + Send + 'static,
+    ) -> Run {
         let jobs = jobs(plan, places.home.as_deref());
         let total = jobs.len();
         let progress = Arc::new(Progress::default());
         let task = {
             let (progress, ctx) = (progress.clone(), ctx.clone());
             Task::start(&ctx.clone(), "apply", move || {
-                wait_unless_stopped(&written, &progress.stop);
+                wait(&progress.stop);
                 carry_out(
                     jobs,
                     &progress,
