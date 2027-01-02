@@ -454,8 +454,8 @@ pub(crate) mod tests {
     use super::*;
     use crate::maker_notes::tests::{maker_notes as notes, maker_notes_of};
     use crate::preview::tests::{
-        jpeg_with, jpeg_with_maker_notes, jpeg_with_thumbnail, photo, raf_claiming, raf_with,
-        solid_jpeg,
+        camera_jpeg, jpeg_with, jpeg_with_maker_notes, jpeg_with_thumbnail, photo, raf_claiming,
+        raf_with, solid_jpeg,
     };
     use cerno_test_files::with_restart_interval;
     use exif::Rational;
@@ -915,7 +915,7 @@ pub(crate) mod tests {
 
     /// An editor such as Photoshop keeps the restart markers, and may keep the maker notes. It saves the
     /// file without the camera's small preview and puts its own name in the EXIF. A camera without that
-    /// preview writes its own.
+    /// preview writes its own. An app that only writes its name in the EXIF keeps the preview.
     #[test]
     fn a_jpeg_that_an_editor_saved_again_has_no_focus_point_of_its_own() {
         let raf = focused_jpeg((400, 300), (400, 300), Some(1), None);
@@ -934,6 +934,8 @@ pub(crate) mod tests {
         };
         let camera = "Digital Camera X-E2 Ver2.00";
         let editor = "Adobe Photoshop CC 2017 (Windows)";
+        let preview = solid_jpeg(160, 120, [0; 3]);
+        let tagged = camera_jpeg(&saved(editor, (400, 300)), None, Some(&preview), 1000);
         for (name, jpg, with_raf, focus) in [
             (
                 "the camera's",
@@ -941,6 +943,7 @@ pub(crate) mod tests {
                 false,
                 Some(FOCUSED),
             ),
+            ("only tagged", tagged, false, Some(FOCUSED)),
             ("cropped", saved(editor, (320, 240)), false, None),
             ("cropped, in a pair", saved(editor, (320, 240)), true, None),
             ("alone", saved(editor, (400, 300)), false, None),
