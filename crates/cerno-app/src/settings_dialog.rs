@@ -38,6 +38,9 @@ const BROWSE_WIDTH: f32 = 72.0;
 /// The widest a text field in a section gets.
 const FIELD_WIDTH: f32 = 360.0;
 
+/// The space left under the last thing in a section.
+const END_SPACE: f32 = 16.0;
+
 /// The sections finished so far, in the order they're listed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Section {
@@ -604,7 +607,9 @@ impl Open {
                             Section::About => {
                                 clicked = self.about_section(ui, can_save, around);
                             }
-                        })
+                        });
+                        // Scrolled to its end, a page stops clear of the line below it.
+                        ui.add_space(END_SPACE);
                     })
                 });
         });
