@@ -2,14 +2,17 @@
 
 use std::io;
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 
 use fast_image_resize::images::{CroppedImage, Image as Pixels};
 use fast_image_resize::{PixelType, Resizer};
-use turbojpeg::{Compressor, Decompressor, Image, PixelFormat, ScalingFactor, Subsamp};
+use turbojpeg::{
+    Compressor, DecompressHeader, Decompressor, Image, PixelFormat, ScalingFactor, Subsamp,
+};
 
 use crate::crop::Cut;
 use crate::pairing::Photo;
-use crate::picture::{Size, invalid};
+use crate::picture::{MOST_CAMERA_PIXELS, Size, invalid};
 use crate::preview::{Preview, camera_orientation, preview, whole_jpeg};
 use crate::sidecar::shown_orientation;
 use crate::view_only::{self, For, Format};
@@ -24,8 +27,16 @@ const QUALITY: i32 = 80;
 /// memory.
 const MOST_PIXELS: usize = 4096 * 4096;
 
-/// The most memory libjpeg-turbo may use for one decode, on top of the pixels.
-const MOST_DECODER_BYTES: usize = 256 << 20;
+/// The most memory libjpeg-turbo may use for one decode, on top of the pixels. A progressive JPEG
+/// needs all its coefficients at once at any scale, which is up to 6 bytes for each pixel of a
+/// colour one. So this takes a progressive JPEG of `MOST_CAMERA_PIXELS`, with 32 MiB to spare.
+const MOST_DECODER_BYTES: usize = 6 * MOST_CAMERA_PIXELS + (32 << 20);
+
+/// A progressive JPEG of more pixels than this may need over 256 MiB, so it decodes alone.
+const MOST_PIXELS_TOGETHER: usize = (256 << 20) / 6;
+
+/// Held while a big progressive JPEG decodes.
+static ONE_BIG_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// The most passes a progressive JPEG may take. A damaged file can claim thousands, and each
 /// takes time. libjpeg-turbo suggests 500 for files from elsewhere.
@@ -185,6 +196,7 @@ fn view_only_thumbnail(format: Format, path: &Path) -> io::Result<Thumbnail> {
 fn thumbnail(preview: &Preview) -> Result<Thumbnail, Error> {
     let mut d = decompressor()?;
     let header = d.read_header(&preview.jpeg)?;
+    let _alone = alone_if_big(&header);
     let (width, height) = (u32::try_from(header.width)?, u32::try_from(header.height)?);
     let (left, top, w, h) = without_bars(width, height, preview.shape);
     let barred = (w, h) != (width, height);
@@ -242,6 +254,18 @@ pub(crate) fn decompressor() -> Result<Decompressor, turbojpeg::Error> {
     d.set_scan_limit(MOST_SCANS)?;
     d.set_max_memory(Some(MOST_DECODER_BYTES))?;
     Ok(d)
+}
+
+/// Waits until no other big progressive JPEG decodes, when the JPEG of `header` is one, so the
+/// threads that make pictures and thumbnails can't all take that memory at once. Hold what it gives
+/// until the JPEG has decoded.
+pub(crate) fn alone_if_big(header: &DecompressHeader) -> Option<MutexGuard<'static, ()>> {
+    let big = is_big(header.is_progressive, header.width, header.height);
+    big.then(|| ONE_BIG_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+fn is_big(is_progressive: bool, width: usize, height: usize) -> bool {
+    is_progressive && width.saturating_mul(height) > MOST_PIXELS_TOGETHER
 }
 
 /// The smallest scale libjpeg-turbo offers that keeps a `long` px side at `target` px or more.
@@ -769,5 +793,13 @@ mod tests {
             let size = if portrait { (341, 512) } else { (512, 341) };
             assert_eq!((t.width, t.height), size, "{base}");
         }
+    }
+
+    #[test]
+    fn only_a_big_progressive_jpeg_decodes_alone() {
+        // A 100 MP camera's size, and one from an X100VI.
+        assert!(is_big(true, 11_648, 8736));
+        assert!(!is_big(false, 11_648, 8736), "a baseline one");
+        assert!(!is_big(true, 7728, 5152));
     }
 }

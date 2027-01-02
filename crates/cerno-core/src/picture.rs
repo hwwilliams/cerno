@@ -17,7 +17,7 @@ use crate::preview::{
     Preview, camera_and_already, jpeg_header, raf_preview, raf_raw_size, whole_jpeg,
 };
 use crate::sidecar::{shown_orientation, turn_of};
-use crate::thumb::{Rgb, decompressor, scale_for};
+use crate::thumb::{Rgb, alone_if_big, decompressor, scale_for};
 use crate::view_only::{self, For};
 
 /// The most pixels a view-only file may decode to. A camera's photo may have `MOST_CAMERA_PIXELS`.
@@ -372,6 +372,7 @@ fn picture_within(preview: &Preview, cut: &Cut, most: usize) -> Result<Rgb, Erro
     } else {
         scale_for(header.width.max(header.height), cut.long())
     };
+    let _alone = alone_if_big(&header);
     let header = header.scaled(factor);
     let count = pixel_count_within(header.width, header.height, most)?;
     d.set_scaling_factor(factor)?;
@@ -454,6 +455,20 @@ mod tests {
             assert_eq!(picture.full, whole);
             assert_eq!((picture.rgb.width, picture.rgb.height), whole);
         }
+    }
+
+    #[test]
+    fn a_progressive_jpeg_of_100_mp_shows() {
+        // The size of a Fujifilm GFX100's JPEG, as another app might save it again.
+        let tmp = tempfile::tempdir().unwrap();
+        let files = [("a.jpg", cerno_test_files::progressive_jpeg(11_648, 8736))];
+        let photo = photo(tmp.path(), &files);
+        let picture = load_picture(&photo, px(16_384)).unwrap();
+        assert_eq!(picture.full, (11_648, 8736));
+        assert_eq!((picture.rgb.width, picture.rgb.height), (11_648, 8736));
+        // The grid's picture needs as much memory, at 1/8 of the size.
+        let thumbnail = crate::thumb::make_thumbnail(&photo).unwrap();
+        assert_eq!((thumbnail.width, thumbnail.height), (512, 384));
     }
 
     #[test]

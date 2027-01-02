@@ -31,7 +31,8 @@ const MOST_BYTES: usize = 800 << 20;
 const MOST_TEXTURE_SIDE: u32 = 16_384;
 
 /// How many pictures load at a time. Each takes a core, and up to about 150 MB while it loads, or
-/// 750 MB for a 100 MP JPEG.
+/// 750 MB for a 100 MP JPEG. A progressive one of that size takes up to about 1.4 GB, and those
+/// decode one at a time.
 const LOADERS: usize = 4;
 
 /// The pictures of the photos on screen and their neighbours, loaded in the background.
