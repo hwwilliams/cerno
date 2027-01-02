@@ -2,7 +2,8 @@
 
 use std::io;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use fast_image_resize::images::{CroppedImage, Image as Pixels};
 use fast_image_resize::{PixelType, Resizer};
@@ -35,8 +36,7 @@ const MOST_DECODER_BYTES: usize = 6 * MOST_CAMERA_PIXELS + (32 << 20);
 /// A progressive JPEG of more pixels than this may need over 256 MiB, so it decodes alone.
 const MOST_PIXELS_TOGETHER: usize = (256 << 20) / 6;
 
-/// Held while a big progressive JPEG decodes.
-static ONE_BIG_AT_A_TIME: Mutex<()> = Mutex::new(());
+static BIG_DECODES: BigDecodes = BigDecodes::new();
 
 /// The most passes a progressive JPEG may take. A damaged file can claim thousands, and each
 /// takes time. libjpeg-turbo suggests 500 for files from elsewhere.
@@ -225,6 +225,7 @@ fn thumbnail(preview: &Preview) -> Result<Thumbnail, Error> {
             height: header.height,
             format: PixelFormat::RGB,
         },
+        true,
     )?;
     let (dw, dh) = (u32::try_from(header.width)?, u32::try_from(header.height)?);
     let (left, top, w, h) = if barred {
@@ -260,16 +261,61 @@ pub(crate) fn decompressor() -> Result<Decompressor, turbojpeg::Error> {
 
 /// Decodes `jpeg` into `image` with `d`, which has read its header, `whole`. A big progressive JPEG
 /// waits until no other one decodes, so the threads that make pictures and thumbnails can't all
-/// take that memory at once.
+/// take that memory at once. `thumbnail` says that it's for one, which `stop_big_thumbnails` then
+/// refuses.
 pub(crate) fn decompress(
     d: &mut Decompressor,
     whole: &DecompressHeader,
     jpeg: &[u8],
     image: Image<&mut [u8]>,
-) -> Result<(), turbojpeg::Error> {
-    let big = is_big(whole.is_progressive, whole.width, whole.height);
-    let _alone = big.then(|| ONE_BIG_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner()));
-    d.decompress(jpeg, image)
+    thumbnail: bool,
+) -> Result<(), Error> {
+    let _turn = if is_big(whole.is_progressive, whole.width, whole.height) {
+        Some(BIG_DECODES.turn(thumbnail).ok_or("Cerno is closing")?)
+    } else {
+        None
+    };
+    Ok(d.decompress(jpeg, image)?)
+}
+
+/// Makes the thumbnails that wait to decode a big progressive JPEG fail, as Cerno closes. Closing
+/// waits for every thread, and there's one of these for each core.
+pub fn stop_big_thumbnails() {
+    BIG_DECODES.stop_thumbnails();
+}
+
+/// Lets one big progressive JPEG decode at a time. Thumbnails queue among themselves first, so a
+/// photo's picture waits behind one of them at most.
+struct BigDecodes {
+    decoding: Mutex<()>,
+    thumbnails: Mutex<()>,
+    stopped: AtomicBool,
+}
+
+impl BigDecodes {
+    const fn new() -> Self {
+        BigDecodes {
+            decoding: Mutex::new(()),
+            thumbnails: Mutex::new(()),
+            stopped: AtomicBool::new(false),
+        }
+    }
+
+    /// Waits for the turn to decode, which lasts as long as what it gives. None for a thumbnail
+    /// once they're stopped.
+    fn turn(&self, thumbnail: bool) -> Option<(Option<MutexGuard<'_, ()>>, MutexGuard<'_, ()>)> {
+        fn lock(mutex: &Mutex<()>) -> MutexGuard<'_, ()> {
+            mutex.lock().unwrap_or_else(|e| e.into_inner())
+        }
+        let queued = thumbnail.then(|| lock(&self.thumbnails));
+        let decoding = lock(&self.decoding);
+        let stopped = thumbnail && self.stopped.load(Ordering::Relaxed);
+        (!stopped).then_some((queued, decoding))
+    }
+
+    fn stop_thumbnails(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+    }
 }
 
 fn is_big(is_progressive: bool, width: usize, height: usize) -> bool {
@@ -801,6 +847,25 @@ mod tests {
             let size = if portrait { (341, 512) } else { (512, 341) };
             assert_eq!((t.width, t.height), size, "{base}");
         }
+    }
+
+    #[test]
+    fn a_picture_waits_behind_one_big_thumbnail_at_most_and_closing_stops_the_rest() {
+        let big = BigDecodes::new();
+        let picture = big.turn(false);
+        assert!(picture.is_some() && big.decoding.try_lock().is_err());
+        assert!(
+            big.thumbnails.try_lock().is_ok(),
+            "a picture doesn't queue with the thumbnails"
+        );
+        drop(picture);
+        let thumbnail = big.turn(true);
+        assert!(thumbnail.is_some() && big.decoding.try_lock().is_err());
+        assert!(big.thumbnails.try_lock().is_err());
+        drop(thumbnail);
+        big.stop_thumbnails();
+        assert!(big.turn(true).is_none());
+        assert!(big.turn(false).is_some(), "an export still gets its photo");
     }
 
     #[test]
