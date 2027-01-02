@@ -5,13 +5,18 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::marks::STOP_LOOK;
+/// How long a linked drive may say nothing, over a write or the work on a photo, before Cerno no
+/// longer waits for it.
+pub(crate) const SILENT: Duration = Duration::from_secs(5);
+
+/// How often a wait that can be stopped looks whether it's to.
+pub(crate) const STOP_LOOK: Duration = Duration::from_millis(50);
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -92,81 +97,62 @@ impl Drive {
     }
 }
 
-/// How far the work that `until_stopped` started has come.
-const ASKING: u8 = 0;
-const WORKING: u8 = 1;
-const GIVEN_UP: u8 = 2;
-
-/// Runs `work`, on a photo whose links lead to `drives`, on a thread of its own, and waits for it.
-/// A drive that answers is waited for, however slow. Once `stop` is set and a drive says nothing for
-/// `patience`, the wait ends with an error and the thread is left behind. Work that hasn't started by
-/// then never does (#623).
+/// Runs `work`, on a photo whose links lead to `drives`, and waits for it. With no such drive, it
+/// runs here. Otherwise it runs on a thread of its own, and a drive that answers is waited for,
+/// however slow. Once `stop` is set and a drive says nothing for `patience`, the wait ends with an
+/// error and the thread is left behind. Work that hasn't started by then never does (#623).
 pub fn until_stopped<T: Send + 'static>(
     drives: Vec<PathBuf>,
     patience: Duration,
     stop: &AtomicBool,
     work: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
-    let state = Arc::new(AtomicU8::new(ASKING));
+    if drives.is_empty() {
+        return work();
+    }
+    // Set by the thread as it starts the work, or by this one as it gives up before that.
+    let claimed = Arc::new(AtomicBool::new(false));
     let (send, done) = mpsc::channel();
-    let (theirs, asked) = (state.clone(), drives.clone());
+    let (theirs, asked) = (claimed.clone(), drives.clone());
     thread::Builder::new().name("away".into()).spawn(move || {
         // Work starts only once the drives answer, so that none starts long after it was given up.
         asked.iter().for_each(|drive| cerno_core::ask_drive(drive));
-        let started = theirs.compare_exchange(ASKING, WORKING, Ordering::SeqCst, Ordering::SeqCst);
-        if started.is_ok() {
+        if !theirs.swap(true, Ordering::SeqCst) {
             // Nothing takes it once the wait has ended.
             _ = send.send(catch_unwind(AssertUnwindSafe(work)));
         }
     })?;
     let mut look = STOP_LOOK;
-    loop {
+    let went = loop {
         match done.recv_timeout(look) {
-            Ok(went) => return went.unwrap_or_else(|panic| resume_unwind(panic)),
-            Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
+            went => break went.ok(),
         }
         if stop.load(Ordering::Relaxed) {
             if !answers(&drives, patience) {
-                break;
+                // It may have ended while the drives were asked.
+                break done.try_recv().ok();
             }
             look = patience;
         }
-    }
-    // It may have ended while the drives were asked.
-    if let Ok(went) = done.try_recv() {
+    };
+    if let Some(went) = went {
         return went.unwrap_or_else(|panic| resume_unwind(panic));
     }
-    Err(io::Error::other(
-        match state.swap(GIVEN_UP, Ordering::SeqCst) {
-            ASKING => "its drive doesn't answer, so Cerno left it alone",
-            _ => {
-                "its drive stopped answering partway. Cerno stopped waiting, and it may still finish \
-                 when the drive answers"
-            }
-        },
-    ))
+    Err(io::Error::other(if claimed.swap(true, Ordering::SeqCst) {
+        "its drive stopped answering partway. Cerno stopped waiting, and it may still finish when \
+         the drive answers"
+    } else {
+        "its drive doesn't answer, so Cerno left it alone"
+    }))
 }
 
 /// Whether every one of `drives` answers within `wait`.
 fn answers(drives: &[PathBuf], wait: Duration) -> bool {
-    let (send, answered) = mpsc::channel();
-    for drive in drives {
-        let (send, drive) = (send.clone(), drive.clone());
-        // It never ends when the drive never answers, so nothing waits for it but this.
-        let ask = move || {
-            cerno_core::ask_drive(&drive);
-            _ = send.send(());
-        };
-        if let Err(error) = thread::Builder::new().name("away".into()).spawn(ask) {
-            log::warn!("No thread to ask a linked drive: {error}");
-        }
-    }
-    let until = Instant::now() + wait;
-    drives.iter().all(|_| {
-        let left = until.saturating_duration_since(Instant::now());
-        answered.recv_timeout(left).is_ok()
-    })
+    let asked = drives.to_vec();
+    let ask = move || asked.iter().for_each(|drive| cerno_core::ask_drive(drive));
+    // On a thread that's left behind when a drive never answers.
+    Away::default().ask(drives.to_vec(), wait, ask).is_some()
 }
 
 /// Which workers of a pool take each photo's job, for a pool that gives the photos with links to other

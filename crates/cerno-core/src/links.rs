@@ -504,9 +504,8 @@ pub(crate) fn wait_for_drive(path: &Path) {
 /// counts as one without asking that drive, which may never answer (#623).
 pub fn is_file(path: &Path) -> bool {
     if path.is_symlink() && crate::pairing::file_type(path).is_some() {
-        // The parent of a bare name is "", which stands for the current folder.
-        let folder = path.parent().unwrap_or(Path::new("")).join(".");
-        if !drives_away(&folder, &[path.to_path_buf()]).is_empty() {
+        let folder = crate::file::folder_of(path);
+        if !drives_away(folder, &[path.to_path_buf()]).is_empty() {
             return true;
         }
     }

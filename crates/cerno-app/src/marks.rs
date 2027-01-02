@@ -29,7 +29,7 @@ use cerno_core::{
 };
 use eframe::egui;
 
-use crate::away::Away;
+use crate::away::{Away, SILENT, STOP_LOOK};
 use crate::list::{self, Row};
 use crate::run::cant;
 
@@ -128,12 +128,6 @@ impl HeldKeys {
 /// How long the worker reads before it sends back what it has, so a big folder wakes the window
 /// a few times a second rather than once for each photo.
 const BATCH: Duration = Duration::from_millis(50);
-
-/// How long a linked drive may take over one write before Cerno no longer waits for it.
-pub(crate) const SILENT: Duration = Duration::from_secs(5);
-
-/// How often a wait for the writes looks whether it's to stop.
-pub(crate) const STOP_LOOK: Duration = Duration::from_millis(50);
 
 /// How long the window's thread waits for a sidecar on a linked drive.
 const READ_FOR: Duration = Duration::from_millis(100);

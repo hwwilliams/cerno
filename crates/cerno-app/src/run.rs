@@ -12,8 +12,8 @@ use std::thread;
 use cerno_core::{Mark, Photo, Trash, linked_drives, move_photo, target_folder, trash_photo};
 use eframe::egui;
 
-use crate::away::until_stopped;
-use crate::marks::{SILENT, wait_unless_stopped};
+use crate::away::{SILENT, until_stopped};
+use crate::marks::wait_unless_stopped;
 use crate::plan::{Action, Place, Plan};
 use crate::task::Task;
 
@@ -185,9 +185,6 @@ fn jobs(plan: &Plan, home: Option<&Path>) -> Vec<Job> {
 /// that says nothing.
 fn act_unless_stopped(job: &Job, places: &Places, stop: &AtomicBool) -> io::Result<Option<String>> {
     let drives = linked_drives(&job.photo);
-    if drives.is_empty() {
-        return act(job, places);
-    }
     let (job, places) = (job.clone(), places.clone());
     until_stopped(drives, SILENT, stop, move || act(&job, &places))
 }

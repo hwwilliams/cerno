@@ -19,8 +19,8 @@ use cerno_core::names::{Named, Names, file_name};
 use cerno_core::{ExportFolder, MetadataChoices, Photo, Scanned, drive_time, linked_drives};
 use eframe::egui;
 
-use crate::away::until_stopped;
-use crate::marks::{SILENT, wait_unless_stopped};
+use crate::away::{SILENT, until_stopped};
+use crate::marks::wait_unless_stopped;
 use crate::run::{cant, count};
 use crate::task::Task;
 
@@ -203,9 +203,6 @@ impl ExportRun {
                 let save =
                     |photo: &Photo, how: &Export, choices: &MetadataChoices, to: &Path, taken| {
                         let drives = linked_drives(photo);
-                        if drives.is_empty() {
-                            return export(photo, how, choices, to, taken);
-                        }
                         let (export, photo, how) = (export.clone(), photo.clone(), how.clone());
                         let (choices, to) = (choices.clone(), to.to_owned());
                         until_stopped(drives, SILENT, &progress.stop, move || {
