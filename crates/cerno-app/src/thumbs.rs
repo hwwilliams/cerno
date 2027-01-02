@@ -501,6 +501,11 @@ pub(crate) mod tests {
 
     /// A thumbnail made for `key`, as a worker sends it.
     fn done(thumbs: &Thumbs, key: &Path, generation: u64) {
+        made(thumbs, key, generation, false);
+    }
+
+    /// As `done`, and says whether the photo's RAF couldn't be read while it was made.
+    fn made(thumbs: &Thumbs, key: &Path, generation: u64, without_raf: bool) {
         let image = egui::ColorImage::filled([2, 2], egui::Color32::RED);
         thumbs
             .send
@@ -508,7 +513,7 @@ pub(crate) mod tests {
                 key: key.to_path_buf(),
                 generation,
                 image: Some(image),
-                without_raf: false,
+                without_raf,
             })
             .unwrap();
     }
@@ -670,14 +675,7 @@ pub(crate) mod tests {
         };
         let without_raf = |thumbs: &Thumbs| {
             let generation = lock(&thumbs.shared).generations.of(key(&p));
-            let image = egui::ColorImage::filled([2, 2], egui::Color32::RED);
-            let done = Done {
-                key: key(&p).to_path_buf(),
-                generation,
-                image: Some(image),
-                without_raf: true,
-            };
-            thumbs.send.send(done).unwrap();
+            made(thumbs, key(&p), generation, true);
         };
         let mut thumbs = thumbs(0);
         without_raf(&thumbs);

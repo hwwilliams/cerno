@@ -214,9 +214,9 @@ pub fn upright_camera_jpeg(width: usize, height: usize, pixels: &[u8]) -> Vec<u8
 /// tall and asks for the turn this way.
 pub fn turned_camera_jpeg(width: usize, height: usize, pixels: &[u8], orientation: u16) -> Vec<u8> {
     let fields = camera_fields(u32_of(width), u32_of(height), orientation);
-    with_blocks(&picture_jpeg(width, height, pixels), |out| {
+    let picture = as_a_cameras(picture_jpeg(width, height, pixels), width, height);
+    with_blocks(&picture, |out| {
         segment(out, 0xE1, &exif_block(&fields));
-        restart_interval(out);
     })
 }
 
@@ -230,20 +230,30 @@ fn exif_jpeg(
     fields: &[Field],
     preview: Option<(usize, usize)>,
 ) -> Vec<u8> {
-    with_blocks(&solid_jpeg(width, height, rgb), |out| {
+    let picture = as_a_cameras(solid_jpeg(width, height, rgb), width, height);
+    with_blocks(&picture, |out| {
         segment(out, 0xE1, &exif_block(fields));
         if let Some((w, h)) = preview {
             flashpix(out, &solid_jpeg(w, h, rgb));
         }
-        restart_interval(out);
     })
 }
 
-/// The block that says a JPEG's picture data has restart markers, as a Fujifilm camera's does. Cerno
-/// takes a JPEG without it for one that another app coded again. The interval is the longest there
-/// is, so the small pictures here need no markers.
-fn restart_interval(out: &mut Vec<u8>) {
-    segment(out, 0xDD, &[0xFF, 0xFF]);
+/// `jpeg`, `width` × `height`, as a camera's where that's possible. A picture too big for
+/// `with_restart_interval` stays as it is, so Cerno takes it for one that was coded again.
+fn as_a_cameras(jpeg: Vec<u8>, width: usize, height: usize) -> Vec<u8> {
+    if width.div_ceil(8) * height.div_ceil(8) > 0xFFFF {
+        return jpeg;
+    }
+    with_restart_interval(&jpeg)
+}
+
+/// `jpeg` with the block that says its picture data has restart markers, as a Fujifilm camera's
+/// does. Cerno takes a JPEG without it for one that another app coded again. The interval is the
+/// longest there is, so a picture of up to 65,535 blocks of 8 × 8 pixels needs no marker. A bigger
+/// one would no longer decode.
+pub fn with_restart_interval(jpeg: &[u8]) -> Vec<u8> {
+    with_blocks(jpeg, |out| segment(out, 0xDD, &[0xFF, 0xFF]))
 }
 
 /// `jpeg` with the blocks that `add` writes put in right after its start marker.

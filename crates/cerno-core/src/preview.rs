@@ -585,6 +585,7 @@ fn preview_stream(list: &[u8]) -> Option<(usize, usize)> {
 pub(crate) mod tests {
     use super::*;
     use crate::pair;
+    use cerno_test_files::with_restart_interval;
     use exif::experimental::Writer;
     use exif::{Field, Value};
     use std::fs;
@@ -709,17 +710,8 @@ pub(crate) mod tests {
         }
         out.extend(&jpeg[2..]);
         if preview.is_some() {
-            out = with_restarts(&out);
+            out = with_restart_interval(&out);
         }
-        out
-    }
-
-    /// `jpeg` with restart markers, as a camera's picture has. The interval is longer than these
-    /// small pictures, so their data needs no marker.
-    pub(crate) fn with_restarts(jpeg: &[u8]) -> Vec<u8> {
-        let mut out = jpeg[..2].to_vec();
-        segment(&mut out, 0xDD, &[0xFF, 0xFF]);
-        out.extend(&jpeg[2..]);
         out
     }
 
@@ -758,20 +750,25 @@ pub(crate) mod tests {
         out
     }
 
+    /// `jpeg` cut to this left, top, width and height without being saved again, as jpegtran does.
+    fn cropped(jpeg: &[u8], [x, y, width, height]: [usize; 4]) -> Vec<u8> {
+        let mut crop = turbojpeg::Transform::default();
+        crop.crop = Some(turbojpeg::TransformCrop {
+            x,
+            y,
+            width: Some(width),
+            height: Some(height),
+        });
+        turbojpeg::transform(&crop, jpeg).unwrap().to_vec()
+    }
+
     /// An app that crops a JPEG without saving it again, as jpegtran does, keeps the camera's preview
     /// of the whole photo (#598).
     #[test]
     fn a_jpeg_cropped_without_saving_it_again_is_used_whole() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut crop = turbojpeg::Transform::default();
-        crop.crop = Some(turbojpeg::TransformCrop {
-            x: 320,
-            y: 0,
-            width: Some(320),
-            height: Some(240),
-        });
-        let cropped = turbojpeg::transform(&crop, &halved_camera_jpeg()).unwrap();
-        let photo = photo(tmp.path(), &[("a.jpg", cropped.to_vec())]);
+        let cropped = cropped(&halved_camera_jpeg(), [320, 0, 320, 240]);
+        let photo = photo(tmp.path(), &[("a.jpg", cropped)]);
         let thumbnail = crate::make_thumbnail(&photo).unwrap();
         assert_eq!((thumbnail.width, thumbnail.height), (320, 240));
         assert!(all(&thumbnail.rgb(512).unwrap(), [0, 0, 200]));
@@ -1125,17 +1122,9 @@ pub(crate) mod tests {
     #[ignore = "reads the owner's sample photos, which git doesn't hold"]
     fn a_sample_jpeg_cropped_without_saving_it_again_is_used_whole() {
         let sample = &crate::details::tests::samples()[0];
-        let mut crop = turbojpeg::Transform::default();
-        crop.crop = Some(turbojpeg::TransformCrop {
-            x: 0,
-            y: 0,
-            width: Some(6000),
-            height: Some(4000),
-        });
         let jpg = fs::read(sample.jpg().unwrap()).unwrap();
-        let cropped = turbojpeg::transform(&crop, &jpg).unwrap();
         let tmp = tempfile::tempdir().unwrap();
-        let photo = photo(tmp.path(), &[("a.jpg", cropped.to_vec())]);
+        let photo = photo(tmp.path(), &[("a.jpg", cropped(&jpg, [0, 0, 6000, 4000]))]);
         assert_eq!(preview(&photo).unwrap().shape, None);
     }
 
