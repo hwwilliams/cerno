@@ -17,7 +17,7 @@ use crate::preview::{
     Preview, camera_and_already, jpeg_header, raf_preview, raf_raw_size, whole_jpeg,
 };
 use crate::sidecar::{shown_orientation, turn_of};
-use crate::thumb::{Rgb, alone_if_big, decompressor, scale_for};
+use crate::thumb::{Rgb, decompress, decompressor, scale_for};
 use crate::view_only::{self, For};
 
 /// The most pixels a view-only file may decode to. A camera's photo may have `MOST_CAMERA_PIXELS`.
@@ -132,7 +132,7 @@ fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     let stood_in = matches!(&header, Some(Err(e)) if refused(e));
     let header = header.and_then(Result::ok);
     let can_decode =
-        |(w, h): (u32, u32)| (w as usize).saturating_mul(h as usize) <= MOST_JPEG_PIXELS;
+        |(w, h): (u32, u32)| pixel_count_within(w as usize, h as usize, MOST_JPEG_PIXELS).is_ok();
     let mut jpeg_failed = photo.jpg().is_some()
         && !header
             .and_then(|header| header.size)
@@ -387,12 +387,14 @@ fn picture_within(preview: &Preview, cut: &Cut, most: usize) -> Result<Rgb, Erro
     } else {
         scale_for(header.width.max(header.height), cut.long())
     };
-    let _alone = alone_if_big(&header);
+    let whole = header;
     let header = header.scaled(factor);
     let count = pixel_count_within(header.width, header.height, most)?;
     d.set_scaling_factor(factor)?;
     let mut pixels = vec![0u8; count * 3];
-    d.decompress(
+    decompress(
+        &mut d,
+        &whole,
         &preview.jpeg,
         Image {
             pixels: pixels.as_mut_slice(),

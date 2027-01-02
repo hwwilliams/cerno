@@ -2,7 +2,7 @@
 
 use std::io;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 
 use fast_image_resize::images::{CroppedImage, Image as Pixels};
 use fast_image_resize::{PixelType, Resizer};
@@ -196,7 +196,7 @@ fn view_only_thumbnail(format: Format, path: &Path) -> io::Result<Thumbnail> {
 fn thumbnail(preview: &Preview) -> Result<Thumbnail, Error> {
     let mut d = decompressor()?;
     let header = d.read_header(&preview.jpeg)?;
-    let _alone = alone_if_big(&header);
+    let whole = header;
     let (width, height) = (u32::try_from(header.width)?, u32::try_from(header.height)?);
     let (left, top, w, h) = without_bars(width, height, preview.shape);
     let barred = (w, h) != (width, height);
@@ -214,7 +214,9 @@ fn thumbnail(preview: &Preview) -> Result<Thumbnail, Error> {
         .ok_or("the preview is empty, or too big for a thumbnail")?;
     d.set_scaling_factor(factor)?;
     let mut pixels = vec![0u8; count * 3];
-    d.decompress(
+    decompress(
+        &mut d,
+        &whole,
         &preview.jpeg,
         Image {
             pixels: pixels.as_mut_slice(),
@@ -256,12 +258,18 @@ pub(crate) fn decompressor() -> Result<Decompressor, turbojpeg::Error> {
     Ok(d)
 }
 
-/// Waits until no other big progressive JPEG decodes, when the JPEG of `header` is one, so the
-/// threads that make pictures and thumbnails can't all take that memory at once. Hold what it gives
-/// until the JPEG has decoded.
-pub(crate) fn alone_if_big(header: &DecompressHeader) -> Option<MutexGuard<'static, ()>> {
-    let big = is_big(header.is_progressive, header.width, header.height);
-    big.then(|| ONE_BIG_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner()))
+/// Decodes `jpeg` into `image` with `d`, which has read its header, `whole`. A big progressive JPEG
+/// waits until no other one decodes, so the threads that make pictures and thumbnails can't all
+/// take that memory at once.
+pub(crate) fn decompress(
+    d: &mut Decompressor,
+    whole: &DecompressHeader,
+    jpeg: &[u8],
+    image: Image<&mut [u8]>,
+) -> Result<(), turbojpeg::Error> {
+    let big = is_big(whole.is_progressive, whole.width, whole.height);
+    let _alone = big.then(|| ONE_BIG_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner()));
+    d.decompress(jpeg, image)
 }
 
 fn is_big(is_progressive: bool, width: usize, height: usize) -> bool {
