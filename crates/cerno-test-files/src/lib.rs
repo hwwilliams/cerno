@@ -39,6 +39,26 @@ pub fn gray_jpeg(width: usize, height: usize) -> Vec<u8> {
     jpeg.expect("the picture encodes").to_vec()
 }
 
+/// A progressive colour JPEG of `width` × `height` pixels, all gray, with colour at every pixel
+/// (4:4:4). Decoding it takes 6 bytes of memory for each pixel, on top of the picture's own 3,
+/// which is the most a colour JPEG asks for.
+pub fn progressive_jpeg(width: usize, height: usize) -> Vec<u8> {
+    let pixels = vec![128; width * height * 3];
+    let mut c = Compressor::new().expect("turbojpeg starts");
+    c.set_quality(90).expect("the quality is in range");
+    c.set_subsamp(turbojpeg::Subsamp::None)
+        .expect("4:4:4 is offered");
+    c.set_progressive(true).expect("progressive is offered");
+    let image = Image {
+        pixels: pixels.as_slice(),
+        width,
+        pitch: width * 3,
+        height,
+        format: PixelFormat::RGB,
+    };
+    c.compress_to_vec(image).expect("the picture encodes")
+}
+
 /// A GIF of `width` × `height` pixels, with a frame for each of `colours`, all one colour.
 pub fn gif(width: u16, height: u16, colours: &[[u8; 3]]) -> Vec<u8> {
     let mut file = Vec::new();
