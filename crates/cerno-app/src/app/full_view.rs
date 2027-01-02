@@ -319,8 +319,8 @@ impl App {
         self.overlay(ui, space);
         if let Some(scale) = zoomed_to {
             let level = zoom_level::show(ui, space, scale);
-            if self.picture.too_big(&key, scale) {
-                zoom_level::note_too_big(ui, space.with_min_y(level.max.y));
+            if let Some(why) = self.picture.unsharp(&key, scale) {
+                zoom_level::note(ui, space.with_min_y(level.max.y), why);
             }
         }
         self.flash.show(ui, space);

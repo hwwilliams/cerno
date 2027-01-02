@@ -12,6 +12,8 @@ This page lists what changed in each version of Cerno, with the newest version f
 
 - When a photo's sidecar is a link to a drive that has stopped answering, you can still mark your other photos, and a mark key on that photo no longer freezes the window. A message names the photo while its mark waits for the drive. The thumbnails, pictures and shot details of your other photos load too, and closing Cerno doesn't wait for the drive.
 - A progressive JPEG of about 100 megapixels now shows, and so does its thumbnail. Cerno said that it couldn't show it. Cameras don't write such a JPEG, but another app that saves a photo again can.
+- When you zoom in on a photo whose raw won't develop, Cerno now says "Can't develop the raw". Before, the photo showed soft with no reason.
+- When the JPEG of a RAF and JPEG pair won't load, Cerno shows the RAF's preview. Once you zoom to the size of that preview, it now says "Can't load the JPEG".
 - Replace no longer overwrites a file that another app saves just after you press Export.
 - Replace no longer overwrites a file that another app saves while Cerno writes the export.
 - Cerno no longer overwrites a sidecar that another app saves while Cerno writes it.

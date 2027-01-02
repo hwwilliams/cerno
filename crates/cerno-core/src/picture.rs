@@ -83,6 +83,10 @@ pub struct Picture {
     /// Whether one file of a pair stood in for the other, which Cerno isn't allowed to read. The
     /// picture may be another one once that file's permissions are put right.
     pub stood_in: bool,
+    /// For a pair whose JPEG wouldn't load, so the RAF's preview stands for it: that preview's long
+    /// side. Said when more than the preview holds was asked for, and at any size when the JPEG's
+    /// header gives no size Cerno can decode.
+    pub jpeg_failed: Option<u32>,
 }
 
 /// The photo's picture at the `wanted` size, turned by the orientation in its sidecar (D-105), or
@@ -127,6 +131,12 @@ fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     let header = photo.jpg().map(jpeg_header);
     let stood_in = matches!(&header, Some(Err(e)) if refused(e));
     let header = header.and_then(Result::ok);
+    let can_decode =
+        |(w, h): (u32, u32)| (w as usize).saturating_mul(h as usize) <= MOST_JPEG_PIXELS;
+    let mut jpeg_failed = photo.jpg().is_some()
+        && !header
+            .and_then(|header| header.size)
+            .is_some_and(can_decode);
     let found = header.map(|header| camera_and_already(photo, &header));
     let already = found.map_or(1, |(_, already)| already);
     // The RAF's preview is turned the camera's way up, even for a JPEG that was turned already.
@@ -149,9 +159,11 @@ fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     if let Some(jpg) = photo.jpg()
         && bigger.is_some()
         && long > w.max(h)
-        && let Ok(picture) = whole(photo, jpg, Some(preview.orientation), wanted)
     {
-        return Ok(picture);
+        match whole(photo, jpg, Some(preview.orientation), wanted) {
+            Ok(picture) => return Ok(picture),
+            Err(_) => jpeg_failed = true,
+        }
     }
     let rgb = match (picture(&preview, long), photo.jpg()) {
         (Ok(rgb), _) => rgb,
@@ -165,6 +177,7 @@ fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
         preview: raw_only.then_some(w.max(h)),
         orientation: preview.orientation,
         stood_in,
+        jpeg_failed: jpeg_failed.then_some(w.max(h)),
     })
 }
 
@@ -220,6 +233,7 @@ fn develop(photo: &Photo, wanted: Size, sharpened: bool) -> io::Result<Picture> 
         preview: bigger.map(|_| w.max(h)),
         orientation: preview.orientation,
         stood_in: false,
+        jpeg_failed: None,
     })
 }
 
@@ -263,6 +277,7 @@ fn whole(photo: &Photo, jpg: &Path, turned: Option<u16>, wanted: Size) -> io::Re
         preview: None,
         orientation: shown,
         stood_in: false,
+        jpeg_failed: None,
     })
 }
 
@@ -923,8 +938,10 @@ mod tests {
                 ("a.jpg", b"not a jpeg".to_vec()),
             ],
         );
-        let picture = load_picture(&p, px(600)).unwrap().rgb;
-        assert!(all(&picture, [200, 0, 0]));
+        let picture = load_picture(&p, px(600)).unwrap();
+        assert!(all(&picture.rgb, [200, 0, 0]));
+        // Its header gives no size, so it's known at any size asked for.
+        assert_eq!(picture.jpeg_failed, Some(600));
         // Asked for more than the preview holds, too.
         let big = load_picture(&p, px(1200)).unwrap();
         assert!(all(&big.rgb, [200, 0, 0]));
@@ -952,7 +969,10 @@ mod tests {
         assert!(all(&picture.rgb, [200, 0, 0]));
         // 100% stays the same size at every zoom, so the photo doesn't jump.
         assert_eq!(picture.full, (600, 400));
-        assert_eq!(load_picture(&p, px(300)).unwrap().full, (600, 400));
+        assert_eq!(picture.jpeg_failed, Some(300));
+        // The preview is enough here, so the JPEG isn't tried.
+        let fit = load_picture(&p, px(300)).unwrap();
+        assert_eq!((fit.full, fit.jpeg_failed), ((600, 400), None));
     }
 
     #[test]
@@ -968,6 +988,7 @@ mod tests {
         let picture = load_picture(&p, px(600)).unwrap();
         assert!(all(&picture.rgb, [200, 0, 0]));
         assert_eq!(picture.full, (300, 200));
+        assert_eq!(picture.jpeg_failed, None, "it's no bigger, not broken");
     }
 
     #[test]
@@ -995,10 +1016,9 @@ mod tests {
                 (300, 200),
                 "{name}"
             );
-            assert!(
-                all(&load_picture(&p, px(600)).unwrap().rgb, [200, 0, 0]),
-                "{name}"
-            );
+            let big = load_picture(&p, px(600)).unwrap();
+            assert!(all(&big.rgb, [200, 0, 0]), "{name}");
+            assert_eq!(big.jpeg_failed, Some(300), "{name}");
         }
     }
 
@@ -1134,6 +1154,7 @@ mod tests {
         let whole = load_picture(&p, px(600)).unwrap();
         assert_eq!((whole.rgb.width, whole.rgb.height), (600, 400));
         assert!(all(&whole.rgb, [0, 0, 200]));
+        assert_eq!((fit.jpeg_failed, whole.jpeg_failed), (None, None));
     }
 
     #[test]

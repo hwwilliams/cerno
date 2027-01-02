@@ -583,8 +583,9 @@ fn a_100_mp_jpeg_is_sharp_at_100_percent() {
             panic!("no picture");
         };
         assert_eq!(texture.resolution(), shows);
-        assert_eq!(app.picture.too_big(&key, 1.0), side == 8192);
-        assert!(!app.picture.too_big(&key, 0.5), "sharp at 50%");
+        let too_big = (side == 8192).then_some(crate::zoom_level::Unsharp::TooBig);
+        assert_eq!(app.picture.unsharp(&key, 1.0), too_big);
+        assert_eq!(app.picture.unsharp(&key, 0.5), None, "sharp at 50%");
     }
 }
 
@@ -639,4 +640,60 @@ fn a_photo_too_big_to_show_sharp_says_so() {
     harness.state_mut().zoom.fit();
     harness.step();
     assert_eq!(shows(&harness, "Too big to show sharp"), 0);
+}
+
+/// Opens a folder with `files` alone, goes to full view and zooms to 100%, where `note` says why
+/// the photo doesn't show sharp.
+fn says_why_at_100_percent(files: &[(&str, Vec<u8>)], picture: &str, note: &str) {
+    let tmp = tempfile::tempdir().unwrap();
+    for (file, bytes) in files {
+        fs::write(tmp.path().join(file), bytes).unwrap();
+    }
+    let folder = Some(tmp.path().to_path_buf());
+    let mut app = App::new(&egui::Context::default(), folder, None);
+    settle(&mut app);
+    let mut harness = crate::one_device::builder()
+        .with_size([600.0, 400.0])
+        .build_eframe(|cc| styled(cc, app));
+    let shows = |harness: &Harness<'_, App>, label: &str| harness.query_all_by_label(label).count();
+    step_until(&mut harness, "the picture", |h| shows(h, picture) == 1);
+    harness.input_mut().events.push(key_down(egui::Key::Enter));
+    harness.step();
+    step_until(&mut harness, "full view", |h| {
+        h.state().full_view && shows(h, picture) == 1
+    });
+    assert_eq!(shows(&harness, note), 0, "nothing is said at fit");
+    harness.state_mut().zoom.centre_on(egui::pos2(0.5, 0.5));
+    step_until(&mut harness, "the note", |h| shows(h, note) == 1);
+    let level = harness.get_by_label("Zoomed to 100%").rect();
+    let note_at = harness.get_by_label(note).rect();
+    assert!(
+        note_at.top() > level.bottom(),
+        "the note is under the level"
+    );
+    harness.state_mut().zoom.fit();
+    harness.step();
+    assert_eq!(shows(&harness, note), 0);
+}
+
+#[test]
+fn a_raw_that_wont_develop_says_so_past_its_preview() {
+    // Its header says the raw is 900 × 600, and it has no raw data, as a file cut short has.
+    let preview = cerno_test_files::solid_jpeg(300, 200, [200, 0, 0]);
+    let raf = cerno_test_files::raf(&preview, Some((900, 600)));
+    says_why_at_100_percent(&[("a.raf", raf)], "Picture of a", "Can't develop the raw");
+}
+
+#[test]
+fn a_pair_whose_jpeg_wont_load_says_so_past_the_preview() {
+    let preview = cerno_test_files::solid_jpeg(300, 200, [200, 0, 0]);
+    let raf = cerno_test_files::raf(&preview, None);
+    // The header says 900 × 600, and most of the data is gone.
+    let mut jpeg = cerno_test_files::solid_jpeg(900, 600, [0, 200, 0]);
+    jpeg.truncate(jpeg.len() / 2);
+    says_why_at_100_percent(
+        &[("a.raf", raf), ("a.jpg", jpeg)],
+        "Picture of a",
+        "Can't load the JPEG",
+    );
 }

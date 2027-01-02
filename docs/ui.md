@@ -260,7 +260,11 @@ Each entry appears once for each file of the photo, so a pair lists its RAF and 
 
 An "Exit full view" button sits in the top left corner. It shows when the mouse moves and fades out after two seconds without movement, as in a video player. The pointer hides with it. The button stays while the pointer is over it (D-62).
 
-While the photo is zoomed, the zoom level sits in the top right corner (#313). At 100%, one pixel of the photo takes one pixel of the screen. So do a 100 MP camera JPEG and the developed raw of a 100 MP camera. A progressive JPEG of that size shows too, which no camera writes but another app can. Decoding one takes up to about 1.4 GB of memory, so Cerno decodes one of them at a time. Some photos are still too big for that, and then a note under the level says "Too big to show sharp". It happens when the graphics card can't hold a picture as long as the photo is, and with a JPEG of more than 134 million pixels. A raw over that isn't developed, so its preview counts as its full size. The level doesn't show at fit, and it doesn't fade out with the button. It stays while stepping, because the next photo has the same zoom. While a photo's picture is still loading, its thumbnail shows at fit, so there's no level. Clicks, drags and the mouse wheel go through it to the picture.
+While the photo is zoomed, the zoom level sits in the top right corner (#313). At 100%, one pixel of the photo takes one pixel of the screen. So do a 100 MP camera JPEG and the developed raw of a 100 MP camera. A progressive JPEG of that size shows too, which no camera writes but another app can. Decoding one takes up to about 1.4 GB of memory, so Cerno decodes one of them at a time. Some photos are still too big for that, and then a note under the level says "Too big to show sharp". It happens when the graphics card can't hold a picture as long as the photo is, and with a JPEG of more than 134 million pixels. A raw over that isn't developed, so its preview counts as its full size.
+
+The note also says when a broken file is why a photo isn't sharp (#609, #589). It shows once the photo is zoomed to the size of the camera's preview or past it. For a raw that won't develop, it says "Can't develop the raw". For a pair whose JPEG won't load, the RAF's preview shows and the note says "Can't load the JPEG". When the photo is also too big, the note says that instead.
+
+The level doesn't show at fit, and it doesn't fade out with the button. It stays while stepping, because the next photo has the same zoom. While a photo's picture is still loading, its thumbnail shows at fit, so there's no level. Clicks, drags and the mouse wheel go through it to the picture.
 
 While an export runs, a slim bar along the bottom of full view shows its count and a Stop button. They work as they do in the status bar (D-158). The picture fits above the bar, so the bar covers neither the picture nor the shot details overlay. The pointer doesn't hide while it rests on the bar. The bar goes away when the export ends.
 
@@ -310,7 +314,7 @@ S shows two photos next to each other (D-26, D-29), and so does the Side by side
 **Zoom:** zoom and pan stay in step on both sides, in the browser view too. One pixel of a photo is always as big on one side as on the other. The two photos can differ in size or shape, such as a landscape photo beside a portrait one. Panning then goes on until the edge of the larger photo, and the smaller one stops at its own edge (D-208).
 
 **Captions:** a caption under each side shows the file name, its mark, and its shutter, aperture and ISO (D-60). A value that differs from the other side is underlined, so a change of exposure stands out. The captions sit below the photos and never cover them (D-113).
-- While the photos are zoomed, each caption shows the zoom level too. When a side's photo is too big to show sharp at that zoom, its caption says "Too big to show sharp" in place of the level. Crop mode says it in its bar.
+- While the photos are zoomed, each caption shows the zoom level too. When a side's photo can't show sharp at that zoom, its caption says why in place of the level, in [full view's words](#full-view). Crop mode says it in its bar.
 - What has too little room is cut short, and a very narrow caption leaves the zoom level out. The caption is as high for every photo, so the pictures keep their size while stepping.
 - In full view, the captions replace the shot details overlay, the photo's place in the view and the Exit full view button.
 
@@ -336,7 +340,7 @@ The crop bar takes the place of the strip, or of the grid, while crop mode is on
 - **Cancel** (Esc) leaves crop mode and drops the changes made since C was pressed. A crop saved earlier stays as it was.
 - **Remove crop** (Backspace) deletes the crop saved in the sidecar, so the photo goes back to its full frame. The button shows only when the photo has a saved crop. It's there for one that can't be read too (#471).
 
-The bar also says what a drag does, and how far the photo is zoomed in. While the photo is too big to show sharp at that zoom, the bar says so in place of what a drag does. When the bar is too narrow for one row, its buttons wrap onto more rows.
+The bar also says what a drag does, and how far the photo is zoomed in. While the photo can't show sharp at that zoom, the bar says why in place of what a drag does, in [full view's words](#full-view). When the bar is too narrow for one row, its buttons wrap onto more rows.
 
 - **A saved crop opens as a free crop**, with its box and its handles, whichever kind it was made with.
 - **A saved crop that can't be read** opens with no box, because the photo shows whole. The bar says that the crop can't be read. Remove crop then deletes it, and Save writes a new crop in its place. A crop that another app has switched off counts as no crop.

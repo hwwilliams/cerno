@@ -8,6 +8,7 @@ use eframe::egui;
 
 use crate::crop_box::{self, CropBox, Hold, Point};
 use crate::picture::Shape;
+use crate::zoom_level::Unsharp;
 use crate::{crop, key_list, look, marks, zoom_level};
 
 /// The space around the picture at fit, so the handles on its edges show whole.
@@ -320,14 +321,14 @@ impl CropMode {
     }
 
     /// Draws the crop bar in `ui`: how to go on and the zoom, then the ratios and the buttons. Remove crop
-    /// is there when the photo has a `saved` crop to remove. A photo `too_big` to show sharp at its zoom
-    /// says so in place of how to go on, so the bar is as high either way. Gives the button pressed.
+    /// is there when the photo has a `saved` crop to remove. A photo that can't show sharp at its zoom
+    /// says why, `unsharp`, in place of how to go on, so the bar is as high either way. Gives the button pressed.
     pub fn bar(
         &self,
         ui: &mut egui::Ui,
         saved: Option<SavedCrop>,
         zoom: Option<f32>,
-        too_big: bool,
+        unsharp: Option<Unsharp>,
     ) -> Option<BarButton> {
         let mut pressed = None;
         let lines = Lines::new(ui, ui.available_width());
@@ -343,10 +344,7 @@ impl CropMode {
                     look::name_for_readers(&label, format!("Zoomed to {text}"));
                 }
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    let hint = match too_big {
-                        true => zoom_level::TOO_BIG,
-                        false => self.hint(saved),
-                    };
+                    let hint = unsharp.map_or_else(|| self.hint(saved), Unsharp::text);
                     ui.add(egui::Label::new(hint).wrap());
                 });
             });
@@ -637,11 +635,13 @@ mod tests {
         // Beside a folder tree at its widest, the smallest window leaves about 220 points.
         for width in [220.0, 300.0, 420.0, 520.0, 1200.0] {
             let damaged = Some(SavedCrop::Damaged);
-            for (steps, saved, too_big) in [
-                (0, damaged, false),
-                (1, damaged, false),
-                (1, None, false),
-                (1, None, true),
+            for (steps, saved, unsharp) in [
+                (0, damaged, None),
+                (1, damaged, None),
+                (1, None, None),
+                (1, None, Some(Unsharp::TooBig)),
+                (1, None, Some(Unsharp::JpegFailed)),
+                (1, None, Some(Unsharp::RawFailed)),
             ] {
                 let mode = mode(steps, None);
                 let (mut parts, mut looks) = (None, false);
@@ -656,7 +656,7 @@ mod tests {
                         let (picture, _, bar) = split(ui, ui.ctx().content_rect());
                         let zoom = Some(8.0);
                         let at = egui::UiBuilder::new().max_rect(bar);
-                        ui.scope_builder(at, |ui| mode.bar(ui, saved, zoom, too_big));
+                        ui.scope_builder(at, |ui| mode.bar(ui, saved, zoom, unsharp));
                         parts = Some((picture, bar));
                     });
                 harness.run();
