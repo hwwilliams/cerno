@@ -196,7 +196,7 @@ fn view_only_thumbnail(format: Format, path: &Path) -> io::Result<Thumbnail> {
         format,
         path,
         Size::long_side(THUMBNAIL_SIZE),
-        For::Thumbnail,
+        For::Thumbnail(path),
     )?
     .rgb;
     encoded(small.width, small.height, &small.pixels).map_err(invalid)

@@ -197,6 +197,7 @@ A photo with a link to another drive has a worker of that drive instead, because
 - A change to the permissions of a folder above the photo counts too, because they can keep the photo from being read.
 - A thumbnail that's ready stays when only the permissions change. A backup can change them for a whole folder, and what the file holds is still the same.
 - A photo with a link to another drive than its folder's is made by workers of that drive, because that drive can stop answering. The other workers take the other photos, and they find out where a photo's links lead when they first come to it. So a drive that doesn't answer holds up only the photos that link to it (`a_linked_drive_that_doesnt_answer_holds_up_no_other_thumbnail`). Closing doesn't wait for its workers (`dropping_waits_for_no_worker_of_a_linked_drive_that_doesnt_answer`).
+- Large view-only files are read one at a time on each drive, to save memory. A drive that stops in the middle of one holds up only its own (`a_big_file_on_a_drive_that_stopped_mid_read_holds_up_none_on_another`).
 - A changed photo or sidecar has a worker find out again, because it may be a link now (`a_changed_sidecar_has_its_photos_links_looked_at_again`).
 
 ### Shot details

@@ -46,7 +46,7 @@ const MOST_WAIT: Duration = Duration::from_secs(20);
 fn most_memory(whom: For) -> u64 {
     match whom {
         For::Picture => 1 << 30,
-        For::Thumbnail => 512 << 20,
+        For::Thumbnail(_) => 512 << 20,
     }
 }
 
