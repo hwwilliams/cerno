@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
-use cerno_core::{Cache, Photo, ShotDetails, linked_drives, shot_details};
+use cerno_core::{Cache, Photo, ShotDetails, linked_drives, raf_refused, shot_details};
 use eframe::egui;
 
 use crate::away::Away;
@@ -41,7 +41,8 @@ pub struct Details {
     /// The photos being read. The next ones start once it's done, so the photo that's current by then
     /// comes first.
     loading: Option<Task<Vec<(PathBuf, Loaded)>>>,
-    /// The photos whose file may have become readable since that began. One that fails is tried again.
+    /// The photos whose file may have become readable since that began. One that fails, or is read
+    /// without its RAF, is tried again.
     retry: HashSet<PathBuf>,
     /// Leaves out the details asked for before the window started over or their photo changed.
     generations: Generations,
@@ -66,6 +67,8 @@ struct Loaded {
     details: Option<ShotDetails>,
     /// The generation it was asked for in.
     generation: u64,
+    /// The photo's RAF couldn't be read for lack of permission, so they may lack its focus point.
+    without_raf: bool,
 }
 
 impl Details {
@@ -113,7 +116,7 @@ impl Details {
         };
         let batch = batch.and_then(Result::ok).unwrap_or_default();
         for (key, loaded) in batch.into_iter().chain(late) {
-            if loaded.details.is_none() && retry.contains(&key) {
+            if (loaded.details.is_none() || loaded.without_raf) && retry.contains(&key) {
                 continue;
             }
             // A linked read may end before its batch does, which has nothing for it.
@@ -180,31 +183,27 @@ impl Details {
             let mut done = Vec::new();
             for (key, photo, generation, changed) in batch {
                 let drives = linked_drives(&photo);
-                let details = if drives.is_empty() {
-                    read(cache.as_deref(), &photo, changed)
+                let loaded = if drives.is_empty() {
+                    read(cache.as_deref(), &photo, generation, changed)
                 } else {
                     let ask = (key.clone(), generation);
                     if lock(&asked).insert(ask.clone()) {
                         let (cache, late) = (cache.clone(), late.clone());
                         let (asked, ctx) = (asked.clone(), ctx.clone());
                         let job = move || {
-                            let details = read(cache.as_deref(), &photo, changed);
+                            let loaded = read(cache.as_deref(), &photo, generation, changed);
                             lock(&asked).remove(&ask);
-                            let loaded = Loaded {
-                                details,
-                                generation,
-                            };
                             _ = late.send((ask.0, loaded));
                             ctx.request_repaint();
                         };
                         lock(&away).hand(drives, patience, job);
                     }
                     // It counts as failed until the read ends, so that the rest goes on.
-                    None
-                };
-                let loaded = Loaded {
-                    details,
-                    generation,
+                    Loaded {
+                        details: None,
+                        generation,
+                        without_raf: false,
+                    }
                 };
                 done.push((key, loaded));
                 // What there's no time for is still in the rest.
@@ -246,20 +245,28 @@ impl Details {
         self.generations.change(key);
     }
 
-    /// Has the details of a photo that failed read again when they're next asked for, since its file may
-    /// be readable now. Those that loaded stay. Returns whether they had failed. `want_all` then has to
-    /// ask for them, unless the photo is near the current one.
+    /// Has the details of a photo that failed, or was read without its RAF, read again when they're
+    /// next asked for, since its file may be readable now. Any others stay. Returns whether they're to
+    /// be read again. `want_all` then has to ask for them, unless the photo is near the current one.
     pub fn retry(&mut self, key: &Path) -> bool {
         // It may be refused just now.
         if self.loading.is_some() && !self.is_done(key) {
             self.retry.insert(key.to_path_buf());
         }
-        let failed = (self.loaded.get(key.as_os_str())).is_some_and(|l| l.details.is_none());
-        if failed {
-            self.loaded.remove(key.as_os_str());
-            self.version += 1;
+        let done = self.is_done(key);
+        match self.loaded.get(key.as_os_str()) {
+            Some(loaded) if loaded.details.is_none() => {
+                self.loaded.remove(key.as_os_str());
+                self.version += 1;
+                true
+            }
+            // They show until the new ones come.
+            Some(loaded) if loaded.without_raf && done => {
+                self.generations.change_uncached(key);
+                true
+            }
+            _ => false,
         }
-        failed
     }
 
     /// Whether the photo's details, by its key, have loaded since it last changed or can't be read, so
@@ -293,15 +300,24 @@ impl Details {
     }
 }
 
-/// Reads one photo's details, from its file again when the photo `changed`. None when its file can't be
-/// read. A panic fails this photo alone.
-fn read(cache: Option<&Cache>, photo: &Photo, changed: bool) -> Option<ShotDetails> {
+/// Reads one photo's details, from its file again when the photo `changed`. They're None when its file
+/// can't be read. A panic fails this photo alone.
+fn read(cache: Option<&Cache>, photo: &Photo, generation: u64, changed: bool) -> Loaded {
     let read = || match cache {
         Some(cache) if changed => cache.details_afresh(photo),
         Some(cache) => cache.details(photo),
         None => shot_details(photo),
     };
-    catch_unwind(AssertUnwindSafe(read)).ok()?.ok()
+    // Looked at before and after, in case its permissions change while it's read.
+    let refused = raf_refused(photo);
+    let details = catch_unwind(AssertUnwindSafe(read))
+        .ok()
+        .and_then(Result::ok);
+    Loaded {
+        details,
+        generation,
+        without_raf: refused || raf_refused(photo),
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -340,6 +356,7 @@ mod tests {
         let loaded = |found: Option<ShotDetails>| Loaded {
             details: found,
             generation: 0,
+            without_raf: false,
         };
         let (end, ended) = mpsc::channel::<()>();
         let placeholder = (key.clone(), loaded(None));
@@ -539,6 +556,48 @@ mod tests {
         assert!(!load(&mut details), "it's read already");
     }
 
+    /// A turned or changed JPEG takes its focus point from the RAF, so one read while the RAF couldn't
+    /// be is read again.
+    #[cfg(unix)]
+    #[test]
+    fn details_read_without_their_raf_are_read_again_when_asked_to_retry() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let [jpg, raf] = ["a.jpg", "a.raf"].map(|name| tmp.path().join(name));
+        std::fs::write(&jpg, cerno_test_files::camera_jpeg()).unwrap();
+        std::fs::write(&raf, cerno_test_files::camera_raf()).unwrap();
+        let a = cerno_core::pair([jpg, raf.clone()]).remove(0);
+        let allow =
+            |mode| std::fs::set_permissions(&raf, std::fs::Permissions::from_mode(mode)).unwrap();
+        let mut details = Details::new(&egui::Context::default(), None);
+        let load = |details: &mut Details| {
+            details.want([(key(&a), &a)]);
+            let loads = details.loading.is_some();
+            finish(details);
+            loads
+        };
+        allow(0o000);
+        assert!(load(&mut details));
+        assert!(details.get(key(&a)).is_some());
+        assert!(!load(&mut details));
+        allow(0o644);
+        // Those without it show until the new ones come.
+        assert!(details.retry(key(&a)));
+        assert!(details.get(key(&a)).is_some());
+        assert!(load(&mut details));
+        assert!(!details.retry(key(&a)), "the RAF was read");
+        // Asked to retry while the RAF is being read without it, which leaves what's read out.
+        allow(0o000);
+        details.renew(key(&a));
+        details.want([(key(&a), &a)]);
+        assert!(!details.retry(key(&a)));
+        finish(&mut details);
+        assert!(!details.is_done(key(&a)));
+        allow(0o644);
+        assert!(load(&mut details));
+    }
+
     #[test]
     fn a_changed_photo_its_batch_had_no_time_for_still_goes_past_the_cache() {
         let tmp = tempfile::tempdir().unwrap();
@@ -551,6 +610,7 @@ mod tests {
         let read = Loaded {
             details: Some(ShotDetails::default()),
             generation: details.generations.of(key(&a)),
+            without_raf: false,
         };
         let done = vec![(key(&a).to_path_buf(), read)];
         details.loading = Some(Task::start(&details.ctx, "a batch", move || done));

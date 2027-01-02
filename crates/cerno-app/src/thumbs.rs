@@ -11,9 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 
-use cerno_core::{
-    Cache, Photo, Rgb, THUMBNAIL_SIZE, linked_drives, make_thumbnail, raf_refused,
-};
+use cerno_core::{Cache, Photo, Rgb, THUMBNAIL_SIZE, linked_drives, make_thumbnail, raf_refused};
 use eframe::egui;
 
 use crate::away::Routes;
