@@ -1000,11 +1000,30 @@ pub(crate) mod tests {
             thumbs.want([(key(p), p)].into_iter());
             nas.waiting() > 0 && lock(&thumbs.shared).making.contains_key(key(p))
         });
+        thumbs.want([(key(p), p)].into_iter());
+        assert!(queued(&thumbs).is_empty(), "asked for twice");
         std::fs::remove_file(key(p)).unwrap();
         std::fs::write(key(p), jpeg(30, 20)).unwrap();
         thumbs.renew(key(p));
         load(&mut thumbs, &[p]);
         assert!(matches!(thumbs.get(key(p)), Thumb::Ready(_)));
+    }
+
+    #[test]
+    fn a_photo_in_its_own_folder_is_made_once_at_a_time_though_it_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), "a", &jpeg(30, 20));
+        let mut thumbs = thumbs(1);
+        let nas = Drive::at(&tmp.path().join("a"));
+        nas.stop();
+        crate::waits::until_true("the read of the photo", || {
+            thumbs.poll();
+            thumbs.want([(key(&p), &p)].into_iter());
+            nas.waiting() > 0 && lock(&thumbs.shared).making.contains_key(key(&p))
+        });
+        thumbs.renew(key(&p));
+        thumbs.want([(key(&p), &p)].into_iter());
+        assert!(queued(&thumbs).is_empty());
     }
 
     #[test]
