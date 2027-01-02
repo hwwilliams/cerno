@@ -253,6 +253,10 @@ impl Details {
         if self.loading.is_some() && !self.is_done(key) {
             self.retry.insert(key.to_path_buf());
         }
+        // A linked drive may be reading it still, and have been refused already.
+        if lock(&self.asked).contains(&(key.to_path_buf(), self.generations.of(key))) {
+            self.generations.change_uncached(key);
+        }
         let done = self.is_done(key);
         match self.loaded.get(key.as_os_str()) {
             Some(loaded) if loaded.details.is_none() => {
@@ -596,6 +600,23 @@ mod tests {
         assert!(!details.is_done(key(&a)));
         allow(0o644);
         assert!(load(&mut details));
+    }
+
+    #[test]
+    fn a_linked_drives_read_thats_going_on_is_left_out_when_asked_to_retry() {
+        let mut details = Details::new(&egui::Context::default(), None);
+        let key = PathBuf::from("/shoot/a.jpg");
+        lock(&details.asked).insert((key.clone(), 0));
+        details.retry(&key);
+        // What it gives may be from before the file could be read.
+        let loaded = Loaded {
+            details: Some(ShotDetails::default()),
+            generation: 0,
+            without_raf: true,
+        };
+        details.late.0.send((key.clone(), loaded)).unwrap();
+        details.poll();
+        assert!(!details.is_done(&key));
     }
 
     #[test]
