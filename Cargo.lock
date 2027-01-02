@@ -682,7 +682,7 @@ dependencies = [
 
 [[package]]
 name = "cerno-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cerno-core",
  "cerno-mac-open",
@@ -709,7 +709,7 @@ dependencies = [
 
 [[package]]
 name = "cerno-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cerno-test-files",
  "fast_image_resize",
@@ -741,7 +741,7 @@ dependencies = [
 
 [[package]]
 name = "cerno-mac-open"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "cerno-test-files"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gif",
  "image-webp",
@@ -763,7 +763,7 @@ dependencies = [
 
 [[package]]
 name = "cerno-update"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "minisign",
  "minisign-verify",

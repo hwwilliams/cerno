@@ -4,6 +4,8 @@ This page lists what changed in each version of Cerno, with the newest version f
 
 ## Unreleased
 
+## 0.1.1 – 2027-01-02
+
 ### Added
 
 - A button in Settings, under About, makes Cerno the default app for JPEG and Fujifilm RAF files. With the AppImage, it also adds Cerno to your system's list of apps.
