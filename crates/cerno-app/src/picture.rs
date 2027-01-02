@@ -545,12 +545,15 @@ impl Picture {
             let full = width.max(height).max(1);
             pixels([width * load / full, height * load / full])
         };
+        // Off screen no raw is developed, and one that wouldn't develop isn't tried again. Either
+        // way, the photo gets no more than its preview.
+        let undevelopable = self.undevelopable.contains(key);
+        let by_preview = !on_screen || undevelopable;
         let pixels = match self.loaded.get(key) {
             None => match self.huge.get(key) {
                 Some(&(full, preview)) => {
                     let long = size.long(full);
-                    // One off screen gets no more than its preview.
-                    let preview = preview.filter(|_| !on_screen);
+                    let preview = preview.filter(|_| by_preview);
                     at(full, long.min(preview.unwrap_or(long)) as usize)
                 }
                 None => pixels(size.within.map(|side| side as usize)).min(MOST_PIXELS),
@@ -559,10 +562,10 @@ impl Picture {
                 None => 0,
                 Some(texture) => {
                     let long = size.long(loaded.full);
-                    // One off screen gets no more than its preview, or keeps a raw it has already.
-                    let preview = loaded.preview.filter(|_| !on_screen);
+                    // It may keep a raw it has already, which is bigger than the preview.
+                    let preview = loaded.preview.filter(|_| by_preview);
                     let load = long.min(preview.unwrap_or(long)) as usize;
-                    if loaded.serves(long) || (!on_screen && loaded.outranks(load, long)) {
+                    if loaded.serves(long) || (by_preview && loaded.outranks(load, long)) {
                         pixels(texture.resolution())
                     } else {
                         at(loaded.full, load)
@@ -1479,6 +1482,7 @@ mod tests {
         assert!(!waiting(&picture));
         assert_eq!(size(&picture, &a), Some([1000, 750]));
         // It counts as the raw that's held.
+        assert_eq!(picture.bytes(&a, px(1500), true), 1000 * 750 * 4);
     }
 
     #[test]
@@ -1534,6 +1538,28 @@ mod tests {
         assert_eq!(picture.unsharp(&a, 0.05), None, "the preview is enough");
         want(&mut picture, &a, &pa, 4000);
         assert!(!waiting(&picture), "the preview is all there is");
+    }
+
+    #[test]
+    fn a_raw_that_wont_develop_counts_by_its_preview() {
+        let (a, pa) = fake("a");
+        let mut picture = idle_with_textures(16_384);
+        want(&mut picture, &a, &pa, 16_384);
+        let preview = take(&picture);
+        // A 100 MP raw, with a preview of 4000 × 3000.
+        let full = (11_648, 8736);
+        finish_of(&mut picture, preview, Some([4000, 3000]), full, Some(4000));
+        want(&mut picture, &a, &pa, 16_384);
+        let raw = take(&picture);
+        finish(&mut picture, raw, None);
+        let preview = 4000 * 3000 * 4;
+        assert_eq!(picture.bytes(&a, px(16_384), true), preview);
+        // Dropped and wanted again, as when stepped back to.
+        picture.want(&[], 0);
+        assert_eq!(picture.bytes(&a, px(16_384), true), preview);
+        // Its file may be readable now, so it's developed again and counts at that size.
+        picture.retry(&a);
+        assert_eq!(picture.bytes(&a, px(16_384), true), 11_648 * 8736 * 4);
     }
 
     #[test]

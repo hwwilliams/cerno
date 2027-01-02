@@ -14,6 +14,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - A progressive JPEG of about 100 megapixels now shows, and so does its thumbnail. Cerno said that it couldn't show it. Cameras don't write such a JPEG, but another app that saves a photo again can.
 - When you zoom in on a photo whose raw won't develop, Cerno now says "Can't develop the raw". Before, the photo showed soft with no reason.
 - When the JPEG of a RAF and JPEG pair won't load, Cerno shows the RAF's preview. Once you zoom to the size of that preview, it now says "Can't load the JPEG".
+- A photo whose raw won't develop no longer takes the memory of the raw when Cerno counts what it can load ahead. So more of the photos around it can stay ready.
 - Replace no longer overwrites a file that another app saves just after you press Export.
 - Replace no longer overwrites a file that another app saves while Cerno writes the export.
 - Cerno no longer overwrites a sidecar that another app saves while Cerno writes it.
