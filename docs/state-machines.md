@@ -430,7 +430,7 @@ Each dialog keeps its own state. An open dialog takes the keys and the clicks, s
 
 - The plan doesn't change once Apply is pressed.
 - Stopping doesn't wait for a write that hasn't ended, as on a drive that doesn't answer. Nothing has moved by then (`closing_doesnt_wait_for_a_write_that_never_ends_and_moves_nothing`).
-- A photo with a link to another drive is moved or trashed on a thread of its own, and the run waits for it. Once it's stopping and that drive says nothing for five seconds, the run leaves the thread behind and names the photo. A photo whose drive was already silent stays where it is, also when the drive answers later (`stop_gives_up_on_a_photo_whose_linked_drive_doesnt_answer`). A drive that stops partway can still finish the move or the trash when it answers.
+- A photo with a link to another drive is moved or trashed on a thread of its own, and the run waits for it. Once it's stopping and that drive says nothing for five seconds, the run leaves the thread behind and names the photo. A photo whose drive was already silent stays where it is, also when the drive answers later (`stop_gives_up_on_a_photo_whose_linked_drive_doesnt_answer`). A drive that stops partway can still finish the move or the trash when it answers. Cerno asks in the folder that the link leads into, so a drive that is mounted inside another drive counts (`stop_gives_up_on_a_drive_that_sits_inside_another`). The trash reads a linked sidecar again after the photo files have gone. It gives that read two seconds, so the files come back when the drive has stopped (`a_linked_sidecars_drive_that_stops_partway_brings_the_files_back`).
 - The dialog can't be closed while it runs.
 - One photo that fails, or panics, doesn't stop the others.
 - Each photo's mark is read once more just before its files move. A photo with another mark by then stays.
@@ -646,7 +646,7 @@ The [kill tests](test-plan.md#kill-tests) stop Cerno partway through these steps
 
 ### Closing the window
 
-Closing works in this order, so that nothing is left half done:
+Closing works in this order, so that nothing is left half done on a drive that answers:
 
 1. The mailbox closes, so later starts wait for this Cerno to end.
 2. Applying marks stops after the photo it's at, or once the linked drive of that photo says nothing.
@@ -654,6 +654,8 @@ Closing works in this order, so that nothing is left half done:
 4. An export is told to stop, and it finishes the photo it's at, unless the linked drive of that photo says nothing.
 5. Emptying the cache is finished.
 6. Every sidecar write is finished, and then a save in Settings.
+
+A photo that steps 2 or 4 give up on can be left partway, since Cerno ends while its drive still doesn't answer.
 
 A signal that asks Cerno to quit closes the window (`a_signal_to_quit_closes_the_window`), in the same order. No folder opens in a new Cerno then. When that takes longer than 30 seconds, Cerno ends where it is (D-157).
 

@@ -61,7 +61,7 @@ pub use details::{Frame, ShotDetails, shot_details};
 pub use file::{drive_time, touched};
 #[cfg(any(test, feature = "test-drives"))]
 pub use links::test_drives;
-pub use links::{ask_drive, is_file, linked_drives};
+pub use links::{ask_folder, is_file, linked_drives, linked_folders};
 pub use metadata::MetadataChoices;
 pub use pairing::{Kind, Photo, pair};
 pub use picture::{

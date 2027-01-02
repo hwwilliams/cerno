@@ -16,12 +16,12 @@ use cerno_core::export::{
     Export, Exported, Found, IfTaken, OutputFolder, export_photo, is_own_file_error,
 };
 use cerno_core::names::{Named, Names, file_name};
-use cerno_core::{ExportFolder, MetadataChoices, Photo, Scanned, drive_time, linked_drives};
+use cerno_core::{ExportFolder, MetadataChoices, Photo, Scanned, drive_time, linked_folders};
 use eframe::egui;
 
 use crate::away::{SILENT, until_stopped};
 use crate::marks::wait_unless_stopped;
-use crate::run::{cant, count};
+use crate::run::{cant, count, given_up};
 use crate::task::Task;
 
 /// The most numbers tried for one photo's name before it fails.
@@ -202,10 +202,10 @@ impl ExportRun {
                 let export = Arc::new(export);
                 let save =
                     |photo: &Photo, how: &Export, choices: &MetadataChoices, to: &Path, taken| {
-                        let drives = linked_drives(photo);
+                        let folders = linked_folders(photo);
                         let (export, photo, how) = (export.clone(), photo.clone(), how.clone());
                         let (choices, to) = (choices.clone(), to.to_owned());
-                        until_stopped(drives, SILENT, &progress.stop, move || {
+                        until_stopped(folders, SILENT, &progress.stop, move || {
                             export(&photo, &how, &choices, &to, taken)
                         })
                     };
@@ -584,7 +584,9 @@ impl Outcome {
         let Some((name, error)) = self.failed.first() else {
             return Vec::new();
         };
-        vec![cant(["export"; 2], self.failed.len(), name, error)]
+        let mut problems = vec![cant(["export"; 2], self.failed.len(), name, error)];
+        problems.extend(given_up("export", &self.failed));
+        problems
     }
 }
 
@@ -677,6 +679,17 @@ mod tests {
     }
 
     #[test]
+    fn a_photo_given_up_on_after_another_failed_is_named_too() {
+        let mut outcome = Outcome::default();
+        let full = io::Error::other("the disk is full");
+        let silent = io::Error::new(io::ErrorKind::TimedOut, "its drive doesn't answer");
+        outcome.failed = vec![("a".into(), full), ("b".into(), silent)];
+        let first = "Can't export 2 photos. The first is a: the disk is full";
+        let second = "Can't export b: its drive doesn't answer";
+        assert_eq!(outcome.problems(), [first, second]);
+    }
+
+    #[test]
     fn an_export_waits_for_the_crops_to_be_written() {
         let (_tmp, shoot, photos, mut scan) = shoot(&["a"]);
         let mut order = order(&mut scan, &shoot, &photos, "./export", "{name}");
@@ -705,13 +718,26 @@ mod tests {
 
     #[test]
     fn stop_gives_up_on_a_photo_whose_linked_drive_doesnt_answer() {
+        gives_up_on_a_linked_photo(false);
+    }
+
+    /// As a share that is mounted in a folder of another drive, which still answers.
+    #[test]
+    fn stop_gives_up_on_a_drive_that_sits_inside_another() {
+        gives_up_on_a_linked_photo(true);
+    }
+
+    fn gives_up_on_a_linked_photo(inside: bool) {
         let (tmp, shoot, _, mut scan) = shoot(&["a", "b"]);
-        let away = tmp.path().join("away");
-        fs::create_dir(&away).unwrap();
-        crate::away::tests::link_away(&shoot.join("a.jpg"), &away.join("a.jpg"));
+        let (away, share) = (tmp.path().join("away"), tmp.path().join("away/share"));
+        fs::create_dir_all(&share).unwrap();
+        let to = if inside { &share } else { &away };
+        crate::away::tests::link_away(&shoot.join("a.jpg"), &to.join("a.jpg"));
         let (photos, _) = scanned(&shoot);
         let order = order(&mut scan, &shoot, &photos, "./export", "{name}");
-        let drive = cerno_core::test_drives::Drive::at(&away);
+        let outer = cerno_core::test_drives::Drive::at(&away);
+        let inner = inside.then(|| cerno_core::test_drives::Drive::at(&share));
+        let drive = inner.as_ref().unwrap_or(&outer);
         drive.stop();
         let mut run = ExportRun::start(&egui::Context::default(), order);
         crate::waits::until_true("the drive is asked", || drive.waiting() > 0);

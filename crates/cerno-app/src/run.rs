@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 
-use cerno_core::{Mark, Photo, Trash, linked_drives, move_photo, target_folder, trash_photo};
+use cerno_core::{Mark, Photo, Trash, linked_folders, move_photo, target_folder, trash_photo};
 use eframe::egui;
 
 use crate::away::{SILENT, until_stopped};
@@ -184,9 +184,9 @@ fn jobs(plan: &Plan, home: Option<&Path>) -> Vec<Job> {
 /// Moves or trashes one photo as `act` does. Once `stop` is set, it no longer waits for a linked drive
 /// that says nothing.
 fn act_unless_stopped(job: &Job, places: &Places, stop: &AtomicBool) -> io::Result<Option<String>> {
-    let drives = linked_drives(&job.photo);
+    let folders = linked_folders(&job.photo);
     let (job, places) = (job.clone(), places.clone());
-    until_stopped(drives, SILENT, stop, move || act(&job, &places))
+    until_stopped(folders, SILENT, stop, move || act(&job, &places))
 }
 
 /// Moves or trashes one photo. Gives what was left behind in its old folder.
@@ -275,6 +275,14 @@ pub fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
+/// Names a photo after the first in `failed` that was given up on, since its drive may still change its
+/// files. `action` is how it's said of one photo, as `cant` says it.
+pub fn given_up(action: &str, failed: &[(String, io::Error)]) -> Option<String> {
+    let mut later = failed.iter().skip(1);
+    let (name, error) = later.find(|(_, error)| error.kind() == io::ErrorKind::TimedOut)?;
+    Some(cant([action; 2], 1, name, error))
+}
+
 /// Says what can't be done to `n` photos, and why it can't to the first, `name`. `one` is how that's
 /// said of one photo, such as "apply the mark of", and `many` how it's said of more.
 pub fn cant([one, many]: [&str; 2], n: usize, name: &str, error: &io::Error) -> String {
@@ -311,6 +319,7 @@ impl Outcome {
             let action = ["apply the mark of", "apply the marks of"];
             problems.push(cant(action, self.failed.len(), name, error));
         }
+        problems.extend(given_up("apply the mark of", &self.failed));
         if let Some(first) = self.left.first() {
             problems.push(match self.left.len() {
                 1 => format!("Left in the old folder: {first}"),
@@ -406,6 +415,16 @@ mod tests {
 
     #[test]
     fn stop_gives_up_on_a_photo_whose_linked_drive_doesnt_answer() {
+        gives_up_on_a_linked_sidecar(false);
+    }
+
+    /// As a share that is mounted in a folder of another drive, which still answers.
+    #[test]
+    fn stop_gives_up_on_a_drive_that_sits_inside_another() {
+        gives_up_on_a_linked_sidecar(true);
+    }
+
+    fn gives_up_on_a_linked_sidecar(inside: bool) {
         let (drive, tmp, rows) = crate::marks::tests::linked();
         let mut held = Marks::new(&egui::Context::default());
         for row in &rows {
@@ -416,6 +435,15 @@ mod tests {
             .unwrap();
         let mut plan = Plan::default();
         update(&mut plan, &rows, &held);
+        let inner = inside.then(|| {
+            let (away, link) = (tmp.path().join("away"), tmp.path().join("here/a.xmp"));
+            std::fs::create_dir(away.join("share")).unwrap();
+            std::fs::rename(away.join("a.xmp"), away.join("share/a.xmp")).unwrap();
+            std::fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(away.join("share/a.xmp"), &link).unwrap();
+            cerno_core::test_drives::Drive::at(&away.join("share"))
+        });
+        let drive = inner.as_ref().unwrap_or(&drive);
         let before = files(tmp.path());
         drive.stop();
         let ctx = egui::Context::default();
@@ -474,6 +502,17 @@ mod tests {
         let done = "Done: 1 to the trash (1 file), 1 to ./picks. 1 still marked.";
         assert_eq!(outcome.done(1).as_deref(), Some(done));
         assert!(outcome.problems().is_empty());
+    }
+
+    #[test]
+    fn a_photo_given_up_on_after_another_failed_is_named_too() {
+        let mut outcome = Outcome::default();
+        let locked = io::Error::other("it's locked");
+        let silent = io::Error::new(io::ErrorKind::TimedOut, "its drive doesn't answer");
+        outcome.failed = vec![("a".into(), locked), ("b".into(), silent)];
+        let first = "Can't apply the marks of 2 photos. The first is a: it's locked";
+        let second = "Can't apply the mark of b: its drive doesn't answer";
+        assert_eq!(outcome.problems(), [first, second]);
     }
 
     #[test]
