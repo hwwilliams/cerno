@@ -290,6 +290,13 @@ fn a_changed_sidecar_has_its_photos_links_looked_at_again() {
     let nas = Path::new("/nas");
     app.thumbs.with_routes(|routes| routes.plant(&jpg, nas));
     app.picture.with_routes(|routes| routes.plant(&jpg, nas));
+    let leads_there = |app: &App| {
+        [
+            app.thumbs.with_routes(|routes| routes.of(&jpg) == [nas]),
+            app.picture.with_routes(|routes| routes.of(&jpg) == [nas]),
+        ]
+    };
+    assert_eq!(leads_there(&app), [true, true]);
     let mut harness = crate::one_device::builder()
         .with_size([1000.0, 900.0])
         .build_eframe(|cc| styled(cc, app));
@@ -297,8 +304,6 @@ fn a_changed_sidecar_has_its_photos_links_looked_at_again() {
     let photo = cerno_core::pair([jpg.clone()]).remove(0);
     cerno_core::write_mark(&photo, Some(&Mark::Delete)).unwrap();
     waits::until(&mut harness, "the links to be looked at again", |h| {
-        let app = h.state();
-        let thumbnail = app.thumbs.with_routes(|routes| routes.of(&jpg) != [nas]);
-        thumbnail && app.picture.with_routes(|routes| routes.of(&jpg) != [nas])
+        leads_there(h.state()) == [false, false]
     });
 }
