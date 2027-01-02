@@ -8,6 +8,10 @@ This page lists what changed in each version of Cerno, with the newest version f
 
 - The pages in Settings now leave some space under the last setting, so it no longer sits against the line above Save and Cancel.
 
+### Fixed
+
+- When a drive stops answering while Cerno reads a large PNG, GIF, BMP or WebP file, large files on other drives still get their thumbnails.
+
 ## 0.1.1 – 2027-01-02
 
 ### Added
