@@ -1943,6 +1943,80 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_look_that_a_write_ran_past_is_done_again_only_when_it_missed() {
+        for missed in [true, false] {
+            let looks = std::cell::Cell::new(0);
+            let look = || {
+                looks.set(looks.get() + 1);
+                // A whole write goes by during the first look.
+                if looks.get() == 1 {
+                    ASIDES.fetch_add(2, Ordering::SeqCst);
+                }
+            };
+            look_past_a_move(look, |_| missed);
+            assert_eq!(looks.get(), if missed { 2 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn a_save_that_cant_have_its_name_back_is_kept_and_named() {
+        if is_root() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a");
+        fs::write(&path, "old").unwrap();
+        let mut looks = 0;
+        hooks::on_replace(move |path| {
+            looks += 1;
+            match looks {
+                // Another app saves just before the write.
+                1 => fs::write(path, "app's").unwrap(),
+                // The disk then refuses the swap back.
+                _ => set_mode(folder_of(path), 0o500),
+            }
+        });
+        let error = replace_unless_saved(&path, None, b"new", || Ok(true)).unwrap_err();
+        set_mode(tmp.path(), 0o700);
+        let files = fs::read_dir(tmp.path()).unwrap();
+        let mut files = files.map(|entry| entry.unwrap().path());
+        let hidden = files.find(|file| *file != path).unwrap();
+        assert_eq!(fs::read_to_string(&hidden).unwrap(), "app's");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        assert!(error.to_string().contains(hidden.to_str().unwrap()));
+    }
+
+    #[test]
+    fn both_files_are_kept_when_an_app_writes_into_both_on_a_disk_that_cant_swap() {
+        hooks::ONLY_LINKS.set(true);
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a");
+        fs::write(&path, "old").unwrap();
+        let (new, mut looks) = (path.clone(), 0);
+        hooks::on_sum(move |old| {
+            looks += 1;
+            // The second look at the old file comes after the new one has the name.
+            if looks == 2 {
+                fs::write(old, "the app's").unwrap();
+                save_with_the_old_time(&new, "app");
+            }
+        });
+        let error = replace_unless_saved(&path, None, b"new", || Ok(true)).unwrap_err();
+        let files = fs::read_dir(tmp.path()).unwrap();
+        let mut files = files.map(|entry| entry.unwrap().path());
+        let hidden = files.find(|file| file.is_dir()).unwrap().join("a");
+        assert_eq!(fs::read_to_string(&hidden).unwrap(), "the app's");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "app");
+        assert!(error.to_string().contains(hidden.to_str().unwrap()));
+    }
+
+    #[test]
+    fn a_file_that_has_gone_doesnt_count_as_the_new_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(has_sum(&tmp.path().join("gone"), 0).is_err());
+    }
+
+    #[test]
     fn an_edit_that_keeps_the_size_and_the_time_isnt_deleted() {
         let tmp = tempfile::tempdir().unwrap();
         let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
