@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use cerno_core::{Cache, Photo, ShotDetails, linked_drives, shot_details};
@@ -48,9 +48,16 @@ pub struct Details {
     version: u64,
     /// Reads the photos with links to other drives.
     away: Arc<Mutex<Away>>,
+    /// What those reads give, which may be long after they were asked for.
+    late: (mpsc::Sender<Read>, mpsc::Receiver<Read>),
+    /// Those of them that haven't ended, by key and generation, so none is asked for twice.
+    asked: Arc<Mutex<HashSet<(PathBuf, u64)>>>,
     /// How long such a read is waited for, `LINKED_FOR` but in tests.
     patience: Duration,
 }
+
+/// A photo's key, and what reading it gave.
+type Read = (PathBuf, Loaded);
 
 /// What reading a photo gave.
 struct Loaded {
@@ -75,6 +82,8 @@ impl Details {
             generations: Generations::default(),
             version: 0,
             away: Arc::default(),
+            late: mpsc::channel(),
+            asked: Arc::default(),
             patience: LINKED_FOR,
         }
     }
@@ -90,13 +99,27 @@ impl Details {
 
     /// Takes in the details read since the last frame. Call it once a frame, before `want`.
     pub fn poll(&mut self) {
-        let Some(read) = self.loading.as_mut().and_then(Task::poll) else {
+        let batch = self.loading.as_mut().and_then(Task::poll);
+        let late: Vec<Read> = self.late.1.try_iter().collect();
+        if batch.is_none() && late.is_empty() {
             return;
+        }
+        let retry = match batch {
+            Some(_) => {
+                self.loading = None;
+                std::mem::take(&mut self.retry)
+            }
+            None => HashSet::new(),
         };
-        self.loading = None;
-        let retry = std::mem::take(&mut self.retry);
-        for (key, loaded) in read.unwrap_or_default() {
+        let batch = batch.and_then(Result::ok).unwrap_or_default();
+        for (key, loaded) in batch.into_iter().chain(late) {
             if loaded.details.is_none() && retry.contains(&key) {
+                continue;
+            }
+            // A linked read may end before its batch does, which has nothing for it.
+            let has = self.loaded.get(key.as_os_str());
+            let has = has.is_some_and(|l| l.details.is_some() && l.generation == loaded.generation);
+            if loaded.details.is_none() && has {
                 continue;
             }
             if loaded.generation == self.generations.of(&key) {
@@ -149,6 +172,8 @@ impl Details {
         let batch: Vec<_> = batch.into_iter().map(with_generation).collect();
         let cache = self.cache.clone();
         let (away, patience) = (self.away.clone(), self.patience);
+        let (late, asked) = (self.late.0.clone(), self.asked.clone());
+        let ctx = self.ctx.clone();
         // Closing doesn't wait for it, since a read has nothing to lose and its drive may not answer.
         self.loading = Some(Task::start_detached(&self.ctx, "shot details", move || {
             let start = Instant::now();
@@ -158,11 +183,24 @@ impl Details {
                 let details = if drives.is_empty() {
                     read(cache.as_deref(), &photo, changed)
                 } else {
-                    // One that takes too long is read again when its photo comes near.
-                    let cache = cache.clone();
-                    let job = move || read(cache.as_deref(), &photo, changed);
-                    let mut away = away.lock().unwrap_or_else(PoisonError::into_inner);
-                    away.ask(drives, patience, job).flatten()
+                    let ask = (key.clone(), generation);
+                    if lock(&asked).insert(ask.clone()) {
+                        let (cache, late) = (cache.clone(), late.clone());
+                        let (asked, ctx) = (asked.clone(), ctx.clone());
+                        let job = move || {
+                            let details = read(cache.as_deref(), &photo, changed);
+                            lock(&asked).remove(&ask);
+                            let loaded = Loaded {
+                                details,
+                                generation,
+                            };
+                            _ = late.send((ask.0, loaded));
+                            ctx.request_repaint();
+                        };
+                        lock(&away).hand(drives, patience, job);
+                    }
+                    // It counts as failed until the read ends, so that the rest goes on.
+                    None
                 };
                 let loaded = Loaded {
                     details,
@@ -266,6 +304,10 @@ fn read(cache: Option<&Cache>, photo: &Photo, changed: bool) -> Option<ShotDetai
     catch_unwind(AssertUnwindSafe(read)).ok()?.ok()
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,6 +330,62 @@ mod tests {
                 details.poll();
             }
             details.loading.is_none()
+        });
+    }
+
+    #[test]
+    fn a_late_result_that_beats_its_batch_stays() {
+        let mut details = Details::new(&egui::Context::default(), None);
+        let key = PathBuf::from("/shoot/a.jpg");
+        let loaded = |found: Option<ShotDetails>| Loaded {
+            details: found,
+            generation: 0,
+        };
+        let (end, ended) = mpsc::channel::<()>();
+        let placeholder = (key.clone(), loaded(None));
+        details.loading = Some(Task::start(&details.ctx, "shot details", move || {
+            _ = ended.recv();
+            vec![placeholder]
+        }));
+        let found = loaded(Some(ShotDetails::default()));
+        details.late.0.send((key.clone(), found)).unwrap();
+        details.poll();
+        assert!(details.get(&key).is_some());
+        end.send(()).unwrap();
+        crate::waits::until_true("the end of the batch", || {
+            details.poll();
+            details.loading.is_none()
+        });
+        assert!(details.get(&key).is_some());
+    }
+
+    #[test]
+    fn details_from_a_slow_linked_drive_come_in_once_it_answers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let away = tmp.path().join("away");
+        std::fs::create_dir(&away).unwrap();
+        let linked = ["first", "second"].map(|name| {
+            let photo = plain(tmp.path(), name);
+            let link = key(&photo).to_path_buf();
+            crate::away::tests::link_away(&link, &away.join(name).with_extension("jpg"));
+            cerno_core::pair([link]).remove(0)
+        });
+        let nas = cerno_core::test_drives::Drive::at(&away);
+        nas.stop();
+        let mut details = Details::new(&egui::Context::default(), None);
+        details.patience = Duration::from_millis(50);
+        details.want_all(linked.iter().map(|p| (key(p), p)));
+        crate::waits::until_true("the reads that give up", || {
+            details.poll();
+            details.want([]);
+            linked.iter().all(|p| details.is_done(key(p)))
+        });
+        assert_eq!(details.get(key(&linked[0])), None);
+        nas.start();
+        crate::waits::until_true("the details from the linked drive", || {
+            details.poll();
+            details.want([]);
+            linked.iter().all(|p| details.get(key(p)).is_some())
         });
     }
 

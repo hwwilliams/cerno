@@ -197,6 +197,7 @@ A photo with a link to another drive has a worker of that drive instead, because
 - A change to the permissions of a folder above the photo counts too, because they can keep the photo from being read.
 - A thumbnail that's ready stays when only the permissions change. A backup can change them for a whole folder, and what the file holds is still the same.
 - A photo with a link to another drive than its folder's is made by workers of that drive, because that drive can stop answering. The other workers take the other photos, and they find out where a photo's links lead when they first come to it. So a drive that doesn't answer holds up only the photos that link to it (`a_linked_drive_that_doesnt_answer_holds_up_no_other_thumbnail`). Closing doesn't wait for its workers (`dropping_waits_for_no_worker_of_a_linked_drive_that_doesnt_answer`).
+- A changed photo or sidecar has a worker find out again, because it may be a link now (`a_changed_sidecar_has_its_photos_links_looked_at_again`).
 
 ### Shot details
 
@@ -215,7 +216,7 @@ A photo with a link to another drive has a worker of that drive instead, because
 | Any | The folder is opened again, or the cache is emptied | Waiting |
 
 - Outdated details still show. The bursts are worked out again once no photo is waiting, being read or outdated.
-- A photo with a link to another drive is read on a thread of that drive. The batch waits for it five seconds at most, and not at all once that thread has been on one photo that long. The read then fails, so it is made again when the photo comes near (`a_linked_drive_that_doesnt_answer_holds_up_no_other_details_nor_closing`).
+- A photo with a link to another drive is read on a thread of that drive. The batch waits for it five seconds at most, and not at all once that thread has been on one photo that long (`a_linked_drive_that_doesnt_answer_holds_up_no_other_details_nor_closing`). The photo counts as failed until the read ends, so the bursts are worked out without it. Its details show once the drive gives them (`details_from_a_slow_linked_drive_come_in_once_it_answers`).
 
 ### Picture
 
@@ -240,7 +241,7 @@ A photo with a link to another drive has a worker of that drive instead, because
 | Any | The photo is no longer the current one, on the other side or near | None |
 
 - Cerno never asks for a picture that it would then drop for the one it has, because it would load without end.
-- A linked drive gets workers of its own here too, as it does for [thumbnails](#thumbnail). So a drive that doesn't answer holds up no other picture and no other raw (`a_linked_drive_that_doesnt_answer_holds_up_no_other_picture`, `a_raw_on_a_linked_drive_that_doesnt_answer_holds_up_no_other_raw`).
+- A linked drive gets workers of its own here too, as it does for [thumbnails](#thumbnail). So a drive that doesn't answer holds up no other picture and no other raw (`a_linked_drive_that_doesnt_answer_holds_up_no_other_picture`, `a_raw_on_a_linked_drive_that_doesnt_answer_holds_up_no_other_raw`). Side by side, a linked photo that waits doesn't hold back the raw of the photo beside it (`a_linked_photo_holds_up_no_raw_beside_it`).
 - A raw developed with the old sharpening setting is dropped.
 - One file of a RAF and JPEG pair stands in for the other when Cerno may not read that other one (`a_pair_shows_in_full_once_its_other_file_can_be_read`).
 

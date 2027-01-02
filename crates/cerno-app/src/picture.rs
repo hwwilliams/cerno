@@ -139,8 +139,8 @@ struct Maker {
 struct Slot {
     /// The pictures to load. The next one is last.
     load: Vec<Job>,
-    /// The raw to develop next.
-    develop: Option<Job>,
+    /// The raws to develop next, one at most for each set of workers.
+    develop: Vec<Job>,
     /// The pictures being made, or made and not yet taken in by `poll`.
     making: Vec<Asked>,
     /// Which workers make each photo's pictures.
@@ -480,12 +480,13 @@ impl Picture {
         let mut slot = lock(&self.shared);
         let slot = &mut *slot;
         slot.load.clear();
-        slot.develop = None;
-        // Whether a photo on screen has no picture yet. Its raw goes before those of the photos after it.
-        let mut waits = false;
+        slot.develop.clear();
+        // The workers of the photos on screen with no picture yet. Such a photo's raw goes before
+        // those of the photos after it that the same workers make.
+        let mut waits: Vec<Vec<PathBuf>> = Vec::new();
         for (i, (&Wanted { key, photo, .. }, &(_, size))) in photos.iter().zip(wanted).enumerate() {
             let Some(loaded) = self.up_to_date(key) else {
-                waits = true;
+                waits.push(slot.routes.of(key).to_vec());
                 slot.load
                     .extend(self.job(slot, key, photo, size, Kind::Load));
                 continue;
@@ -509,13 +510,18 @@ impl Picture {
                 let job = self.job(slot, key, photo, Size::long_side(load), Kind::Load);
                 slot.load.extend(job);
             }
-            // One at a time, the current photo's first. A frame after that has begun asks for the other.
-            if develop && !waits && slot.develop.is_none() {
-                slot.develop = self.job(slot, key, photo, Size::long_side(long), Kind::Develop);
+            // One at a time, the current photo's first. A frame after that has begun asks for the
+            // other. A linked drive has a developer of its own, so its raw holds up no other.
+            let route = slot.routes.of(key);
+            let taken = waits.iter().any(|waits| waits == route)
+                || (slot.develop.iter()).any(|job| slot.routes.of(&job.asked.key) == route);
+            if develop && !taken {
+                let job = self.job(slot, key, photo, Size::long_side(long), Kind::Develop);
+                slot.develop.extend(job);
             }
         }
         slot.load.reverse();
-        if !slot.load.is_empty() || slot.develop.is_some() {
+        if !slot.load.is_empty() || !slot.develop.is_empty() {
             self.shared.wake.notify_all();
         }
     }
@@ -648,7 +654,7 @@ impl Picture {
     #[cfg(test)]
     pub(crate) fn is_idle(&self) -> bool {
         let slot = lock(&self.shared);
-        slot.load.is_empty() && slot.develop.is_none() && slot.making.is_empty()
+        slot.load.is_empty() && slot.develop.is_empty() && slot.making.is_empty()
     }
 
     /// Sets whether a raw is sharpened as it's developed. When that changes, a developed raw stays
@@ -662,7 +668,7 @@ impl Picture {
         for loaded in self.loaded.values_mut() {
             loaded.outdated = loaded.sharpened.is_some_and(|s| s != sharpen);
         }
-        lock(&self.shared).develop = None;
+        lock(&self.shared).develop.clear();
         // The next frame asks for them.
         self.ctx.request_repaint();
     }
@@ -676,7 +682,7 @@ impl Picture {
         self.generations.start_over();
         let mut slot = lock(&self.shared);
         slot.load.clear();
-        slot.develop = None;
+        slot.develop.clear();
         slot.routes.clear();
     }
 
@@ -686,6 +692,21 @@ impl Picture {
         self.undevelopable.remove(key);
         self.huge.remove(key);
         self.generations.change_uncached(key);
+        let mut slot = lock(&self.shared);
+        // One that waits is of the photo as it was. The next frame asks again.
+        slot.load.retain(|job| job.asked.key != key);
+        slot.develop.retain(|job| job.asked.key != key);
+        slot.routes.forget(key);
+    }
+
+    /// Whether it's known which workers make the photo's pictures, for a test.
+    #[cfg(test)]
+    pub(crate) fn knows_route(&self, key: &Path) -> bool {
+        lock(&self.shared).routes.knows(key)
+    }
+
+    /// Has a worker look again where the photo's links lead, since its sidecar may be another now.
+    pub fn reroute(&mut self, key: &Path) {
         lock(&self.shared).routes.forget(key);
     }
 
@@ -718,7 +739,7 @@ impl Drop for Picture {
             let mut slot = lock(&self.shared);
             slot.stop = true;
             slot.load.clear();
-            slot.develop = None;
+            slot.develop.clear();
         }
         self.shared.wake.notify_all();
         for worker in self.workers.drain(..) {
@@ -769,12 +790,12 @@ impl Maker {
                     };
                     if drives.is_empty() && !slot.routes.knows(&job.asked.key) {
                         let (key, photo) = (job.asked.key.clone(), job.photo.clone());
-                        slot.routes.claim(key.clone());
+                        let claim = slot.routes.claim(key.clone());
                         // Off the lock, since the photo's own folder may be slow.
                         drop(slot);
                         let linked = linked_drives(&photo);
                         slot = lock(shared);
-                        if slot.routes.learn(&key, &linked) {
+                        if slot.routes.learn(&key, claim, &linked) {
                             self.start(&linked);
                         }
                         if !linked.is_empty() {
@@ -783,11 +804,8 @@ impl Maker {
                         continue;
                     }
                     let job = match kind {
-                        Kind::Load => Some(slot.load.remove(at)),
-                        Kind::Develop => slot.develop.take(),
-                    };
-                    let Some(job) = job else {
-                        continue;
+                        Kind::Load => slot.load.remove(at),
+                        Kind::Develop => slot.develop.remove(at),
                     };
                     slot.making.push(job.asked.clone());
                     break job;
@@ -935,7 +953,7 @@ mod tests {
                 generation: 0,
             };
             let photo = photo.clone();
-            lock(&picture.shared).develop = Some(Job { asked, photo });
+            lock(&picture.shared).develop.push(Job { asked, photo });
             picture.shared.wake.notify_all();
         };
         ask(&linked);
@@ -1012,13 +1030,13 @@ mod tests {
     /// Whether a picture is waiting for a worker.
     fn waiting(picture: &Picture) -> bool {
         let slot = lock(&picture.shared);
-        !slot.load.is_empty() || slot.develop.is_some()
+        !slot.load.is_empty() || !slot.develop.is_empty()
     }
 
     /// Does what a worker does when it takes the waiting job, and gives what it asks for.
     fn take(picture: &Picture) -> Asked {
         let mut slot = lock(&picture.shared);
-        let job = slot.load.pop().or_else(|| slot.develop.take());
+        let job = slot.load.pop().or_else(|| slot.develop.pop());
         let job = job.expect("a job waiting");
         slot.making.push(job.asked.clone());
         job.asked
@@ -1571,6 +1589,37 @@ mod tests {
         picture.retry(&a);
         assert_eq!(size(&picture, &a), Some([100, 50]));
         assert!(ask(&mut picture, 500));
+    }
+
+    #[test]
+    fn a_linked_photo_holds_up_no_raw_beside_it() {
+        let [(a, pa), (b, pb)] = ["a", "b"].map(fake);
+        let mut picture = idle();
+        // The first's files are links to another drive.
+        {
+            let mut slot = lock(&picture.shared);
+            let claim = slot.routes.claim(a.clone());
+            slot.routes.learn(&a, claim, &[PathBuf::from("/nas")]);
+        }
+        let photos = [(a.clone(), pa), (b.clone(), pb)];
+        let asked = |picture: &mut Picture| want_with(picture, &photos, 3000, 2);
+        let raws = |picture: &Picture| {
+            let slot = lock(&picture.shared);
+            let keys = slot.develop.iter().map(|job| job.asked.key.clone());
+            keys.collect::<Vec<_>>()
+        };
+        asked(&mut picture);
+        let [first, second] = [take(&picture), take(&picture)];
+        finish_raf(&mut picture, second, Some([1000, 750]), Some(1000));
+        // The first has no picture, as while its drive doesn't answer.
+        asked(&mut picture);
+        assert_eq!(raws(&picture), std::slice::from_ref(&b));
+        // Nor does its raw, once it has its preview.
+        finish_raf(&mut picture, first, Some([1000, 750]), Some(1000));
+        asked(&mut picture);
+        assert_eq!(raws(&picture), [a.clone(), b.clone()]);
+        picture.renew(&a);
+        assert_eq!(raws(&picture), std::slice::from_ref(&b));
     }
 
     #[test]
