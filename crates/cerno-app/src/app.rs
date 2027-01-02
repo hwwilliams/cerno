@@ -503,7 +503,7 @@ impl App {
         });
         if let Some(path) = path {
             // `main` has resolved the path of a folder, so it opens as it is.
-            let (folder, photo) = match path.is_file() {
+            let (folder, photo) = match cerno_core::is_file(&path) {
                 true => folder_and_photo(path),
                 false => (path, None),
             };
@@ -1046,7 +1046,7 @@ fn one_line(ui: &egui::Ui, text: String, max: f32) -> Arc<egui::Galley> {
 /// own name, since the scan lists it in the folder that holds the link (D-75).
 pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
     match (path.parent(), path.file_name()) {
-        (Some(folder), Some(name)) if path.is_symlink() && path.is_file() => {
+        (Some(folder), Some(name)) if path.is_symlink() && cerno_core::is_file(path) => {
             // The parent of a bare name is "", which stands for the current folder.
             Ok(folder.join(".").canonicalize()?.join(name))
         }

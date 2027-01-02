@@ -16,10 +16,11 @@ use cerno_core::export::{
     Export, Exported, Found, IfTaken, OutputFolder, export_photo, is_own_file_error,
 };
 use cerno_core::names::{Named, Names, file_name};
-use cerno_core::{ExportFolder, MetadataChoices, Photo, Scanned, drive_time};
+use cerno_core::{ExportFolder, MetadataChoices, Photo, Scanned, drive_time, linked_drives};
 use eframe::egui;
 
-use crate::marks::wait_unless_stopped;
+use crate::away::until_stopped;
+use crate::marks::{SILENT, wait_unless_stopped};
 use crate::run::{cant, count};
 use crate::task::Task;
 
@@ -131,7 +132,8 @@ pub struct ExportRun {
 #[derive(Default)]
 struct Progress {
     done: AtomicUsize,
-    /// The user pressed Stop, or closed the window. The photo being exported is finished.
+    /// The user pressed Stop, or closed the window. The photo being exported is finished, unless a
+    /// linked drive says nothing.
     stop: AtomicBool,
 }
 
@@ -171,7 +173,11 @@ impl ExportRun {
         order: Order,
         gate: std::sync::mpsc::Receiver<()>,
     ) -> ExportRun {
+        let gate = std::sync::Mutex::new(gate);
         ExportRun::start_with(ctx, order, move |photo, export, metadata, to, if_taken| {
+            let gate = gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let _ = gate.recv();
             let _ = gate.recv();
             export_photo(photo, export, metadata, to, if_taken)
@@ -184,6 +190,7 @@ impl ExportRun {
         order: Order,
         export: impl Fn(&Photo, &Export, &MetadataChoices, &Path, IfTaken) -> io::Result<Exported>
         + Send
+        + Sync
         + 'static,
     ) -> ExportRun {
         let total = order.jobs.len();
@@ -191,7 +198,21 @@ impl ExportRun {
         let task = {
             let (progress, wake) = (progress.clone(), ctx.clone());
             Task::start(ctx, "export", move || {
-                carry_out(order, &progress, || wake.request_repaint(), export)
+                // A photo with links to other drives is saved on a thread that can be left behind.
+                let export = Arc::new(export);
+                let save =
+                    |photo: &Photo, how: &Export, choices: &MetadataChoices, to: &Path, taken| {
+                        let drives = linked_drives(photo);
+                        if drives.is_empty() {
+                            return export(photo, how, choices, to, taken);
+                        }
+                        let (export, photo, how) = (export.clone(), photo.clone(), how.clone());
+                        let (choices, to) = (choices.clone(), to.to_owned());
+                        until_stopped(drives, SILENT, &progress.stop, move || {
+                            export(&photo, &how, &choices, &to, taken)
+                        })
+                    };
+                carry_out(order, &progress, || wake.request_repaint(), save)
             })
         };
         ExportRun {
@@ -683,6 +704,38 @@ mod tests {
         let run = ExportRun::start(&egui::Context::default(), order);
         crate::waits::until_dropped(run, "it waits for the write");
         assert!(!shoot.join("export").join("a.jpg").exists());
+    }
+
+    #[test]
+    fn stop_gives_up_on_a_photo_whose_linked_drive_doesnt_answer() {
+        let (tmp, shoot, _, mut scan) = shoot(&["a", "b"]);
+        let away = tmp.path().join("away");
+        fs::create_dir(&away).unwrap();
+        crate::away::tests::link_away(&shoot.join("a.jpg"), &away.join("a.jpg"));
+        let (photos, _) = scanned(&shoot);
+        let order = order(&mut scan, &shoot, &photos, "./export", "{name}");
+        let drive = cerno_core::test_drives::Drive::at(&away);
+        drive.stop();
+        let mut run = ExportRun::start(&egui::Context::default(), order);
+        crate::waits::until_true("the drive is asked", || drive.waiting() > 0);
+        run.stop();
+        let mut outcome = None;
+        crate::waits::until_true("the export ends", || {
+            outcome = run.poll();
+            outcome.is_some()
+        });
+        let outcome = outcome.unwrap().unwrap();
+        let left = "Can't export a: its drive doesn't answer, so Cerno left it alone";
+        assert_eq!(outcome.problems(), [left]);
+        assert_eq!(
+            outcome.done().as_deref(),
+            Some("Stopped. Exported 0 of 2 photos to ./export.")
+        );
+        // The drive answers later, and what was given up on stays given up.
+        drive.start();
+        #[expect(clippy::disallowed_methods, reason = "nothing may happen meanwhile")]
+        thread::sleep(Duration::from_millis(100));
+        assert!(files(&shoot.join("export")).is_empty());
     }
 
     fn run(order: Order) -> Outcome {

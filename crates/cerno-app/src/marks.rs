@@ -130,10 +130,10 @@ impl HeldKeys {
 const BATCH: Duration = Duration::from_millis(50);
 
 /// How long a linked drive may take over one write before Cerno no longer waits for it.
-const SILENT: Duration = Duration::from_secs(5);
+pub(crate) const SILENT: Duration = Duration::from_secs(5);
 
 /// How often a wait for the writes looks whether it's to stop.
-const STOP_LOOK: Duration = Duration::from_millis(50);
+pub(crate) const STOP_LOOK: Duration = Duration::from_millis(50);
 
 /// How long the window's thread waits for a sidecar on a linked drive.
 const READ_FOR: Duration = Duration::from_millis(100);

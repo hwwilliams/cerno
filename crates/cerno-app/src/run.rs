@@ -9,14 +9,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 
-use cerno_core::{Mark, Photo, Trash, move_photo, target_folder, trash_photo};
+use cerno_core::{Mark, Photo, Trash, linked_drives, move_photo, target_folder, trash_photo};
 use eframe::egui;
 
-use crate::marks::wait_unless_stopped;
+use crate::away::until_stopped;
+use crate::marks::{SILENT, wait_unless_stopped};
 use crate::plan::{Action, Place, Plan};
 use crate::task::Task;
 
 /// A photo to move or trash.
+#[derive(Clone)]
 struct Job {
     key: PathBuf,
     photo: Photo,
@@ -46,8 +48,8 @@ pub struct Run {
 #[derive(Default)]
 struct Progress {
     done: AtomicUsize,
-    /// The user pressed Stop, or closed the window. The photo being moved is finished, and the others
-    /// keep their marks.
+    /// The user pressed Stop, or closed the window. The photo being moved is finished, unless a linked
+    /// drive says nothing, and the others keep their marks.
     stop: AtomicBool,
 }
 
@@ -101,7 +103,7 @@ impl Run {
                     jobs,
                     &progress,
                     || ctx.request_repaint(),
-                    |job| act(job, &places),
+                    |job| act_unless_stopped(job, &places, &progress.stop),
                 )
             })
         };
@@ -177,6 +179,17 @@ fn jobs(plan: &Plan, home: Option<&Path>) -> Vec<Job> {
         }
     }
     jobs
+}
+
+/// Moves or trashes one photo as `act` does. Once `stop` is set, it no longer waits for a linked drive
+/// that says nothing.
+fn act_unless_stopped(job: &Job, places: &Places, stop: &AtomicBool) -> io::Result<Option<String>> {
+    let drives = linked_drives(&job.photo);
+    if drives.is_empty() {
+        return act(job, places);
+    }
+    let (job, places) = (job.clone(), places.clone());
+    until_stopped(drives, SILENT, stop, move || act(&job, &places))
 }
 
 /// Moves or trashes one photo. Gives what was left behind in its old folder.
@@ -391,6 +404,43 @@ mod tests {
             written,
         );
         crate::waits::until_dropped(run, "it waits for the write");
+        assert_eq!(files(tmp.path()), before);
+    }
+
+    #[test]
+    fn stop_gives_up_on_a_photo_whose_linked_drive_doesnt_answer() {
+        let (drive, tmp, rows) = crate::marks::tests::linked();
+        let mut held = Marks::new(&egui::Context::default());
+        for row in &rows {
+            held.set(row, Some(Mark::Delete));
+        }
+        held.when_written()
+            .recv_timeout(crate::waits::PATIENCE)
+            .unwrap();
+        let mut plan = Plan::default();
+        update(&mut plan, &rows, &held);
+        let before = files(tmp.path());
+        drive.stop();
+        let ctx = egui::Context::default();
+        let mut run = Run::start(&ctx, &plan, places(tmp.path()), mpsc::channel().1);
+        crate::waits::until_true("the drive is asked", || drive.waiting() > 0);
+        run.stop();
+        let mut outcome = None;
+        crate::waits::until_true("the run ends", || {
+            outcome = run.poll();
+            outcome.is_some()
+        });
+        let outcome = outcome.unwrap().unwrap();
+        let left = "Can't apply the mark of a: its drive doesn't answer, so Cerno left it alone";
+        assert_eq!(outcome.problems(), [left]);
+        assert_eq!(
+            outcome.done(2).as_deref(),
+            Some("Stopped. No marks were applied.")
+        );
+        // The drive answers later, and what was given up on stays given up.
+        drive.start();
+        #[expect(clippy::disallowed_methods, reason = "nothing may happen meanwhile")]
+        thread::sleep(Duration::from_millis(100));
         assert_eq!(files(tmp.path()), before);
     }
 

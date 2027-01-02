@@ -500,6 +500,32 @@ pub(crate) fn wait_for_drive(path: &Path) {
     let _ = path;
 }
 
+/// Whether `path` is a file, or a link to one. A link with a photo's name that leads to another drive
+/// counts as one without asking that drive, which may never answer (#623).
+pub fn is_file(path: &Path) -> bool {
+    if path.is_symlink() && crate::pairing::file_type(path).is_some() {
+        // The parent of a bare name is "", which stands for the current folder.
+        let folder = path.parent().unwrap_or(Path::new("")).join(".");
+        if !drives_away(&folder, &[path.to_path_buf()]).is_empty() {
+            return true;
+        }
+    }
+    wait_for_drive(path);
+    path.is_file()
+}
+
+/// Asks the drive with its top folder at `top` for a file, and returns once it answers, which a drive
+/// that has stopped never does.
+pub fn ask_drive(top: &Path) {
+    // A name of its own, so the drive is asked and nothing kept from before answers for it.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    let name = top.join(format!(".cerno-{}-{nanos}-here", std::process::id()));
+    wait_for_drive(&name);
+    let _ = name.symlink_metadata();
+}
+
 /// The top folders of the drives that the photo's links lead to, other than the drive of its own
 /// folder: those of its files and of its sidecar. Such a drive can stop answering, so whatever reads
 /// or writes the photo does it where that holds up nothing else. Nothing on those drives is looked at.
@@ -517,15 +543,19 @@ pub fn linked_drives(photo: &Photo) -> Vec<PathBuf> {
     let paths = photo.images().chain(sidecar).map(Path::to_owned);
     let paths = paths.chain(others.into_iter().flatten());
     let links: Vec<PathBuf> = paths.filter(|path| path.is_symlink()).collect();
+    drives_away(folder, &links).into_iter().collect()
+}
+
+/// The top folders of the drives that `links` in `folder` lead to, other than the folder's own.
+fn drives_away(folder: &Path, links: &[PathBuf]) -> BTreeSet<PathBuf> {
     if links.is_empty() {
-        return Vec::new();
+        return BTreeSet::new();
     }
     let mounts = mounts::points();
     let real = mounts::real(folder).unwrap_or_else(|| folder.to_path_buf());
     let own = mounts::deepest(mounts.iter().cloned(), &real).unwrap_or_default();
     let drives = links.iter().map(|link| drive_of(link, &real, &mounts));
-    let drives: BTreeSet<PathBuf> = drives.filter(|drive| *drive != own).collect();
-    drives.into_iter().collect()
+    drives.filter(|drive| *drive != own).collect()
 }
 
 /// The top folder of the drive that the link at `link` leads to, going by the drives' top folders in
@@ -954,6 +984,22 @@ mod tests {
         fs::remove_file(root.join("a.jpg")).unwrap();
         symlink(away.join("a.xmp"), root.join("a.jpg")).unwrap();
         assert_eq!(linked_drives(&photo), [away]);
+    }
+
+    #[test]
+    fn a_photos_link_to_another_drive_is_a_file_without_asking_that_drive() {
+        let (_tmp, root, away) = apart();
+        fs::create_dir(away.join("folder")).unwrap();
+        let nas = Nas::at(&away);
+        // A link of another name is asked about, as it may lead to a folder.
+        symlink(away.join("folder"), root.join("folder")).unwrap();
+        assert!(!is_file(&root.join("folder")));
+        // So is a photo's link that stays on the folder's own drive.
+        symlink(root.join("gone.jpg"), root.join("b.jpg")).unwrap();
+        assert!(!is_file(&root.join("b.jpg")));
+        symlink(away.join("a.jpg"), root.join("c.jpg")).unwrap();
+        nas.stop();
+        assert!(is_file(&root.join("c.jpg")));
     }
 
     #[test]

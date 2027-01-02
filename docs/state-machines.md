@@ -426,10 +426,11 @@ Each dialog keeps its own state. An open dialog takes the keys and the clicks, s
 | Waiting for writes | Every sidecar write made so far has ended | Running |
 | Waiting for writes or running | Stop, or the window closes | Stopping |
 | Running | The last photo is done | Closed, with a message |
-| Stopping | The photo it's at is done | Closed, with a message |
+| Stopping | The photo it's at is done, or its linked drive says nothing | Closed, with a message |
 
 - The plan doesn't change once Apply is pressed.
 - Stopping doesn't wait for a write that hasn't ended, as on a drive that doesn't answer. Nothing has moved by then (`closing_doesnt_wait_for_a_write_that_never_ends_and_moves_nothing`).
+- A photo with a link to another drive is moved or trashed on a thread of its own, and the run waits for it. Once it's stopping and that drive says nothing for five seconds, the run leaves the thread behind and names the photo. A photo whose drive was already silent stays where it is, also when the drive answers later (`stop_gives_up_on_a_photo_whose_linked_drive_doesnt_answer`). A drive that stops partway can still finish the move or the trash when it answers.
 - The dialog can't be closed while it runs.
 - One photo that fails, or panics, doesn't stop the others.
 - Each photo's mark is read once more just before its files move. A photo with another mark by then stays.
@@ -467,9 +468,11 @@ The [kill tests](test-plan.md#kill-tests) stop Cerno partway through these steps
 | Waiting for writes | Every sidecar write made so far has ended | Running |
 | Waiting for writes or running | Stop, or the window closes | Stopping |
 | Running or stopping | The last photo, or the one it's at, is done | Idle, with a message |
+| Stopping | The linked drive of the photo it's at says nothing | Idle, with a message |
 
 - Only one export runs at a time.
 - Stopping doesn't wait for a write that hasn't ended, as on a drive that doesn't answer. Nothing has been exported by then (`closing_doesnt_wait_for_a_write_that_never_ends_and_exports_nothing`).
+- A photo with a link to another drive is saved on a thread of its own, and Stop waits for it as [Apply](#apply-marks) does (`stop_gives_up_on_a_photo_whose_linked_drive_doesnt_answer`).
 - An export never replaces a photo that was in the open folder when Export was pressed, and never a file it saved itself (D-45).
 - Replace only takes the place of files that were there when Export was pressed and haven't changed since. So a photo that arrives later is safe, under a new name or an old one (`a_photo_that_arrives_during_an_export_is_never_replaced`).
 - In a folder that the view shows, Replace leaves a file that the scan doesn't have yet (`a_photo_that_isnt_in_the_view_yet_is_never_replaced`).
@@ -646,9 +649,9 @@ The [kill tests](test-plan.md#kill-tests) stop Cerno partway through these steps
 Closing works in this order, so that nothing is left half done:
 
 1. The mailbox closes, so later starts wait for this Cerno to end.
-2. Applying marks stops after the photo it's at.
+2. Applying marks stops after the photo it's at, or once the linked drive of that photo says nothing.
 3. A download stops and its file is deleted. An update being put in place is finished.
-4. An export is told to stop, and it finishes the photo it's at.
+4. An export is told to stop, and it finishes the photo it's at, unless the linked drive of that photo says nothing.
 5. Emptying the cache is finished.
 6. Every sidecar write is finished, and then a save in Settings.
 

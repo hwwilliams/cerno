@@ -59,9 +59,9 @@ pub use capture::{capture_time, sort_time};
 pub use crop::{Crop, SavedCrop};
 pub use details::{Frame, ShotDetails, shot_details};
 pub use file::{drive_time, touched};
-pub use links::linked_drives;
 #[cfg(any(test, feature = "test-drives"))]
 pub use links::test_drives;
+pub use links::{ask_drive, is_file, linked_drives};
 pub use metadata::MetadataChoices;
 pub use pairing::{Kind, Photo, pair};
 pub use picture::{

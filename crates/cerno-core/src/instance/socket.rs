@@ -195,7 +195,8 @@ impl Request {
         if !path.is_absolute() {
             return Err("the path isn't a full path".into());
         }
-        if !fs::metadata(path).is_ok_and(|found| found.is_dir() || found.is_file()) {
+        // A photo's link is asked about first, so a drive that stopped keeps no later start waiting.
+        if !crate::is_file(path) && !path.is_dir() {
             return Err("the path doesn't name a folder or a file".into());
         }
         Ok(Request::Open(path.to_path_buf()))
