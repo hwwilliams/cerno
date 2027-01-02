@@ -80,12 +80,20 @@ struct Queue {
     wanted: Vec<Job>,
     /// Which workers make each photo's thumbnail.
     routes: Routes,
-    /// The keys of the photos being made, and of those made and not yet taken in by `poll`.
-    making: HashSet<PathBuf>,
+    /// The photos being made, and those made and not yet taken in by `poll`, by their keys.
+    making: HashMap<PathBuf, Making>,
     /// Leaves out the thumbnails asked for before the window started over or their photo turned
     /// or changed.
     generations: Generations,
     stop: bool,
+}
+
+/// The last worker to take a photo.
+struct Making {
+    /// The generation the photo was asked for in.
+    generation: u64,
+    /// Whether it's a worker of a linked drive.
+    linked: bool,
 }
 
 struct Job {
@@ -184,6 +192,11 @@ impl Thumbs {
             without_raf,
         } in done
         {
+            // One left behind on a linked drive says nothing about the worker that came after it.
+            let making = queue.making.get(&key);
+            if making.is_some_and(|making| making.generation != generation) {
+                continue;
+            }
             // Taken out of `making` as its slot goes in, so `want` always sees one or the other.
             queue.making.remove(&key);
             let retry = self.retry.remove(&key) && (image.is_none() || without_raf);
@@ -242,7 +255,13 @@ impl Thumbs {
                 let slot = self.slots.get(*key);
                 slot.is_none_or(|slot| slot.generation != queue.generations.of(key))
             })
-            .filter(|(key, _)| !queue.making.contains(*key))
+            // A photo is made once at a time. A linked drive may never answer, though, so its
+            // worker doesn't hold up a photo that has changed since.
+            .filter(|(key, _)| {
+                queue.making.get(*key).is_none_or(|making| {
+                    making.linked && making.generation != queue.generations.of(key)
+                })
+            })
             .map(|(key, photo)| Job {
                 key: key.to_path_buf(),
                 photo: photo.clone(),
@@ -317,7 +336,7 @@ impl Thumbs {
             _ => {}
         }
         // It may have been refused just before.
-        if queue.making.contains(key) {
+        if queue.making.contains_key(key) {
             self.retry.insert(key.to_path_buf());
         }
     }
@@ -390,7 +409,11 @@ impl Maker {
                         continue;
                     }
                     let job = queue.wanted.remove(next);
-                    queue.making.insert(job.key.clone());
+                    let making = Making {
+                        generation: job.generation,
+                        linked: !drives.is_empty(),
+                    };
+                    queue.making.insert(job.key.clone(), making);
                     let changed = queue.generations.is_unmade(&job.key);
                     break (job, changed);
                 }
@@ -408,6 +431,13 @@ impl Maker {
             };
             let (image, without_raf) =
                 catch_unwind(AssertUnwindSafe(make)).unwrap_or((None, false));
+            // A worker of a linked drive can end after the one that came after it. What it has
+            // just kept in the cache may be the photo as it was, so that goes.
+            let outdated =
+                !drives.is_empty() && lock(shared).generations.of(&job.key) != job.generation;
+            if outdated && let Some(cache) = &self.cache {
+                let _ = cache.forget(&job.photo);
+            }
             let done = Done {
                 key: job.key,
                 generation: job.generation,
@@ -516,6 +546,18 @@ pub(crate) mod tests {
             .unwrap();
     }
 
+    /// Notes that a worker has taken the photo, as one does. Says the generation it was taken in.
+    fn taken(thumbs: &Thumbs, key: &Path) -> u64 {
+        let mut queue = lock(&thumbs.shared);
+        let generation = queue.generations.of(key);
+        let making = Making {
+            generation,
+            linked: false,
+        };
+        queue.making.insert(key.to_path_buf(), making);
+        generation
+    }
+
     /// Says that no thumbnail could be made for `key`, as a worker does.
     fn failed(thumbs: &Thumbs, key: &Path) {
         let done = Done {
@@ -620,7 +662,7 @@ pub(crate) mod tests {
         let p = photo(tmp.path(), "a", &jpeg(30, 20));
         let mut thumbs = thumbs(0);
         // A worker has made it and sent it, and the frame's poll has already run.
-        lock(&thumbs.shared).making.insert(key(&p).to_path_buf());
+        taken(&thumbs, key(&p));
         done(&thumbs, key(&p), 0);
         thumbs.want([(key(&p), &p)].into_iter());
         assert!(queued(&thumbs).is_empty());
@@ -644,23 +686,40 @@ pub(crate) mod tests {
         thumbs.retry(key(&p));
         assert_eq!(ask(&mut thumbs), 1);
         // One refused just before the file could be read. The next one that fails counts.
-        lock(&thumbs.shared).making.insert(key(&p).to_path_buf());
+        taken(&thumbs, key(&p));
         thumbs.retry(key(&p));
         failed(&thumbs, key(&p));
         thumbs.poll();
         assert_eq!(ask(&mut thumbs), 1);
-        lock(&thumbs.shared).making.insert(key(&p).to_path_buf());
+        taken(&thumbs, key(&p));
         failed(&thumbs, key(&p));
         thumbs.poll();
         assert_eq!(ask(&mut thumbs), 0);
         // One that comes after all stays.
-        lock(&thumbs.shared).making.insert(key(&p).to_path_buf());
+        taken(&thumbs, key(&p));
         thumbs.retry(key(&p));
         done(&thumbs, key(&p), 0);
         thumbs.poll();
         thumbs.retry(key(&p));
         assert_eq!(ask(&mut thumbs), 0);
         assert!(matches!(thumbs.get(key(&p)), Thumb::Ready(_)));
+    }
+
+    #[test]
+    fn a_worker_left_behind_takes_no_retry_from_the_one_after_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), "a", &jpeg(30, 20));
+        let mut thumbs = thumbs(0);
+        let before = taken(&thumbs, key(&p));
+        thumbs.renew(key(&p));
+        let after = taken(&thumbs, key(&p));
+        thumbs.retry(key(&p));
+        done(&thumbs, key(&p), before);
+        // Made just before the RAF could be read, so it's made again.
+        made(&thumbs, key(&p), after, true);
+        thumbs.poll();
+        thumbs.want([(key(&p), &p)].into_iter());
+        assert_eq!(queued(&thumbs), [key(&p)]);
     }
 
     #[test]
@@ -684,7 +743,7 @@ pub(crate) mod tests {
         assert_eq!(ask(&mut thumbs), 1);
         assert!(matches!(thumbs.get(key(&p)), Thumb::Ready(_)));
         // One made just before the RAF could be read is left out.
-        lock(&thumbs.shared).making.insert(key(&p).to_path_buf());
+        taken(&thumbs, key(&p));
         thumbs.retry(key(&p));
         without_raf(&thumbs);
         thumbs.poll();
@@ -700,7 +759,7 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), "a", &jpeg(30, 20));
         let mut thumbs = thumbs(0);
-        lock(&thumbs.shared).making.insert(key(&p).to_path_buf());
+        taken(&thumbs, key(&p));
         done(&thumbs, key(&p), 0);
         thumbs.clear();
         thumbs.poll();
@@ -718,7 +777,7 @@ pub(crate) mod tests {
         done(&thumbs, key(&p), 0);
         thumbs.poll();
         // One from before the turn is on its way.
-        lock(&thumbs.shared).making.insert(key(&p).to_path_buf());
+        taken(&thumbs, key(&p));
         thumbs.renew(key(&p));
         thumbs.want([(key(&p), &p)].into_iter());
         assert!(queued(&thumbs).is_empty());
@@ -935,6 +994,65 @@ pub(crate) mod tests {
             nas.waiting() > 0
         });
         crate::waits::until_dropped(thumbs, "it waits for the drive");
+    }
+
+    #[test]
+    fn a_file_that_replaces_a_link_to_a_drive_that_stopped_gets_its_thumbnail() {
+        let mut thumbs = thumbs(1);
+        let (nas, _tmp, linked, _) = linked();
+        let p = &linked[0];
+        nas.stop();
+        crate::waits::until_true("the read of the linked photo", || {
+            thumbs.poll();
+            thumbs.want([(key(p), p)].into_iter());
+            nas.waiting() > 0 && lock(&thumbs.shared).making.contains_key(key(p))
+        });
+        thumbs.want([(key(p), p)].into_iter());
+        assert!(queued(&thumbs).is_empty(), "asked for twice");
+        std::fs::remove_file(key(p)).unwrap();
+        std::fs::write(key(p), jpeg(30, 20)).unwrap();
+        thumbs.renew(key(p));
+        load(&mut thumbs, &[p]);
+        assert!(matches!(thumbs.get(key(p)), Thumb::Ready(_)));
+    }
+
+    #[test]
+    fn a_worker_left_behind_keeps_nothing_in_the_cache() {
+        let (nas, tmp, linked, _) = linked();
+        let p = &linked[0];
+        let cache = Arc::new(Cache::new(tmp.path(), cerno_core::DEFAULT_LIMIT));
+        let ctx = egui::Context::default();
+        let mut thumbs = Thumbs::with_workers(&ctx, Some(cache.clone()), 72.0, 1);
+        nas.stop();
+        crate::waits::until_true("the read of the linked photo", || {
+            thumbs.poll();
+            thumbs.want([(key(p), p)].into_iter());
+            nas.waiting() > 0 && lock(&thumbs.shared).making.contains_key(key(p))
+        });
+        thumbs.renew(key(p));
+        nas.start();
+        crate::waits::until_true("the late thumbnail", || {
+            thumbs.poll();
+            lock(&thumbs.shared).making.is_empty()
+        });
+        assert!(cache.get(p).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_photo_in_its_own_folder_is_made_once_at_a_time_though_it_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), "a", &jpeg(30, 20));
+        let mut thumbs = thumbs(1);
+        let nas = Drive::at(&tmp.path().join("a"));
+        nas.stop();
+        crate::waits::until_true("the read of the photo", || {
+            thumbs.poll();
+            thumbs.want([(key(&p), &p)].into_iter());
+            nas.waiting() > 0 && lock(&thumbs.shared).making.contains_key(key(&p))
+        });
+        thumbs.renew(key(&p));
+        thumbs.want([(key(&p), &p)].into_iter());
+        assert!(queued(&thumbs).is_empty());
     }
 
     #[test]
