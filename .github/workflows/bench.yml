@@ -60,6 +60,8 @@ jobs:
           bench --baseline=base --output-format=json > "$RUNNER_TEMP/bench.json"
       # Each side runs its own benchmarks and test files, so the summary says when they differ.
       - name: Write the summary
+        # Fails the step when the script does. GitHub's default shell sees only tee's status.
+        shell: bash
         run: |
           changed=()
           if ! git diff --quiet HEAD^1 HEAD -- crates/cerno-core/benches crates/cerno-test-files; then
