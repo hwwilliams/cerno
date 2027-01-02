@@ -80,12 +80,11 @@ impl For<'_> {
         let For::Thumbnail(path) = self else {
             return None;
         };
-        let lock = || {
+        (pixels > MOST_SHARED).then(|| {
             big_turn(path)
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-        };
-        (pixels > MOST_SHARED).then(lock)
+        })
     }
 }
 
@@ -209,24 +208,24 @@ pub(crate) mod tests {
         let padding = 4 << 20;
         let bytes = big_png(padding);
         let (wrote, written) = channel();
-        let (done, wait) = channel::<()>();
-        let pipe = stuck.clone();
-        let writer = std::thread::spawn(move || {
-            let mut pipe = std::fs::File::create(pipe).unwrap();
+        let path = stuck.clone();
+        std::thread::spawn(move || {
+            let mut pipe = std::fs::File::create(path).unwrap();
             pipe.write_all(&bytes[..padding]).unwrap();
-            wrote.send(()).unwrap();
-            let _ = wait.recv();
+            wrote.send(pipe).unwrap();
         });
-        let photo = crate::pairing::pair([stuck]).remove(0);
+        // Read through a link from the folder of the other file, as a linked photo is.
+        let link = here.join("stuck.png");
+        std::os::unix::fs::symlink(&stuck, &link).unwrap();
+        let photo = crate::pairing::pair([link]).remove(0);
         let reader = std::thread::spawn(move || make_thumbnail(&photo).map(drop));
-        written.recv_timeout(Duration::from_secs(10)).unwrap();
+        let pipe = written.recv_timeout(Duration::from_secs(10)).unwrap();
         let local = crate::preview::tests::photo(&here, &[("a.png", big_png(0))]);
         let (send, made) = channel();
         std::thread::spawn(move || send.send(make_thumbnail(&local).map(drop)));
         let made = made.recv_timeout(Duration::from_secs(30));
         // The pipe ends, so the stuck read does too.
-        drop(done);
-        writer.join().unwrap();
+        drop(pipe);
         assert!(reader.join().unwrap().is_err());
         made.expect("it waits for the drive").unwrap();
     }
