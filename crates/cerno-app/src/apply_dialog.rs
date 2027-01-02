@@ -202,8 +202,9 @@ impl ApplyDialog {
         run.iter().for_each(|run| run.stop());
     }
 
-    /// Does what a click on Apply does, for a test that says itself when the marks are written. Gives
-    /// what tells whether it's stopping.
+    /// Does what a click on Apply does, for a test that says itself when the marks are written. Stop
+    /// doesn't end that wait here, so the run can't end while the test looks at the dialog. Gives what
+    /// tells whether it's stopping.
     #[cfg(test)]
     pub(crate) fn start_once(
         &mut self,
@@ -211,7 +212,10 @@ impl ApplyDialog {
         written: mpsc::Receiver<()>,
     ) -> impl Fn() -> bool + Send + 'static {
         let open = self.open.as_mut().unwrap();
-        let run = Run::start(ctx, &open.live.plan, self.places.clone(), written);
+        let wait = move |_: &_| {
+            let _ = written.recv();
+        };
+        let run = Run::start_after(ctx, &open.live.plan, self.places.clone(), wait);
         open.run.insert(run).stopping()
     }
 
