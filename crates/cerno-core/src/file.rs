@@ -227,36 +227,15 @@ impl Target {
     }
 }
 
-/// Replaces the file at `path` with `contents`. They go to a hidden file in the same folder
-/// first, which is then renamed over the old one, so a crash leaves either the old file or the
-/// new one. Hidden files never count as photos or sidecars (D-73). The new file gets
+/// Replaces the file at `path` with `contents`, but never over a file that another app saves there
+/// meanwhile (#601). They go to a hidden file in the same folder first, so a crash leaves either the
+/// old file or the new one. Hidden files never count as photos or sidecars (D-73). The new file gets
 /// `permissions`, those of the file it replaces, if there is one.
 ///
-/// `still_wanted` is asked last, just before the rename. When it says no, nothing is written, and
-/// the result is `false`.
-pub(crate) fn replace(
-    path: &Path,
-    permissions: Option<&fs::Permissions>,
-    contents: &[u8],
-    still_wanted: impl FnOnce() -> io::Result<bool>,
-) -> io::Result<bool> {
-    let mut temp = TempFile::holding(folder_of(path), permissions, contents)?;
-    if !still_wanted()? {
-        return Ok(false);
-    }
-    #[cfg(test)]
-    hooks::run(&hooks::BEFORE_REPLACE, path);
-    fs::rename(&temp.path, path)?;
-    temp.renamed = true;
-    sync_folder(path);
-    Ok(true)
-}
-
-/// Writes `contents` where the file at `path` is, as `replace` does, but never over a file that
-/// another app saves there meanwhile (#601). The new file and the old one trade names, so neither
-/// name is ever missing. The old file is then looked at under its hidden name, and gets its own
-/// name back when an app has saved into it. `trade_aside` does this on a disk that can't swap two
-/// files. What an app writes into the old file after the last look at it is lost.
+/// The new file and the old one trade names, so neither name is ever missing. The old file is then
+/// looked at under its hidden name, and gets its own name back when an app has saved into it.
+/// `trade_aside` does this on a disk that can't swap two files. What an app writes into the old file
+/// after the last look at it is lost.
 ///
 /// `still_wanted` is asked just before. `false` means that nothing was written, because it said no or
 /// because another file has the name by now.
@@ -285,7 +264,7 @@ pub(crate) fn replace_unless_saved(
     }
 }
 
-/// Held while a sidecar write may have the file out of its name.
+/// Held while a write of a sidecar or the settings may have the file out of its name.
 static ASIDE: Mutex<()> = Mutex::new(());
 
 /// Goes up as a write takes `ASIDE` and again as it's done, so it's odd in between.
@@ -398,7 +377,7 @@ fn swap_back(
 /// file goes into a hidden folder first, where it's looked at, and the new one gets its name only
 /// while nothing else has it (D-210 gives the one exception). So the name is missing for a moment.
 /// After a kill in that moment, the old file stays in the hidden folder, and `bring_back` gives it its
-/// name only when Cerno scans the folder as a shoot.
+/// name only when Cerno scans the folder as a shoot, or when it next reads it as the settings file.
 fn trade_aside(
     mut temp: TempFile,
     path: &Path,
@@ -538,7 +517,7 @@ pub(crate) fn replace_keeping(
     }
     #[cfg(test)]
     hooks::run(&hooks::BEFORE_REPLACE, path);
-    // These are the sidecar's writes, so `look_past_a_move` waits for them.
+    // These are writes of sidecars and the settings, so `look_past_a_move` waits for them.
     let moving = ASIDE.lock().unwrap_or_else(PoisonError::into_inner);
     ASIDES.fetch_add(1, Ordering::SeqCst);
     let traded = trade(temp, path, is_old);
@@ -1354,6 +1333,29 @@ pub(crate) fn bring_back(rooms: &[PathBuf], stays: &mut Vec<PathBuf>) -> bool {
         let _ = fs::remove_dir(room);
     }
     back
+}
+
+/// Does what `bring_back` does for the hidden folders beside the file at `path`, or beside the one it
+/// links to. The settings folder is never scanned as a shoot, so its file needs this (#615).
+pub(crate) fn bring_back_beside(path: &Path) -> bool {
+    // Followed by hand, since the file that a link leads to isn't there. A system follows no more
+    // than 40 links.
+    let mut path = path.to_owned();
+    for _ in 0..40 {
+        let Ok(to) = fs::read_link(&path) else {
+            break;
+        };
+        path = folder_of(&path).join(to);
+    }
+    let Ok(entries) = fs::read_dir(folder_of(&path)) else {
+        return false;
+    };
+    let rooms: Vec<PathBuf> = (entries.flatten())
+        .filter(|entry| is_temp_name(&entry.file_name()))
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+        .collect();
+    bring_back(&rooms, &mut Vec::new())
 }
 
 /// The files and links in the folder `room`.
